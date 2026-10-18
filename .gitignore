@@ -1,0 +1,48 @@
+# =====================================================================
+# MultiExplorer - ignores for a Windows Forms / .NET (SDK-style) repo
+# =====================================================================
+
+# --- Build output (any project, any configuration, publish folders) ---
+[Bb]in/
+[Oo]bj/
+[Oo]ut/
+tmp/
+*.tmp
+
+# --- Visual Studio / IDE state ---
+.vs/
+*.suo
+*.user
+*.userosscache
+*.rsuser
+.idea/
+*.DotSettings.user
+
+# --- Test results / coverage ---
+[Tt]est[Rr]esults/
+*.trx
+*.coverage
+*.coveragexml
+
+# --- NuGet ---
+packages/
+*.nupkg
+*.snupkg
+
+# --- Crash dumps ---
+*.dmp
+
+# --- Windows shell junk ---
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# --- Session / diagnostic scratch files (not project source) ---
+/BUILD_SUMMARY.txt
+/DEBUG_BUILD_READY.txt
+/IMPLEMENTATION_COMPLETE.md
+/CrowdStrike-1.8.9-diagnostics.txt
+/share-*.png
+/share-*.txt
