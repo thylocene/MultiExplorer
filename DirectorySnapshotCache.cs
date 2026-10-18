@@ -58,11 +58,13 @@ internal readonly record struct DirectorySnapshotItem(
 internal static class DirectorySnapshotCache
 {
     private static readonly TimeSpan MaximumSnapshotAge = TimeSpan.FromSeconds(45);
+    // OPTIMIZATION #9: Cache StringComparer instance
+    private static readonly StringComparer CachedComparer = StringComparer.OrdinalIgnoreCase;
     private static readonly ConcurrentDictionary<string, SnapshotState> Snapshots =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(CachedComparer);
     private static readonly object WatchGate = new();
     private static readonly Dictionary<string, WatchRegistration> Watches =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(CachedComparer);
     private static long _nextSubscriptionId;
 
     internal static Task<DirectorySnapshot> GetAsync(
@@ -70,12 +72,23 @@ internal static class DirectorySnapshotCache
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        cancellationToken.ThrowIfCancellationRequested();
         string normalizedPath = NormalizePath(path);
-        SnapshotState state = Snapshots.GetOrAdd(
-            normalizedPath,
-            static value => new SnapshotState(value));
-        return state.GetAsync(cancellationToken);
+        lock (WatchGate)
+        {
+            while (true)
+            {
+                SnapshotState state = Snapshots.GetOrAdd(normalizedPath,
+                    static value => new SnapshotState(value, onRetired: RemoveRetiredState));
+                if (state.GetAsync(cancellationToken) is { } read)
+                    return read;
+                RemoveRetiredState(state);
+            }
+        }
     }
+
+    private static void RemoveRetiredState(SnapshotState state) =>
+        Snapshots.TryRemove(new KeyValuePair<string, SnapshotState>(state.Path, state));
 
     internal static DirectorySnapshot LoadSnapshot(
         string path,
@@ -137,8 +150,9 @@ internal static class DirectorySnapshotCache
             return;
         }
 
-        if (Snapshots.TryGetValue(normalizedPath, out SnapshotState? state))
-            state.Invalidate();
+        lock (WatchGate)
+            if (Snapshots.TryGetValue(normalizedPath, out SnapshotState? state))
+                state.Invalidate();
     }
 
     internal static IDisposable Watch(string path, Action changed)
@@ -157,6 +171,8 @@ internal static class DirectorySnapshotCache
             }
 
             registration.Add(subscriptionId, changed);
+            if (Snapshots.TryGetValue(normalizedPath, out SnapshotState? state))
+                state.KeepAlive();
         }
 
         return new WatchSubscription(normalizedPath, subscriptionId);
@@ -178,38 +194,64 @@ internal static class DirectorySnapshotCache
 
             Watches.Remove(path);
             registrationToDispose = registration;
+            if (Snapshots.TryGetValue(path, out SnapshotState? state)
+                && state.RetireWhenIdle())
+                RemoveRetiredState(state);
         }
 
         registrationToDispose.Dispose();
-        Snapshots.TryRemove(path, out _);
     }
 
-    private sealed class SnapshotState(string path)
+    internal sealed class SnapshotState(
+        string path,
+        Func<string, CancellationToken, Task<DirectorySnapshot>>? loader = null,
+        Action<SnapshotState>? onRetired = null)
     {
         private readonly object _gate = new();
         private DirectorySnapshot? _snapshot;
-        private Task<DirectorySnapshot>? _loadTask;
+        private LoadRequest? _active;
+        private LoadRequest? _queued;
         private int _generation;
+        private bool _retireWhenIdle;
+        private bool _retired;
 
-        internal Task<DirectorySnapshot> GetAsync(CancellationToken cancellationToken)
+        internal string Path { get; } = path;
+
+        internal Task<DirectorySnapshot>? GetAsync(CancellationToken cancellationToken)
         {
-            Task<DirectorySnapshot> sharedTask;
+            cancellationToken.ThrowIfCancellationRequested();
+            LoadRequest request;
+            bool start = false;
             lock (_gate)
             {
+                if (_retired) return null;
                 if (_snapshot is { } snapshot
                     && DateTime.UtcNow - snapshot.CapturedUtc <= MaximumSnapshotAge)
                     return Task.FromResult(snapshot);
 
-                if (_loadTask is null)
+                if (_active is null)
                 {
-                    int generation = _generation;
-                    _loadTask = Task.Run(() => LoadSnapshot(path, CancellationToken.None));
-                    _ = ObserveLoadAsync(_loadTask, generation);
+                    request = _active = new LoadRequest(_generation);
+                    start = true;
                 }
-
-                sharedTask = _loadTask;
+                else if (_active.Generation == _generation)
+                {
+                    request = _active;
+                }
+                else if (_queued is { } queued)
+                {
+                    request = queued;
+                }
+                else
+                {
+                    request = _queued = new LoadRequest(_generation);
+                }
             }
 
+            // Capture a stable task before starting the worker: a synchronous
+            // loader may finish and clear _active before this method returns.
+            Task<DirectorySnapshot> sharedTask = request.Completion.Task;
+            if (start) _ = RunLoadsAsync(request);
             return cancellationToken.CanBeCanceled
                 ? sharedTask.WaitAsync(cancellationToken)
                 : sharedTask;
@@ -221,34 +263,92 @@ internal static class DirectorySnapshotCache
             {
                 _generation++;
                 _snapshot = null;
-                _loadTask = null;
+                // Keep the active task. Readers arriving after this change
+                // share one queued refresh instead of starting another scan.
             }
         }
 
-        private async Task ObserveLoadAsync(
-            Task<DirectorySnapshot> loadTask,
-            int generation)
+        internal void KeepAlive()
         {
-            try
+            lock (_gate)
             {
-                DirectorySnapshot snapshot = await loadTask.ConfigureAwait(false);
-                lock (_gate)
+                if (_retireWhenIdle)
                 {
-                    if (_generation != generation || !ReferenceEquals(_loadTask, loadTask))
-                        return;
+                    // Changes during the unwatched interval may have been missed,
+                    // including by a queued scan that started during that interval.
+                    _generation++;
+                    _snapshot = null;
+                }
+                _retireWhenIdle = false;
+            }
+        }
 
-                    _snapshot = snapshot;
-                    _loadTask = null;
-                }
-            }
-            catch
+        internal bool RetireWhenIdle()
+        {
+            lock (_gate)
             {
+                _generation++;
+                _snapshot = null;
+                _retireWhenIdle = true;
+                if (_active is not null) return false;
+                _retired = true;
+                return true;
+            }
+        }
+
+        private async Task RunLoadsAsync(LoadRequest first)
+        {
+            LoadRequest? current = first;
+            while (current is not null)
+            {
+                DirectorySnapshot? snapshot = null;
+                Exception? failure = null;
+                try
+                {
+                    // Individual cancellation stops a reader's wait. Other
+                    // readers still own this shared enumeration.
+                    snapshot = await (loader is null
+                        ? Task.Run(() => LoadSnapshot(Path, CancellationToken.None))
+                        : loader(Path, CancellationToken.None)).ConfigureAwait(false);
+                }
+                catch (Exception ex) { failure = ex; }
+
+                LoadRequest? next;
+                bool retired;
                 lock (_gate)
                 {
-                    if (ReferenceEquals(_loadTask, loadTask))
-                        _loadTask = null;
+                    if (snapshot is not null && current.Generation == _generation)
+                        _snapshot = snapshot;
+
+                    next = _queued;
+                    _queued = null;
+                    _active = next;
+                    if (next is not null)
+                        next.Generation = _generation;
+
+                    retired = next is null && _retireWhenIdle;
+                    if (retired)
+                    {
+                        _snapshot = null;
+                        _retired = true;
+                    }
                 }
+
+                // Original readers can use their result even if a change arrived
+                // during the scan. Only later readers wait for the queued pass;
+                // continuous writes therefore cannot starve existing readers.
+                if (failure is not null) current.Completion.TrySetException(failure);
+                else current.Completion.TrySetResult(snapshot!);
+                if (retired) onRetired?.Invoke(this);
+                current = next;
             }
+        }
+
+        private sealed class LoadRequest(int generation)
+        {
+            internal int Generation { get; set; } = generation;
+            internal TaskCompletionSource<DirectorySnapshot> Completion { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 

@@ -8,23 +8,24 @@ using System.Windows.Forms;
 
 namespace MultiExplorer;
 
-public sealed class CommandBar : ToolStrip
+public sealed class CommandBar : KeyboardToolStrip
 {
     internal const string CopyPathsShortcutText = "Ctrl+Shift+C";
 
     public enum Cmd
     {
         NewFolder, NewTab,
-        Cut, Copy, CopyPaths, Paste,
+        Cut, Copy, CopyPaths, Paste, CopyToOtherPane, MoveToOtherPane,
         Rename, Delete,
         ViewDetails, ViewList, ViewTiles, ViewIcons, ViewMediumIcons, ViewSmallIcons, ViewContent,
         ToggleDetailsPane, TogglePreviewPane,
         ShowNavPane, ShowCompactView, ShowCheckboxes, ShowFileExtensions, ShowHiddenItems,
         ToggleQuickLook,
-        SelectAll, Properties, FolderOptions, Help, About, ViewLog, SetHotkey,
+        SelectAll, SelectNone, InvertSelection, Properties, EditAddressBar, FolderOptions, Settings, Help, About, ViewLog, SetHotkey,
         ToggleStartWithWindows, ToggleMinimizeToTray,
-        GoToParent, Refresh, MirrorToOther,
+        GoToParent, Refresh, MirrorToOther, ComparePanes,
         Exit,
+        FocusLeftPane, FocusRightPane, FileSearch, TaskManager, CloseTab, Undo, Redo, WindowsSettings,
     }
 
     public event EventHandler<Cmd>?  CommandIssued;
@@ -40,9 +41,16 @@ public sealed class CommandBar : ToolStrip
     private const char GlyphPaste     = (char)0xE77F;
     private const char GlyphRename    = (char)0xE8AC;
     private const char GlyphDelete    = (char)0xE74D;
+    private const char GlyphUndo      = (char)0xE7A7;
+    private const char GlyphRedo      = (char)0xE7A6;
     private const char GlyphView      = (char)0xE8A9;
     private const char GlyphGoUp      = (char)0xE74A;
+    private const char GlyphRefresh   = (char)0xE72C;
+    private const char GlyphSearch    = (char)0xE721;
+    private const char GlyphTaskManager = (char)0xE9D9;
+    private const char GlyphWindowsSettings = (char)0xE713;
     private const char GlyphMirror    = (char)0xE8AB;
+    private const char GlyphShow      = (char)0xE890;
 
     // View-mode menu item glyphs
     private const char GlyphViewDetails     = (char)0xE9D5;
@@ -90,6 +98,7 @@ public sealed class CommandBar : ToolStrip
 
     // Maps each item that carries a glyph to that glyph so icons can be recreated at new DPI.
     private readonly List<(ToolStripItem Item, char Glyph)> _glyphItems = new();
+    private readonly Dictionary<ToolStripItem, Cmd> _commands = [];
 
     // Toggle menu items — updated by UpdateViewToggles()
     private readonly ToolStripMenuItem _miDetailsPane;
@@ -107,6 +116,7 @@ public sealed class CommandBar : ToolStrip
 
     public CommandBar()
     {
+        AccessibleName  = "Command bar";
         GripStyle       = ToolStripGripStyle.Hidden;
         RenderMode      = ToolStripRenderMode.System;
         Font            = new Font("Segoe UI", 9f);
@@ -135,6 +145,8 @@ public sealed class CommandBar : ToolStrip
         // File ops: icon only
         IconBtn(GlyphRename, "Rename (F2)",  Cmd.Rename);
         IconBtn(GlyphDelete, "Delete (Del)", Cmd.Delete);
+        IconBtn(GlyphUndo, "Undo (Ctrl+Z)", Cmd.Undo);
+        IconBtn(GlyphRedo, "Redo (Ctrl+Y)", Cmd.Redo);
         Items.Add(new ToolStripSeparator());
 
         // View dropdown
@@ -169,12 +181,25 @@ public sealed class CommandBar : ToolStrip
 
         _miDetailsPane = DropCheckItem(view, GlyphDetailsPane, "Details pane",             Cmd.ToggleDetailsPane);
         _miPreviewPane = DropCheckItem(view, GlyphPreviewPane, "Preview pane",             Cmd.TogglePreviewPane);
-        _miQuickLook   = DropCheckItem(view, GlyphQuickLook,
-            "QuickLook integration (Space)", Cmd.ToggleQuickLook);
+        _miPreviewPane.ShortcutKeyDisplayString = "Ctrl+P";
+        // QuickLook is configured in the unified Settings form. Keep a private
+        // state holder so the existing toggle-state synchronization remains
+        // compatible with commands and diagnostics without exposing a duplicate
+        // View-menu setting.
+        _miQuickLook = new ToolStripMenuItem("QuickLook integration (Space)")
+        {
+            Font = Font,
+            CheckOnClick = false,
+        };
         view.DropDownItems.Add(new ToolStripSeparator());
 
         // Show submenu
-        var show  = new ToolStripMenuItem("Show") { Font = Font };
+        var show  = new ToolStripMenuItem("Show")
+        {
+            Font = Font,
+            Image = MakeGlyph(GlyphShow),
+        };
+        _glyphItems.Add((show, GlyphShow));
         _showMenu = (ToolStripDropDownMenu)show.DropDown;
         _showMenu.ImageScalingSize = new Size(_iconPx, _iconPx);
         _showMenu.ShowCheckMargin  = true;
@@ -186,15 +211,27 @@ public sealed class CommandBar : ToolStrip
         _miFileExtensions = DropCheckItem(show, GlyphFileExt,  "File name extensions", Cmd.ShowFileExtensions);
         _miHiddenItems    = DropCheckItem(show, GlyphHidden,   "Hidden items",         Cmd.ShowHiddenItems);
         view.DropDownItems.Add(show);
+        view.DropDownItems.Add(new ToolStripSeparator());
+        DropItemWithIcon(view, GlyphMirror, "Sync files...", Cmd.ComparePanes, "Ctrl+S");
 
         Items.Add(view);
 
         Items.Add(new ToolStripSeparator());
         IconBtn(GlyphGoUp,   "Go to parent folder", Cmd.GoToParent);
+        IconBtn(GlyphRefresh, "Refresh current folder (F5)", Cmd.Refresh);
         IconBtn(GlyphMirror, "Open in other pane",  Cmd.MirrorToOther);
+
+        Items.Add(new ToolStripSeparator());
+        IconBtn(GlyphSearch, "Search (Ctrl+F)", Cmd.FileSearch);
+
+        Items.Add(new ToolStripSeparator());
+        IconBtn(GlyphTaskManager, "Task Manager", Cmd.TaskManager);
+        IconBtn(GlyphWindowsSettings, "Windows Settings", Cmd.WindowsSettings);
 
         _more = new ToolStripButton("…  ▾")
         {
+            AccessibleName    = "More commands",
+            ToolTipText       = "More commands",
             AutoToolTip       = false,
             DisplayStyle      = ToolStripItemDisplayStyle.Text,
             // ToolStrip's built-in right alignment is stable across the two
@@ -251,6 +288,23 @@ public sealed class CommandBar : ToolStrip
         ThemeManager.ApplyToolStrip(this);
         RecreateGlyphs();
         Invalidate(true);
+    }
+
+    internal void UpdateCommandState(PaneCommandState state)
+    {
+        foreach (var (item, command) in _commands)
+            item.Enabled = state.IsEnabled(command);
+    }
+
+    internal void SetHistoryText(ShellHistoryState state)
+    {
+        foreach (var (item, command) in _commands)
+        {
+            if (command is not (Cmd.Undo or Cmd.Redo)) continue;
+            item.ToolTipText = command == Cmd.Undo
+                ? $"{state.Undo.Text} (Ctrl+Z)" : $"{state.Redo.Text} (Ctrl+Y)";
+            item.AccessibleName = item.ToolTipText;
+        }
     }
 
     /// <summary>Syncs the checkmark state of all toggleable View menu items.</summary>
@@ -383,13 +437,17 @@ public sealed class CommandBar : ToolStrip
     {
         var b = new ToolStripButton
         {
+            AccessibleName = tooltip,
             Image        = MakeGlyph(glyph),
             DisplayStyle = ToolStripItemDisplayStyle.Image,
             ToolTipText  = tooltip,
             AutoToolTip  = false,
             Margin       = new Padding(3, 0, 3, 0),
+            Overflow = cmd is Cmd.Undo or Cmd.Redo or Cmd.Refresh
+                ? ToolStripItemOverflow.Never : ToolStripItemOverflow.AsNeeded,
         };
         b.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(b, cmd);
         _glyphItems.Add((b, glyph));
         Items.Add(b);
     }
@@ -406,6 +464,7 @@ public sealed class CommandBar : ToolStrip
             Margin            = margin ?? new Padding(3, 0, 3, 0),
         };
         b.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(b, cmd);
         _glyphItems.Add((b, glyph));
         Items.Add(b);
     }
@@ -422,13 +481,21 @@ public sealed class CommandBar : ToolStrip
             ShortcutKeyDisplayString = shortcutKeyDisplayString,
         };
         item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(item, cmd);
         parent.DropDownItems.Add(item);
     }
 
-    private void DropItemWithIcon(ToolStripDropDownItem parent, char glyph, string text, Cmd cmd)
+    private void DropItemWithIcon(ToolStripDropDownItem parent, char glyph, string text,
+        Cmd cmd, string? shortcutKeyDisplayString = null)
     {
-        var item = new ToolStripMenuItem(text) { Font = Font, Image = MakeGlyph(glyph) };
+        var item = new ToolStripMenuItem(text)
+        {
+            Font = Font,
+            Image = MakeGlyph(glyph),
+            ShortcutKeyDisplayString = shortcutKeyDisplayString,
+        };
         item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(item, cmd);
         _glyphItems.Add((item, glyph));
         parent.DropDownItems.Add(item);
     }
@@ -442,6 +509,7 @@ public sealed class CommandBar : ToolStrip
             CheckOnClick = false,
         };
         item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(item, cmd);
         _glyphItems.Add((item, glyph));
         parent.DropDownItems.Add(item);
         return item;
@@ -455,6 +523,7 @@ public sealed class CommandBar : ToolStrip
             CheckOnClick = false,
         };
         item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(item, cmd);
         parent.DropDownItems.Add(item);
         return item;
     }
@@ -515,17 +584,9 @@ public sealed class CommandBar : ToolStrip
             int y = LogicalToDeviceUnits(3);
             Width = LogicalToDeviceUnits(318);
 
-            AddRow("Explorer options", "Ctrl+O", Cmd.FolderOptions, rowHeight, ref y);
+            AddRow("Search", "Ctrl+F", Cmd.FileSearch, rowHeight, ref y);
             AddSeparator(separatorHeight, ref y);
-            AddRow("Set appearance", null, null, rowHeight, ref y, isAppearance: true);
-            AddRow("Set hotkey", null, Cmd.SetHotkey, rowHeight, ref y);
-            AddRow("Set Auto-start", null,
-                Cmd.ToggleStartWithWindows, rowHeight, ref y, isChecked: startWithWindows);
-            AddRow("Minimize to System Tray", null,
-                Cmd.ToggleMinimizeToTray, rowHeight, ref y,
-                isChecked: minimizeToTray);
-            AddRow("QuickLook integration (Space)", null,
-                Cmd.ToggleQuickLook, rowHeight, ref y, isChecked: quickLookEnabled);
+            AddRow("Settings", "Ctrl+,", Cmd.Settings, rowHeight, ref y);
             AddSeparator(separatorHeight, ref y);
             AddRow("View logs", "Ctrl+L", Cmd.ViewLog, rowHeight, ref y);
             AddSeparator(separatorHeight, ref y);
@@ -652,8 +713,17 @@ public sealed class CommandBar : ToolStrip
 
         private void OnPopupMouseDown(object? sender, MouseEventArgs e)
         {
-            if (e.Button != MouseButtons.Left || _hovered < 0) return;
-            MenuRow row = _rows[_hovered];
+            if (e.Button != MouseButtons.Left) return;
+            int index = _rows.FindIndex(row =>
+                !row.IsSeparator && row.Bounds.Contains(e.Location));
+            ActivateRow(index);
+        }
+
+        private void ActivateRow(int index)
+        {
+            if (index < 0 || index >= _rows.Count) return;
+            MenuRow row = _rows[index];
+            if (row.IsSeparator) return;
             if (row.IsAppearance)
             {
                 _appearanceSubmenuOpen = true;
@@ -662,8 +732,9 @@ public sealed class CommandBar : ToolStrip
             }
             if (row.Command is Cmd command)
             {
-                CommandChosen?.Invoke(this, command);
+                EventHandler<Cmd>? chosen = CommandChosen;
                 ClosePopup();
+                chosen?.Invoke(this, command);
             }
         }
 
@@ -681,7 +752,7 @@ public sealed class CommandBar : ToolStrip
                 return;
             }
             if (e.KeyCode == Keys.Enter && _hovered >= 0)
-                OnPopupMouseDown(this, new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0));
+                ActivateRow(_hovered);
         }
 
         private void ClosePopup()

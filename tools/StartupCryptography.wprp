@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="MultiExplorer"
+    Comments="Short startup investigation of Cryptographic Services waits.">
+  <Profiles>
+    <EventCollector Id="StartupCryptographyCollector"
+        Name="MultiExplorer Startup Cryptography">
+      <BufferSize Value="256" />
+      <Buffers Value="64" />
+    </EventCollector>
+
+    <!-- Provider GUIDs verified from the local Windows event manifests.
+         Collecting these ETW providers does not enable persistent event logs
+         or change certificate, application control, or security policies. -->
+    <EventProvider Id="StartupCapi2"
+        Name="5bbca4a8-b209-48dc-a8c7-b23d3e5216fb" Level="5">
+      <Keywords>
+        <Keyword Value="0xffffffffffffffff" />
+      </Keywords>
+    </EventProvider>
+    <EventProvider Id="StartupCodeIntegrity"
+        Name="4ee76bd8-3cf4-44a0-a0ac-3937643e37a3" Level="5">
+      <Keywords>
+        <Keyword Value="0xffffffffffffffff" />
+      </Keywords>
+    </EventProvider>
+    <!-- Combine with CPU.Light for context-switch, ready-thread, image-load,
+         sampled CPU and informational RPC events. Avoid RPC debug events and stacks: they caused
+         substantial overhead and lost events during the earlier investigation. -->
+    <Profile Id="StartupCryptography.Verbose.File"
+        Name="StartupCryptography" Description="Cryptographic startup waits"
+        LoggingMode="File" DetailLevel="Verbose">
+      <Collectors>
+        <EventCollectorId Value="StartupCryptographyCollector">
+          <EventProviders>
+            <EventProviderId Value="StartupCapi2" />
+            <EventProviderId Value="StartupCodeIntegrity" />
+          </EventProviders>
+        </EventCollectorId>
+      </Collectors>
+    </Profile>
+    <Profile Id="StartupCryptography.Verbose.Memory"
+        Base="StartupCryptography.Verbose.File"
+        Name="StartupCryptography" Description="Cryptographic startup waits"
+        LoggingMode="Memory" DetailLevel="Verbose" />
+  </Profiles>
+</WindowsPerformanceRecorder>

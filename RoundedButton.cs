@@ -16,6 +16,9 @@ internal sealed class RoundedButton : Button
     private bool _pressed;
     private bool _isDefault;
 
+    internal bool Borderless { get; init; }
+    internal ArrowDirection? ChevronDirection { get; init; }
+
     internal RoundedButton()
     {
         SetStyle(ControlStyles.UserPaint
@@ -95,18 +98,24 @@ internal sealed class RoundedButton : Button
         SmoothingMode previousMode = e.Graphics.SmoothingMode;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-        Color fill = !Enabled ? ThemeManager.Surface
+        Color fill = !Enabled ? Borderless ? outside : ThemeManager.Surface
             : _pressed ? ThemeManager.Pressed
             : _hovered ? ThemeManager.Hover
-            : BackColor;
+            : Borderless ? outside : BackColor;
         using (var brush = new SolidBrush(fill))
             e.Graphics.FillPath(brush, path);
 
-        Color border = !Enabled ? ThemeManager.MutedText
-            : _isDefault ? ThemeManager.Accent
-            : ThemeManager.Border;
-        using (var pen = new Pen(border, borderWidth))
+        if (!Borderless)
+        {
+            Color border = !Enabled ? ThemeManager.MutedText
+                : _isDefault ? ThemeManager.Accent
+                : ThemeManager.Border;
+            using var pen = new Pen(border, borderWidth);
             e.Graphics.DrawPath(pen, path);
+        }
+
+        if (ChevronDirection is { } direction)
+            DrawChevron(e.Graphics, direction, scale);
 
         e.Graphics.SmoothingMode = previousMode;
 
@@ -116,8 +125,9 @@ internal sealed class RoundedButton : Button
                                 | TextFormatFlags.EndEllipsis;
         if (!ShowKeyboardCues)
             flags |= TextFormatFlags.HidePrefix;
-        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle,
-            Enabled ? ForeColor : ThemeManager.MutedText, flags);
+        if (ChevronDirection is null)
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle,
+                Enabled ? ForeColor : ThemeManager.MutedText, flags);
 
         if (Focused && ShowFocusCues)
         {
@@ -127,6 +137,30 @@ internal sealed class RoundedButton : Button
             if (focusBounds.Width > 0 && focusBounds.Height > 0)
                 ControlPaint.DrawFocusRectangle(e.Graphics, focusBounds, ForeColor, fill);
         }
+    }
+
+    private void DrawChevron(Graphics graphics, ArrowDirection direction, float scale)
+    {
+        float x = ClientSize.Width / 2f;
+        float y = ClientSize.Height / 2f;
+        float halfWidth = 3f * scale;
+        float halfHeight = 6f * scale;
+        PointF[] points = direction switch
+        {
+            ArrowDirection.Left => [new(x + halfWidth, y - halfHeight),
+                new(x - halfWidth, y), new(x + halfWidth, y + halfHeight)],
+            ArrowDirection.Right => [new(x - halfWidth, y - halfHeight),
+                new(x + halfWidth, y), new(x - halfWidth, y + halfHeight)],
+            ArrowDirection.Up => [new(x - halfHeight, y + halfWidth),
+                new(x, y - halfWidth), new(x + halfHeight, y + halfWidth)],
+            _ => [new(x - halfHeight, y - halfWidth),
+                new(x, y + halfWidth), new(x + halfHeight, y - halfWidth)],
+        };
+        using var pen = new Pen(Enabled ? ForeColor : ThemeManager.MutedText, 1.6f * scale)
+        {
+            StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round,
+        };
+        graphics.DrawLines(pen, points);
     }
 
     private static GraphicsPath CreateRoundedPath(RectangleF bounds, float radius)

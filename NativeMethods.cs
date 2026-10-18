@@ -147,6 +147,24 @@ public static class NativeMethods
         public uint pid;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct CM_COLUMNINFO
+    {
+        public uint cbSize;
+        public uint dwMask;
+        public uint dwState;
+        public uint uWidth;
+        public uint uDefaultWidth;
+        public uint uIdealWidth;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)]
+        public string wszName;
+    }
+
+    public const uint CM_ENUM_VISIBLE = 0x2;
+    public const uint CM_MASK_WIDTH = 0x1;
+    public const uint CM_MASK_NAME = 0x8;
+    public const uint CM_WIDTH_AUTOSIZE = unchecked((uint)-2);
+
     /// <summary>
     /// Native PROPVARIANT layout. The property system owns any payload returned
     /// by IPropertyStore; callers must pass it to PropVariantClear when finished.
@@ -288,7 +306,8 @@ public static class NativeMethods
     // SelectItem lands at the correct slot (slot 14 from IUnknown).
     //
     // SelectItem(NULL, SVSI_SELECT=1) applies the flag to ALL items in the view.
-    // This is the documented API for "select all" — what Explorer does for Ctrl+A.
+    // A NULL PIDL with SVSI_DESELECT does not reliably clear the selection on
+    // ExplorerBrowser's current shell view; use IFolderView2.SelectItem by index.
 
     [ComImport]
     [Guid("000214E3-0000-0000-C000-000000000046")]
@@ -309,8 +328,8 @@ public static class NativeMethods
         [PreserveSig] int AddPropertySheetPages(uint dwReserved, IntPtr pfn, IntPtr lparam);
         [PreserveSig] int SaveViewState();
         /// <summary>
-        /// pidlItem = NULL → applies uFlags to ALL items in the view.
-        /// SVSI_SELECT (1) selects; SVSI_DESELECT (0) deselects.
+        /// pidlItem = NULL with SVSI_SELECT (1) selects all items.
+        /// For deselection, pass a child PIDL or use IFolderView2.SelectItem.
         /// </summary>
         [PreserveSig] int SelectItem(IntPtr pidlItem, uint uFlags);
         /// <summary>
@@ -389,6 +408,22 @@ public static class NativeMethods
         [PreserveSig] int InvokeVerbOnSelection([MarshalAs(UnmanagedType.LPStr)] string pszVerb);
         [PreserveSig] int SetViewModeAndIconSize(uint uViewMode, int iImageSize);
         [PreserveSig] int GetViewModeAndIconSize(out uint puViewMode, out int piImageSize);
+    }
+
+    [ComImport]
+    [Guid("D8EC27BB-3F3B-4042-B10A-4ACFD924D453")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IColumnManager
+    {
+        [PreserveSig] int SetColumnInfo(ref PROPERTYKEY key, ref CM_COLUMNINFO info);
+        [PreserveSig] int GetColumnInfo(ref PROPERTYKEY key, ref CM_COLUMNINFO info);
+        [PreserveSig] int GetColumnCount(uint flags, out uint count);
+        [PreserveSig] int GetColumns(uint flags,
+            [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)]
+            PROPERTYKEY[] keys, uint count);
+        [PreserveSig] int SetColumns(
+            [In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)]
+            PROPERTYKEY[] keys, uint count);
     }
 
     // ── IPersistFolder2 — called by us to get the current folder PIDL ─────────
@@ -532,6 +567,18 @@ public static class NativeMethods
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern ushort RegisterClipboardFormatW(string format);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AddClipboardFormatListener(IntPtr window);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool RemoveClipboardFormatListener(IntPtr window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsClipboardFormatAvailable(uint format);
 
     public const uint GMEM_MOVEABLE     = 0x0002;
     public const uint GMEM_ZEROINIT     = 0x0040;
@@ -722,6 +769,61 @@ public static class NativeMethods
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     public static extern IntPtr SendMessageTv(IntPtr hWnd, uint Msg, IntPtr wParam, ref TVITEM lParam);
 
+    // ── List-view state selection ─────────────────────────────────────────────
+    //
+    // LVM_SETITEMSTATE with iItem = -1 applies the state mask to every row in
+    // the control in a single native call. That keeps Select All O(1) for virtual
+    // lists, which would otherwise have to materialize every ListView item just
+    // to mark it selected.
+
+    public const uint LVM_SETITEMSTATE = 0x102B; // LVM_FIRST + 43 (LVM_SETITEMSTATEW)
+    public const uint LVIF_STATE = 0x0008;
+    public const uint LVIS_SELECTED = 0x0002;
+
+    /// <summary>Native LVITEM layout used with LVM_SETITEMSTATE.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LVITEMW
+    {
+        public uint mask;
+        public int iItem;
+        public int iSubItem;
+        public uint state;
+        public uint stateMask;
+        public IntPtr pszText;
+        public int cchTextMax;
+        public int iImage;
+        public IntPtr lParam;
+        public int iGroupId;
+        public uint cColumns;
+        public IntPtr puColumns;
+        public IntPtr piColFmt;
+        public int iGroup;
+    }
+
+    /// <summary>SendMessage overload for LVM_SETITEMSTATE (LVITEM passed by ref).</summary>
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    public static extern IntPtr SendMessageLv(IntPtr hWnd, uint Msg, IntPtr wParam, ref LVITEMW lParam);
+
+    // ── List-view row geometry ────────────────────────────────────────────────
+    //
+    // LVM_GETITEMRECT with iSubItem = 0 (LVIR_BOUNDS) returns the full row
+    // rectangle in client coordinates. The control reads iSubItem from offset 8
+    // of the pointer it receives — the same offset as RECT.right — so passing a
+    // zeroed RECT supplies iSubItem = 0 and receives the answer in place.
+
+    public const uint LVM_GETITEMRECT = 0x100E; // LVM_FIRST + 14
+    public const uint LVM_GETNEXTITEM = 0x100C; // LVM_FIRST + 12
+    public const uint LVNI_FOCUSED = 0x0001;
+
+    /// <summary>SendMessage overload for LVM_GETITEMRECT (RECT aliased as LVITEM).</summary>
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    public static extern IntPtr SendMessageLvRect(IntPtr hWnd, uint Msg, IntPtr wParam, ref RECT lParam);
+
+    [DllImport("user32.dll")]
+    public static extern int GetScrollPos(IntPtr hWnd, int nBar);
+
+    public const int SB_HORZ = 0;
+
     // ── IOleCommandTarget — standard OLE commands on shell views ────────────────
     //
     // OLECMDID_CUT=5, OLECMDID_COPY=6, OLECMDID_PASTE=7, OLECMDID_PROPERTIES=10,
@@ -784,6 +886,7 @@ public static class NativeMethods
     public static extern int SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, ref LVHITTESTINFO lParam);
 
     public const uint LVM_HITTEST = 0x1012; // LVM_FIRST (0x1000) + 18
+    public const uint LVM_SCROLL = 0x1014; // LVM_FIRST (0x1000) + 20
     public const uint LVM_GETEDITCONTROL = 0x1018; // LVM_FIRST (0x1000) + 24
     public const uint LVM_GETHEADER = 0x101F; // LVM_FIRST (0x1000) + 31
     public const uint EM_SETSEL = 0x00B1;
@@ -841,6 +944,11 @@ public static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
 
+    /// <summary>Converts a window client point to physical screen coordinates.</summary>
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+
     /// <summary>Returns the client-area rectangle of hWnd (top/left are always 0).</summary>
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -867,6 +975,44 @@ public static class NativeMethods
     public static extern int SHBindToParent(IntPtr pidl, ref Guid riid,
         out IntPtr ppv, out IntPtr ppidlLast);
 
+    [DllImport("shell32.dll")]
+    public static extern int SHGetDesktopFolder(out IntPtr folder);
+
+    /// <summary>Reports how much space, and how many items, the Recycle Bin holds.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SHQUERYRBINFO
+    {
+        public uint cbSize;
+        public long i64Size;
+        public long i64NumItems;
+    }
+
+    /// <summary>
+    /// Queries the Recycle Bin. A null root path reports every fixed and removable
+    /// drive, which is what File Explorer's Bin totals show.
+    /// </summary>
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern int SHQueryRecycleBin(
+        [MarshalAs(UnmanagedType.LPWStr)] string? pszRootPath,
+        ref SHQUERYRBINFO pSHQueryRBInfo);
+
+    /// <summary>
+    /// Empties the Recycle Bin. Without flags Windows shows its own confirmation
+    /// prompt and progress UI, exactly as its Recycle Bin commands do.
+    /// </summary>
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern int SHEmptyRecycleBin(IntPtr hwnd,
+        [MarshalAs(UnmanagedType.LPWStr)] string? pszRootPath, uint dwFlags);
+
+    // ── SHEmptyRecycleBin flags ───────────────────────────────────────────────
+    public const uint SHERB_NOCONFIRMATION = 0x00000001;
+    public const uint SHERB_NOPROGRESSUI   = 0x00000002;
+    public const uint SHERB_NOSOUND        = 0x00000004;
+
+    /// <summary>Item types an <see cref="IShellFolder.EnumObjects"/> call returns.</summary>
+    public const uint SHCONTF_FOLDERS    = 0x0020;
+    public const uint SHCONTF_NONFOLDERS = 0x0040;
+
     [ComImport]
     [Guid("000214E6-0000-0000-C000-000000000046")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -889,6 +1035,21 @@ public static class NativeMethods
         [PreserveSig] int GetDisplayNameOf(IntPtr pidl, uint uFlags, out IntPtr pStrRet);
         [PreserveSig] int SetNameOf(IntPtr hwnd, IntPtr pidl,
             [MarshalAs(UnmanagedType.LPWStr)] string pszName, uint uFlags, IntPtr ppidlOut);
+    }
+
+    /// <summary>
+    /// Enumerates the child items of a folder. Each returned PIDL is owned by the
+    /// caller and must be released with <see cref="CoTaskMemFree"/>.
+    /// </summary>
+    [ComImport]
+    [Guid("000214F2-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IEnumIDList
+    {
+        [PreserveSig] int Next(uint celt, out IntPtr rgelt, out uint pceltFetched);
+        [PreserveSig] int Skip(uint celt);
+        [PreserveSig] int Reset();
+        [PreserveSig] int Clone(out IntPtr ppenum);
     }
 
     [ComImport]
@@ -982,7 +1143,7 @@ public static class NativeMethods
         public IntPtr lpTitle;
         public IntPtr lpVerbW;
         public IntPtr lpParametersW;
-        public IntPtr lpDirectoryW;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? lpDirectoryW;
         public IntPtr lpTitleW;
         public POINT  ptInvoke;
     }
@@ -1049,6 +1210,75 @@ public static class NativeMethods
         [MarshalAs(UnmanagedType.Bool)] bool byPosition,
         ref MENUITEMINFO menuItemInfo);
 
+    /// <summary>Moves a native menu entry while retaining its Shell command ID,
+    /// submenu, state, checkmarks, bitmap, and extension data.</summary>
+    public static bool MoveMenuItem(IntPtr menu, uint source, uint destination)
+    {
+        if (menu == IntPtr.Zero)
+            throw new ArgumentException("A menu handle is required.", nameof(menu));
+        if (source == destination) return true;
+
+        const uint itemMask = 0x0001 | 0x0002 | 0x0004 | 0x0008
+            | 0x0020 | 0x0080 | 0x0100;
+        var item = new MENUITEMINFO
+        {
+            cbSize = (uint)Marshal.SizeOf<MENUITEMINFO>(),
+            fMask = itemMask,
+        };
+        if (!GetMenuItemInfo(menu, source, true, ref item)) return false;
+        if ((item.fType & 0x0100) != 0) return false; // Shell-owned owner drawing
+
+        var label = new StringBuilder(512);
+        GetMenuString(menu, source, label, label.Capacity, MF_BYPOSITION);
+        IntPtr labelPointer = IntPtr.Zero;
+        try
+        {
+            if ((item.fType & MF_SEPARATOR) == 0)
+            {
+                labelPointer = Marshal.StringToCoTaskMemUni(label.ToString());
+                item.fMask |= 0x0040; // MIIM_STRING
+                item.dwTypeData = labelPointer;
+                item.cch = (uint)label.Length;
+            }
+
+            // RemoveMenu detaches submenus; DeleteMenu would destroy them.
+            if (!RemoveMenu(menu, source, MF_BYPOSITION)) return false;
+            uint adjustedDestination = source < destination
+                ? destination - 1
+                : destination;
+            if (InsertMenuItem(menu, adjustedDestination, true, ref item))
+                return true;
+
+            if (!InsertMenuItem(menu, source, true, ref item))
+                throw new InvalidOperationException(
+                    "Could not restore a Shell context-menu item after moving it.");
+            return false;
+        }
+        finally
+        {
+            if (labelPointer != IntPtr.Zero)
+                Marshal.FreeCoTaskMem(labelPointer);
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode,
+        EntryPoint = "GetMenuItemInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMenuItemInfo(IntPtr menu, uint item,
+        [MarshalAs(UnmanagedType.Bool)] bool byPosition,
+        ref MENUITEMINFO menuItemInfo);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode,
+        EntryPoint = "InsertMenuItemW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool InsertMenuItem(IntPtr menu, uint item,
+        [MarshalAs(UnmanagedType.Bool)] bool byPosition,
+        ref MENUITEMINFO menuItemInfo);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RemoveMenu(IntPtr menu, uint position, uint flags);
+
     /// <summary>Displays a context menu and returns the selected command ID
     /// when TPM_RETURNCMD is set (0 = cancelled).</summary>
     [DllImport("user32.dll")]
@@ -1104,6 +1334,15 @@ public static class NativeMethods
         uint filter,
         ref Guid riid,
         out IntPtr propertyDescriptionList);
+
+    [DllImport("propsys.dll")]
+    public static extern int PSGetNameFromPropertyKey(
+        ref PROPERTYKEY key, out IntPtr canonicalName);
+
+    [DllImport("propsys.dll", CharSet = CharSet.Unicode)]
+    public static extern int PSGetPropertyKeyFromName(
+        [MarshalAs(UnmanagedType.LPWStr)] string canonicalName,
+        out PROPERTYKEY key);
 
     /// <summary>Formats a Shell property value using its registered display formatter.</summary>
     [DllImport("propsys.dll")]
@@ -1169,6 +1408,27 @@ public static class NativeMethods
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetCursor(IntPtr hCursor);
+
+    [DllImport("user32.dll", EntryPoint = "LoadCursorW")]
+    public static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsZoomed(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    public const int SW_MAXIMIZE = 3;
+    public const int SW_SHOW = 5;
+    public const int SW_RESTORE = 9;
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1261,6 +1521,7 @@ public static class NativeMethods
     public const int MOD_SHIFT    = 0x0004;
     public const int MOD_WIN      = 0x0008;
     public const int MOD_NOREPEAT = 0x4000;  // prevents repeated firing while key is held
+    public const int VK_E         = 0x45;
     public const int VK_M         = 0x4D;
 
     // ── IShellItemArray — returned by IFolderView2::GetSelection ─────────────────
@@ -1322,7 +1583,41 @@ public static class NativeMethods
         [PreserveSig] int TranslateAccelerator(ref MSG pmsg);
     }
 
-    // ── IInitializeWithFile — first-choice init for preview handlers ──────────────
+    // Optional preview-handler interface for the host's background and text colours.
+    [ComImport]
+    [Guid("196bf9a5-b346-4ef0-aa1e-5dcdb76768b1")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IPreviewHandlerVisuals
+    {
+        [PreserveSig] int SetBackgroundColor(int color);
+        [PreserveSig] int SetFont(IntPtr logFont);
+        [PreserveSig] int SetTextColor(int color);
+    }
+
+    // Preview handlers run in their registered local server/surrogate, never
+    // inside the file manager. Stream initialization is preferred when supported.
+    internal const uint CLSCTX_LOCAL_SERVER = 0x4;
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    internal static extern int CoCreateInstance(
+        ref Guid clsid, IntPtr outer, uint context, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out IPreviewHandler? handler);
+
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern int SHCreateStreamOnFileEx(
+        string path, uint mode, uint attributes,
+        [MarshalAs(UnmanagedType.Bool)] bool create, IStream? template,
+        out IStream? stream);
+
+    [ComImport]
+    [Guid("b824b49d-22ac-4161-ac8a-9916e8fa3f7f")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IInitializeWithStream
+    {
+        [PreserveSig] int Initialize(IStream stream, uint mode);
+    }
+
+    // ── IInitializeWithFile — fallback for file-only preview handlers ───────────
 
     [ComImport]
     [Guid("b7d14566-0509-4cce-a71f-0a554233bd9b")]

@@ -1,15 +1,24 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace MultiExplorer;
 
-internal sealed class OperationProgressForm : Form
+internal sealed class OperationProgressForm : OperationDialogForm
 {
+    private const int WmQueryEndSession = 0x0011;
+    private const int WmEndSession = 0x0016;
     private const int WindowClientWidth = 560;
     private const int ExpandedRowHeight = 326;
     private const int MaximumVisibleRows = 3;
+    private static readonly IntPtr HwndTopMost = new(-1);
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpShowWindow = 0x0040;
+    private const int WsExTopMost = 0x00000008;
 
     private readonly FlowLayoutPanel _rowsPanel;
     private readonly Dictionary<Guid, OperationProgressRow> _rows = [];
@@ -19,6 +28,7 @@ internal sealed class OperationProgressForm : Form
     internal event EventHandler<Guid>? CancellationRequested;
     internal event EventHandler<Guid>? PauseRequested;
     internal event EventHandler<Guid>? ResumeRequested;
+    internal event EventHandler? ShutdownRequested;
 
     internal OperationProgressForm()
     {
@@ -38,7 +48,7 @@ internal sealed class OperationProgressForm : Form
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             AutoScroll = true,
-            BackColor = SystemColors.Window,
+            BackColor = ThemeManager.Background,
             Padding = Padding.Empty,
         };
         _rowsPanel.Resize += (_, _) => ResizeRows();
@@ -48,6 +58,35 @@ internal sealed class OperationProgressForm : Form
     }
 
     protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams parameters = base.CreateParams;
+            parameters.ExStyle |= WsExTopMost;
+            return parameters;
+        }
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == WmQueryEndSession)
+        {
+            ShutdownRequested?.Invoke(this, EventArgs.Empty);
+            message.Result = (IntPtr)1;
+            return;
+        }
+
+        if (message.Msg == WmEndSession && message.WParam != IntPtr.Zero)
+        {
+            ShutdownRequested?.Invoke(this, EventArgs.Empty);
+            message.Result = IntPtr.Zero;
+            return;
+        }
+
+        base.WndProc(ref message);
+    }
 
     internal void UpdateOperations(
         IReadOnlyList<FileOperationState> operations,
@@ -107,8 +146,47 @@ internal sealed class OperationProgressForm : Form
             UpdateWindowSizeAndPosition(reposition: true);
         if (addedOperation)
             _dismissedOperations.Clear();
-        if (!Visible && operations.Any(state => !_dismissedOperations.Contains(state.Id)))
-            Show();
+        bool hasVisiblePopup = HasVisibleOwnedPopup();
+        // A fast scan may open its dialog before the delayed progress window is
+        // first shown. Wait until the choice is made instead of raising its owner.
+        if (!Visible && !hasVisiblePopup && operations.Any(state => !_dismissedOperations.Contains(state.Id)))
+            ShowTopMostWithoutActivation();
+        else if (OperationWindowPromotionPolicy.ShouldReassertProgressWindow(
+                     Visible, hasVisiblePopup))
+            ReassertTopMostWithoutActivation();
+    }
+
+    internal void ShowFailure(
+        FileOperationRequest request,
+        FileOperationState state)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(state);
+
+        if (request.WindowPlacement is not null)
+        {
+            _placement = request.WindowPlacement;
+            UpdateWindowSizeAndPosition(reposition: true);
+        }
+
+        bool wasVisible = Visible;
+        if (!wasVisible)
+            ShowTopMostWithoutActivation();
+        try
+        {
+            MessageBox.Show(
+                this,
+                FileOperationFailurePresentation.CreateMessage(state, request),
+                "File operation failed",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error,
+                MessageBoxDefaultButton.Button1);
+        }
+        finally
+        {
+            if (!wasVisible)
+                Hide();
+        }
     }
 
     private void UpdateWindowTitle(IReadOnlyList<FileOperationState> operations)
@@ -121,9 +199,48 @@ internal sealed class OperationProgressForm : Form
 
         int percentage = (int)Math.Round(operations.Average(
             static state => OperationProgressMath.CalculatePercentage(state)));
+        if (operations.Count == 1 && operations[0].Phase != FileOperationPhase.Transferring)
+        {
+            Text = operations[0].Phase switch
+            {
+                FileOperationPhase.Scanning => "Checking files and folders…",
+                FileOperationPhase.AwaitingDecision => "Waiting for your choice…",
+                _ => "Preparing to copy…",
+            };
+            return;
+        }
         Text = operations.All(static state => state.Status == FileOperationStatus.Paused)
             ? $"Paused - {percentage}% complete"
             : $"{percentage}% complete";
+    }
+
+    private void ShowTopMostWithoutActivation()
+    {
+        Show();
+        ReassertTopMostWithoutActivation();
+    }
+
+    private void ReassertTopMostWithoutActivation()
+    {
+        SetWindowPos(
+            Handle,
+            HwndTopMost,
+            0,
+            0,
+            0,
+            0,
+            SwpNoSize | SwpNoMove | SwpNoActivate | SwpShowWindow);
+    }
+
+    private bool HasVisibleOwnedPopup()
+    {
+        // GetLastActivePopup can return the owner when a visible choice dialog
+        // isn't active. Managed ownership tracks both of our decision dialogs.
+        if (OwnedForms.Any(static form => form.Visible)) return true;
+        IntPtr popup = GetLastActivePopup(Handle);
+        return popup != IntPtr.Zero
+            && popup != Handle
+            && IsWindowVisible(popup);
     }
 
     private void OnRowCancellationRequested(object? sender, EventArgs e)
@@ -184,6 +301,13 @@ internal sealed class OperationProgressForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        if (e.CloseReason == CloseReason.WindowsShutDown)
+        {
+            ShutdownRequested?.Invoke(this, EventArgs.Empty);
+            base.OnFormClosing(e);
+            return;
+        }
+
         if (e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
@@ -194,6 +318,24 @@ internal sealed class OperationProgressForm : Form
 
         base.OnFormClosing(e);
     }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(
+        IntPtr window,
+        IntPtr insertAfter,
+        int x,
+        int y,
+        int width,
+        int height,
+        uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetLastActivePopup(IntPtr owner);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr window);
 }
 
 internal sealed class OperationProgressRow : UserControl
@@ -204,22 +346,23 @@ internal sealed class OperationProgressRow : UserControl
     private readonly LinkLabel _summary;
     private readonly Label _percentage;
     private readonly OperationPerformanceGraph _performanceGraph;
+    private readonly OperationPreparationProgress _preparationProgress;
     private readonly Label _currentItem;
     private readonly Label _timeRemaining;
     private readonly Label _itemsRemaining;
     private readonly OperationCommandButton _pause;
     private readonly OperationCommandButton _cancel;
-    private readonly Panel _detailsSeparator;
+    private readonly OperationDetailsSeparator _detailsSeparator;
     private readonly OperationDetailsToggle _detailsToggle;
     private readonly ToolTip _toolTip = new();
-    private long _lastMeasurementTick;
-    private long _lastProgressTick;
-    private double _lastMeasurement;
+    private readonly OperationRateAverage _rateAverage = new(
+        TimeSpan.FromSeconds(2));
     private ProgressMeasurement _measurementKind;
     private FileOperationStatus _lastStatus;
     private int _maximumDisplayedPercentage;
     private bool _wasPaused;
     private bool _expanded = true;
+    private bool _preparing;
 
     internal Guid OperationId { get; }
     internal event EventHandler? CancellationRequested;
@@ -234,16 +377,16 @@ internal sealed class OperationProgressRow : UserControl
         Height = ExpandedHeight;
         Margin = Padding.Empty;
         Padding = new Padding(34, 0, 34, 0);
-        BackColor = SystemColors.Window;
+        BackColor = ThemeManager.Background;
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
         _summary = new LinkLabel
         {
             AutoEllipsis = true,
             LinkBehavior = LinkBehavior.NeverUnderline,
-            LinkColor = Color.FromArgb(0, 102, 204),
-            ActiveLinkColor = Color.FromArgb(0, 82, 164),
-            VisitedLinkColor = Color.FromArgb(0, 102, 204),
+            LinkColor = ThemeManager.AccentText,
+            ActiveLinkColor = ThemeManager.AccentText,
+            VisitedLinkColor = ThemeManager.AccentText,
             UseMnemonic = false,
             Location = new Point(34, 14),
             Height = 21,
@@ -261,6 +404,11 @@ internal sealed class OperationProgressRow : UserControl
         {
             Location = new Point(34, 77),
             Height = 101,
+        };
+        _preparationProgress = new OperationPreparationProgress
+        {
+            MarqueeAnimationSpeed = 30,
+            AccessibleName = "Checking files and folders", Visible = false,
         };
         _currentItem = CreateDetailLabel(193);
         _timeRemaining = CreateDetailLabel(216);
@@ -289,11 +437,10 @@ internal sealed class OperationProgressRow : UserControl
         _toolTip.SetToolTip(_pause, "Pause operation");
         _toolTip.SetToolTip(_cancel, "Cancel operation");
 
-        _detailsSeparator = new Panel
+        _detailsSeparator = new OperationDetailsSeparator
         {
             Location = new Point(0, 273),
             Height = 1,
-            BackColor = Color.FromArgb(225, 225, 225),
         };
         _detailsToggle = new OperationDetailsToggle
         {
@@ -307,6 +454,7 @@ internal sealed class OperationProgressRow : UserControl
             _summary,
             _percentage,
             _performanceGraph,
+            _preparationProgress,
             _currentItem,
             _timeRemaining,
             _itemsRemaining,
@@ -341,6 +489,23 @@ internal sealed class OperationProgressRow : UserControl
             FileOperationStatus.Cancelling => $"Cancelling - {percentage}% complete",
             _ => $"{percentage}% complete",
         };
+        _preparing = !state.IsTerminal && state.Phase != FileOperationPhase.Transferring;
+        _performanceGraph.Visible = _expanded && !_preparing;
+        _preparationProgress.Visible = _expanded && _preparing;
+        if (_preparing)
+        {
+            _percentage.Text = state.Status == FileOperationStatus.Cancelling
+                ? "Cancelling…" : state.Status == FileOperationStatus.Paused
+                ? "Paused" : state.Phase switch
+                {
+                    FileOperationPhase.Scanning => "Checking files and folders…",
+                    FileOperationPhase.AwaitingDecision => "Waiting for your choice…",
+                    _ => "Preparing to copy…",
+                };
+            _preparationProgress.MarqueeAnimationSpeed =
+                state.Phase == FileOperationPhase.AwaitingDecision
+                || state.Status == FileOperationStatus.Paused ? 0 : 30;
+        }
         _performanceGraph.SetCompletionPercentage(percentage);
 
         string currentItem = string.IsNullOrWhiteSpace(state.CurrentItem)
@@ -349,13 +514,26 @@ internal sealed class OperationProgressRow : UserControl
         _currentItem.Text = $"Name: {currentItem}";
         _toolTip.SetToolTip(_currentItem, state.CurrentItem);
 
-        UpdatePerformance(state);
-        UpdateRemainingDetails(state);
+        if (_preparing)
+        {
+            _rateAverage.Reset();
+            _timeRemaining.Text = state.Phase == FileOperationPhase.Preparing
+                ? "Preparing the selected items…"
+                : $"Checked: {state.ScannedFiles:N0} files and {state.ScannedFolders:N0} folders";
+            _itemsRemaining.Text = state.Phase == FileOperationPhase.Preparing
+                ? "Copying has not started yet."
+                : $"Conflicts found: {state.Conflicts:N0}";
+        }
+        else
+        {
+            UpdatePerformance(state);
+            UpdateRemainingDetails(state);
+        }
 
         _cancel.Enabled = state.Status is FileOperationStatus.Queued
             or FileOperationStatus.Running or FileOperationStatus.Paused;
-        _pause.Enabled = state.Status is FileOperationStatus.Running
-            or FileOperationStatus.Paused;
+        _pause.Enabled = state.Status == FileOperationStatus.Paused
+            || !_preparing && state.Status == FileOperationStatus.Running;
         bool paused = state.Status == FileOperationStatus.Paused;
         _pause.Command = paused
             ? OperationCommandIcon.Resume
@@ -375,10 +553,13 @@ internal sealed class OperationProgressRow : UserControl
             FileOperationKind.DeletePermanently => "Permanently deleting",
             _ => "Processing",
         };
+        if (state.Kind == FileOperationKind.Copy && state.Phase != FileOperationPhase.Transferring)
+            action = "Preparing to copy";
         string source = state.SourceDisplayName ?? "selected location";
         string count = state.TotalItems.ToString("N0", CultureInfo.CurrentCulture);
         string itemWord = state.TotalItems == 1 ? "item" : "items";
-        string prefix = $"{action} {count} {itemWord} from ";
+        string qualifier = state.ItemCountIsComplete ? string.Empty : "selected ";
+        string prefix = $"{action} {count} {qualifier}{itemWord} from ";
         string destination = state.DestinationDisplayName ?? string.Empty;
         string suffix = state.Kind is FileOperationKind.Copy or FileOperationKind.Move
             && destination.Length > 0
@@ -401,17 +582,18 @@ internal sealed class OperationProgressRow : UserControl
             && state.Kind is FileOperationKind.Copy or FileOperationKind.Move
                 ? ProgressMeasurement.Bytes
                 : ProgressMeasurement.Items;
-        double measurement = measurementKind == ProgressMeasurement.Bytes
-            ? state.BytesCompleted
-            : state.CompletedItems;
+        double measurement = measurementKind switch
+        {
+            ProgressMeasurement.Bytes => state.BytesCompleted,
+            _ => OperationProgressMath.GetCompletedItemsForRate(state),
+        };
 
         long now = Environment.TickCount64;
         if (state.Status == FileOperationStatus.Paused)
         {
             _wasPaused = true;
-            _lastMeasurementTick = now;
-            _lastProgressTick = now;
-            _lastMeasurement = Math.Max(_lastMeasurement, measurement);
+            _rateAverage.Reset();
+            _measurementKind = measurementKind;
             _performanceGraph.SetPaused(true);
             return;
         }
@@ -419,9 +601,7 @@ internal sealed class OperationProgressRow : UserControl
         if (_wasPaused)
         {
             _wasPaused = false;
-            _lastMeasurementTick = now;
-            _lastProgressTick = now;
-            _lastMeasurement = Math.Max(_lastMeasurement, measurement);
+            _rateAverage.Reset();
             _measurementKind = measurementKind;
             _performanceGraph.SetPaused(false);
             _performanceGraph.SetRate(0);
@@ -430,54 +610,45 @@ internal sealed class OperationProgressRow : UserControl
         }
 
         _performanceGraph.SetPaused(false);
-        if (_lastMeasurementTick == 0 || measurementKind != _measurementKind)
+        if (measurementKind != _measurementKind)
         {
-            _lastMeasurementTick = now;
-            _lastProgressTick = now;
-            _lastMeasurement = measurement;
+            _rateAverage.Reset();
             _measurementKind = measurementKind;
+        }
+
+        double? averageRate = _rateAverage.AddSample(now, measurement);
+        if (averageRate is null)
+        {
             _performanceGraph.SetRate(0);
             _performanceGraph.SetRateText("Speed: Calculating…");
             return;
         }
 
-        measurement = Math.Max(measurement, _lastMeasurement);
-        if (measurement <= _lastMeasurement)
+        _performanceGraph.SetRate(averageRate.Value);
+        _performanceGraph.SetRateText(measurementKind switch
         {
-            if (now - _lastProgressTick >= 750)
-            {
-                _performanceGraph.SetRate(0);
-                _performanceGraph.SetRateText(measurementKind == ProgressMeasurement.Bytes
-                    ? "Speed: 0 B/s"
-                    : "Speed: 0 items/s");
-            }
-            return;
-        }
-
-        long elapsedMilliseconds = Math.Max(1, now - _lastMeasurementTick);
-        double rate = (measurement - _lastMeasurement) * 1000 / elapsedMilliseconds;
-        _performanceGraph.SetRate(rate);
-        _performanceGraph.SetRateText(measurementKind == ProgressMeasurement.Bytes
-            ? $"Speed: {FormatByteRate(rate)}"
-            : $"Speed: {rate:0} items/s");
-        _lastMeasurementTick = now;
-        _lastProgressTick = now;
-        _lastMeasurement = measurement;
+            ProgressMeasurement.Bytes => $"Speed: {FormatByteRate(averageRate.Value)}",
+            _ => $"Speed: {averageRate.Value:0} items/s",
+        });
     }
 
     private void UpdateRemainingDetails(FileOperationState state)
     {
-        int completedItems = state.TotalItems > 0
-            ? Math.Min(state.CompletedItems, state.TotalItems)
-            : state.CompletedItems;
-        int remainingItems = Math.Max(0, state.TotalItems - completedItems);
+        int? remainingItems = OperationProgressMath.GetRemainingItemCount(state);
+        ulong? estimatedRemainingItems =
+            OperationProgressMath.EstimateRemainingPermanentDeleteItems(state);
         ulong remainingBytes = state.TotalBytes > state.BytesCompleted
             ? state.TotalBytes - state.BytesCompleted
             : 0;
 
-        _itemsRemaining.Text = $"Items remaining: "
-            + remainingItems.ToString("N0", CultureInfo.CurrentCulture)
-            + (state.TotalBytes > 0 ? $" ({FormatByteSize(remainingBytes)})" : string.Empty);
+        _itemsRemaining.Text = remainingItems is int count
+            ? $"Items remaining: {count.ToString("N0", CultureInfo.CurrentCulture)}"
+                + (state.TotalBytes > 0 ? $" ({FormatByteSize(remainingBytes)})" : string.Empty)
+            : estimatedRemainingItems is ulong estimate
+                ? $"Items remaining: About {estimate.ToString("N0", CultureInfo.CurrentCulture)}"
+            : state.ProcessedItems > 0
+                ? $"Items remaining: Calculating… ({state.ProcessedItems.ToString("N0", CultureInfo.CurrentCulture)} deleted)"
+            : "Items remaining: Calculating…";
 
         if (state.Status == FileOperationStatus.Paused
             && !string.IsNullOrEmpty(_timeRemaining.Text)
@@ -485,14 +656,19 @@ internal sealed class OperationProgressRow : UserControl
             return;
 
         double rate = _performanceGraph.DisplayedRate;
-        double remainingWork = _measurementKind == ProgressMeasurement.Bytes
-            ? remainingBytes
-            : remainingItems;
-        _timeRemaining.Text = rate <= 0.01 || remainingWork <= 0
-            ? remainingWork <= 0
-                ? "Time remaining: About 0 seconds"
-                : "Time remaining: Calculating…"
-            : $"Time remaining: {FormatRemainingTime(remainingWork / rate)}";
+        double? remainingWork = _measurementKind switch
+        {
+            ProgressMeasurement.Bytes when remainingBytes > 0 => remainingBytes,
+            ProgressMeasurement.Items when remainingItems is > 0 => remainingItems.Value,
+            ProgressMeasurement.Items when estimatedRemainingItems is > 0 =>
+                estimatedRemainingItems.Value,
+            _ => null,
+        };
+        _timeRemaining.Text = state.Status == FileOperationStatus.Completed
+            ? "Time remaining: About 0 seconds"
+            : remainingWork is > 0 && rate > 0.01
+                ? $"Time remaining: {FormatRemainingTime(remainingWork.Value / rate)}"
+                : "Time remaining: Calculating…";
     }
 
     private static string FormatRemainingTime(double seconds)
@@ -546,7 +722,8 @@ internal sealed class OperationProgressRow : UserControl
             return;
 
         _expanded = expanded;
-        _performanceGraph.Visible = expanded;
+        _performanceGraph.Visible = expanded && !_preparing;
+        _preparationProgress.Visible = expanded && _preparing;
         _currentItem.Visible = expanded;
         _timeRemaining.Visible = expanded;
         _itemsRemaining.Visible = expanded;
@@ -581,6 +758,8 @@ internal sealed class OperationProgressRow : UserControl
             ScaleLogical(31));
         _performanceGraph.SetBounds(
             Padding.Left, ScaleLogical(77), contentWidth, ScaleLogical(101));
+        _preparationProgress.SetBounds(
+            Padding.Left, ScaleLogical(111), contentWidth, ScaleLogical(22));
         _currentItem.SetBounds(
             Padding.Left, ScaleLogical(193), contentWidth, ScaleLogical(21));
         _timeRemaining.SetBounds(
@@ -663,10 +842,13 @@ internal sealed class OperationCommandButton : Control
     {
         base.OnPaint(e);
         if (_hovered && Enabled)
-            e.Graphics.FillRectangle(SystemBrushes.ControlLight, ClientRectangle);
+        {
+            using var hover = new SolidBrush(ThemeManager.Hover);
+            e.Graphics.FillRectangle(hover, ClientRectangle);
+        }
 
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        Color color = Enabled ? SystemColors.ControlText : SystemColors.GrayText;
+        Color color = Enabled ? ThemeManager.Text : ThemeManager.MutedText;
         float scale = DeviceDpi / 96F;
         float centerX = ClientSize.Width / 2F;
         float centerY = ClientSize.Height / 2F;
@@ -708,7 +890,7 @@ internal sealed class OperationCommandButton : Control
         }
 
         if (Focused && ShowFocusCues)
-            ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -3, -3));
+            ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -3, -3), ForeColor, BackColor);
     }
 
     protected override void OnMouseEnter(EventArgs e)
@@ -777,7 +959,10 @@ internal sealed class OperationDetailsToggle : Control
     {
         base.OnPaint(e);
         if (_hovered)
-            e.Graphics.FillRectangle(SystemBrushes.ControlLight, ClientRectangle);
+        {
+            using var hover = new SolidBrush(ThemeManager.Hover);
+            e.Graphics.FillRectangle(hover, ClientRectangle);
+        }
 
         float scale = DeviceDpi / 96F;
         float left = 7F * scale;
@@ -797,7 +982,7 @@ internal sealed class OperationDetailsToggle : Control
                 new(left + halfWidth, centerY + halfHeight),
                 new(left + halfWidth * 2, centerY - halfHeight),
             ];
-        using var pen = new Pen(SystemColors.GrayText, Math.Max(1F, scale));
+        using var pen = new Pen(ThemeManager.MutedText, Math.Max(1F, scale));
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         e.Graphics.DrawLines(pen, chevron);
 
@@ -807,11 +992,11 @@ internal sealed class OperationDetailsToggle : Control
             Expanded ? "Fewer details" : "More details",
             Font,
             new Rectangle(textLeft, 0, Math.Max(1, Width - textLeft), Height),
-            SystemColors.ControlText,
+            ThemeManager.Text,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
         if (Focused && ShowFocusCues)
-            ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -3, -3));
+            ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -3, -3), ForeColor, BackColor);
     }
 
     protected override void OnMouseEnter(EventArgs e)
@@ -871,7 +1056,7 @@ internal sealed class OperationPerformanceGraph : Control
                  | ControlStyles.OptimizedDoubleBuffer
                  | ControlStyles.ResizeRedraw
                  | ControlStyles.UserPaint, true);
-        BackColor = SystemColors.Window;
+        BackColor = ThemeManager.Background;
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
         TabStop = false;
         _animationTimer = new System.Windows.Forms.Timer
@@ -932,6 +1117,9 @@ internal sealed class OperationPerformanceGraph : Control
         if (Math.Abs(_displayedValue - _targetValue) < 0.01)
             _displayedValue = _targetValue;
 
+        if (_samples.Count == 0 && _displayedValue <= 0)
+            return;
+
         _samples.Add(_displayedValue);
         if (_samples.Count > MaximumSamples)
             _samples.RemoveAt(0);
@@ -951,15 +1139,15 @@ internal sealed class OperationPerformanceGraph : Control
         borderBounds.Height--;
         Rectangle graphBounds = Rectangle.Inflate(borderBounds, -1, -1);
 
-        Color gridColor = _paused
-            ? Color.FromArgb(229, 220, 169)
-            : Color.FromArgb(205, 232, 210);
-        Color completionColor = _paused
-            ? Color.FromArgb(247, 235, 153)
-            : Color.FromArgb(183, 231, 173);
-        Color graphColor = _paused
-            ? Color.FromArgb(184, 157, 0)
-            : Color.FromArgb(0, 181, 42);
+        Color gridColor = ThemeManager.IsDark
+            ? (_paused ? Color.FromArgb(90, 83, 40) : Color.FromArgb(57, 79, 60))
+            : (_paused ? Color.FromArgb(229, 220, 169) : Color.FromArgb(205, 232, 210));
+        Color completionColor = ThemeManager.IsDark
+            ? (_paused ? Color.FromArgb(62, 57, 32) : Color.FromArgb(36, 63, 40))
+            : (_paused ? Color.FromArgb(247, 235, 153) : Color.FromArgb(183, 231, 173));
+        Color graphColor = ThemeManager.IsDark
+            ? (_paused ? Color.FromArgb(120, 103, 29) : Color.FromArgb(45, 118, 64))
+            : (_paused ? Color.FromArgb(184, 157, 0) : Color.FromArgb(0, 181, 42));
 
         int completionWidth = (int)Math.Round(
             graphBounds.Width * _completionPercentage / 100D);
@@ -988,7 +1176,7 @@ internal sealed class OperationPerformanceGraph : Control
         if (!_paused)
             DrawCurrentRateGuide(e.Graphics, graphBounds);
 
-        using var borderPen = new Pen(Color.FromArgb(190, 190, 190), 1F);
+        using var borderPen = new Pen(ThemeManager.Border, 1F);
         e.Graphics.DrawRectangle(borderPen, borderBounds);
     }
 
@@ -1053,7 +1241,7 @@ internal sealed class OperationPerformanceGraph : Control
             _displayedValue / _displayMaximum, 0, 1);
         int lineY = (int)Math.Round(
             bounds.Bottom - normalized * Math.Max(1, bounds.Height - 1));
-        using var guidePen = new Pen(Color.FromArgb(70, 70, 70), 1F);
+        using var guidePen = new Pen(ThemeManager.MutedText, 1F);
         graphics.DrawLine(guidePen, bounds.Left, lineY, bounds.Right, lineY);
 
         Size textSize = TextRenderer.MeasureText(
@@ -1077,7 +1265,7 @@ internal sealed class OperationPerformanceGraph : Control
                 captionBounds.Top,
                 Math.Max(1, captionBounds.Width - horizontalPadding),
                 captionBounds.Height),
-            SystemColors.ControlText,
+            ThemeManager.Text,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
     }

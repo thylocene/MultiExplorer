@@ -6,11 +6,14 @@ namespace MultiExplorer;
 
 internal sealed class OperationBrokerContext : ApplicationContext
 {
+    private static readonly TimeSpan ProgressDisplayDelay = TimeSpan.FromSeconds(1);
     private readonly Dictionary<Guid, OperationWorker> _activeOperations = [];
+    private readonly HashSet<Guid> _reportedFailures = [];
     private readonly OperationProgressForm _progressForm;
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private readonly bool _exitWhenIdle;
     private bool _hasScanned;
+    private bool _shutdownRequested;
     private bool _disposed;
 
     internal OperationBrokerContext(bool exitWhenIdle)
@@ -20,6 +23,11 @@ internal sealed class OperationBrokerContext : ApplicationContext
         _progressForm.CancellationRequested += OnCancellationRequested;
         _progressForm.PauseRequested += OnPauseRequested;
         _progressForm.ResumeRequested += OnResumeRequested;
+        _progressForm.ShutdownRequested += OnShutdownRequested;
+        // Create a hidden top-level HWND immediately. WiX CloseApplication can
+        // then deliver its session-shutdown messages even while the broker is idle
+        // and the progress window has never been shown.
+        _ = _progressForm.Handle;
         _refreshTimer = new System.Windows.Forms.Timer { Interval = 125 };
         _refreshTimer.Tick += OnRefreshTimerTick;
         _refreshTimer.Start();
@@ -27,6 +35,12 @@ internal sealed class OperationBrokerContext : ApplicationContext
 
     private void OnRefreshTimerTick(object? sender, EventArgs e)
     {
+        if (_shutdownRequested)
+        {
+            ExitThread();
+            return;
+        }
+
         ScanRequests();
         RefreshProgressWindow();
 
@@ -65,20 +79,39 @@ internal sealed class OperationBrokerContext : ApplicationContext
 
                 FileOperationState? previousState = FileOperationStore.TryReadState(
                     FileOperationStore.StatePath(request.Id));
-                if (previousState?.IsTerminal == true)
+                if (previousState != null)
                 {
-                    FileOperationStore.RemoveTransientArtifacts(request.Id);
+                    if (previousState.IsTerminal)
+                    {
+                        FileOperationStore.RemoveTransientArtifacts(request.Id);
+                    }
+                    else
+                    {
+                        TryWriteFailure(request, new InvalidOperationException(
+                            "The previous operation host stopped before completing the operation."));
+                    }
                     continue;
                 }
 
-                var thread = new Thread(() => ExecuteOperation(request))
+                if (FileOperationStore.HasStartupAcknowledgementTimedOut(
+                        request.CreatedUtc, DateTime.UtcNow))
                 {
-                    IsBackground = false,
-                    Name = $"MultiExplorer.Operation.{request.Id:N}",
-                };
-                thread.SetApartmentState(ApartmentState.STA);
-                _activeOperations.Add(request.Id, new OperationWorker(request, thread));
-                thread.Start();
+                    TryWriteFailure(request, new TimeoutException(
+                        "The file-operation request expired before an operation host acknowledged it."));
+                    continue;
+                }
+
+                FileOperationState queuedState = CreateQueuedState(request);
+                if (!FileOperationStore.TryWriteInitialState(queuedState))
+                    continue;
+
+                if (ThemeManager.Current != request.Theme)
+                {
+                    ThemeManager.SetCurrent(request.Theme);
+                    _progressForm.ApplyTheme();
+                }
+                _activeOperations.Add(request.Id, new OperationWorker(
+                    request, ExecuteOperationAsync(request, _progressForm), Stopwatch.GetTimestamp()));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -87,42 +120,53 @@ internal sealed class OperationBrokerContext : ApplicationContext
         }
     }
 
-    private static void ExecuteOperation(FileOperationRequest request)
+    private static async Task ExecuteOperationAsync(
+        FileOperationRequest request,
+        IWin32Window ownerWindow)
     {
-        int oleResult = OleInitialize(IntPtr.Zero);
+        // Register the worker before any cached/fast preparation can open a
+        // modal dialog and re-enter the request timer. Otherwise that timer
+        // can mistake this live operation for an abandoned request.
+        await Task.Yield();
+        string stage = "Prepare and execute file operation";
         try
         {
-            FileOperationState state = ShellFileOperation.Execute(
-                request, showNativeProgressDialog: false);
+            FileOperationState state = await FileOperationRunner.ExecuteAsync(
+                request,
+                showNativeProgressDialog: false,
+                ownerWindow);
             if (state.IsTerminal)
                 FileOperationStore.RemoveTransientArtifacts(request.Id);
         }
         catch (Exception ex)
         {
-            TryWriteFailure(request, ex);
-        }
-        finally
-        {
-            if (oleResult >= 0)
-                OleUninitialize();
+            TryWriteFailure(request, ex, stage);
         }
     }
 
     private void RefreshProgressWindow()
     {
         var visibleStates = new List<FileOperationState>(_activeOperations.Count);
+        var failures = new List<(FileOperationRequest Request, FileOperationState State)>();
         foreach ((Guid id, OperationWorker worker) in _activeOperations.ToArray())
         {
             FileOperationState? state = FileOperationStore.TryReadState(
                 FileOperationStore.StatePath(id));
-            if (state is { IsTerminal: false })
+            // Time each worker independently, excluding broker startup. Quick
+            // operations finish without creating progress rows or showing a
+            // window; the file work itself is never delayed.
+            bool showProgress = !worker.Task.IsCompleted
+                && Stopwatch.GetElapsedTime(worker.StartTimestamp) >= ProgressDisplayDelay;
+            if (state is { IsTerminal: false } && showProgress)
                 visibleStates.Add(state);
-            else if (state is null && worker.Thread.IsAlive)
+            else if (state?.Status == FileOperationStatus.Failed
+                     && _reportedFailures.Add(id))
+                failures.Add((worker.Request, state));
+            else if (state is null && showProgress)
                 visibleStates.Add(CreateQueuedState(worker.Request));
 
-            if (!worker.Thread.IsAlive)
+            if (worker.Task.IsCompleted)
             {
-                worker.Thread.Join();
                 _activeOperations.Remove(id);
             }
         }
@@ -133,6 +177,8 @@ internal sealed class OperationBrokerContext : ApplicationContext
             .OrderByDescending(static request => request.CreatedUtc)
             .Select(static request => request.WindowPlacement)
             .FirstOrDefault();
+        foreach ((FileOperationRequest request, FileOperationState state) in failures)
+            _progressForm.ShowFailure(request, state);
         _progressForm.UpdateOperations(visibleStates, placement);
     }
 
@@ -144,6 +190,7 @@ internal sealed class OperationBrokerContext : ApplicationContext
             Kind = request.Kind,
             Status = FileOperationStatus.Queued,
             TotalItems = request.Sources.Length,
+            HostProcessId = Environment.ProcessId,
             CreatedUtc = request.CreatedUtc,
             UpdatedUtc = DateTime.UtcNow,
         };
@@ -187,6 +234,27 @@ internal sealed class OperationBrokerContext : ApplicationContext
         }
     }
 
+    private void OnShutdownRequested(object? sender, EventArgs e)
+    {
+        if (_shutdownRequested) return;
+
+        _shutdownRequested = true;
+        foreach (Guid operationId in _activeOperations.Keys.ToArray())
+        {
+            try
+            {
+                FileOperationStore.RequestCancellation(operationId);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Debug.WriteLine(
+                    $"Could not cancel operation {operationId:N} during shutdown: {ex}");
+            }
+        }
+
+        _progressForm.BeginInvoke((MethodInvoker)ExitThread);
+    }
+
     private static bool HasPendingRequests()
     {
         try
@@ -203,7 +271,8 @@ internal sealed class OperationBrokerContext : ApplicationContext
     }
 
     private static void TryWriteFailure(
-        FileOperationRequest request, Exception exception)
+        FileOperationRequest request, Exception exception,
+        string? failureStage = null)
     {
         try
         {
@@ -214,6 +283,8 @@ internal sealed class OperationBrokerContext : ApplicationContext
                 Status = FileOperationStatus.Failed,
                 TotalItems = request.Sources.Length,
                 Error = exception.Message,
+                FailureStage = failureStage,
+                FailureExceptionType = exception.GetType().FullName,
                 Result = exception.HResult,
                 HostProcessId = Environment.ProcessId,
                 CreatedUtc = request.CreatedUtc,
@@ -240,6 +311,7 @@ internal sealed class OperationBrokerContext : ApplicationContext
             _progressForm.CancellationRequested -= OnCancellationRequested;
             _progressForm.PauseRequested -= OnPauseRequested;
             _progressForm.ResumeRequested -= OnResumeRequested;
+            _progressForm.ShutdownRequested -= OnShutdownRequested;
             _progressForm.Dispose();
         }
 
@@ -247,11 +319,5 @@ internal sealed class OperationBrokerContext : ApplicationContext
     }
 
     private sealed record OperationWorker(
-        FileOperationRequest Request, Thread Thread);
-
-    [DllImport("ole32.dll")]
-    private static extern int OleInitialize(IntPtr reserved);
-
-    [DllImport("ole32.dll")]
-    private static extern void OleUninitialize();
+        FileOperationRequest Request, Task Task, long StartTimestamp);
 }

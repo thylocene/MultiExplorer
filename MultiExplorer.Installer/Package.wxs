@@ -152,6 +152,39 @@
         <Directory Id="INSTALLFOLDER" Name="MultiExplorer">
           <Directory Id="IDENTITYASSETSFOLDER" Name="Assets" />
 
+          <!--
+            Version 1.8.20 shipped .NET 9 copies of System.Text.Json and
+            System.Text.Encodings.Web (pulled in transitively by SharpGen.Runtime
+            for Vortice) into this shared folder, which silently broke the
+            .NET 8 operation host at runtime. Windows Installer keeps an
+            existing file whenever its file version is higher than the incoming
+            one, so a plain upgrade preserves those newer, broken assemblies
+            and the fix never reaches an affected machine. Delete the three
+            framework assembly names explicitly before InstallFiles so the
+            fixed runtime pack copies always take their place. Every payload
+            ships all three assemblies, so removal is always followed by a
+            reinstall; the action is transactional and rolls back with the
+            rest of the install.
+          -->
+          <Component Id="RemovePoisonedRuntimeAssemblies"
+                     Guid="{35F8E9C1-EC51-4A95-B1A3-25A5C31F9BA5}">
+            <RemoveFile Id="RemoveStaleSystemTextJson"
+                        Name="System.Text.Json.dll"
+                        On="install" />
+            <RemoveFile Id="RemoveStaleEncodingsWeb"
+                        Name="System.Text.Encodings.Web.dll"
+                        On="install" />
+            <RemoveFile Id="RemoveStalePipelines"
+                        Name="System.IO.Pipelines.dll"
+                        On="install" />
+            <RegistryValue Root="HKCU"
+                           Key="Software\MultiExplorer"
+                           Name="RuntimeAssemblyCleanup"
+                           Type="integer"
+                           Value="1"
+                           KeyPath="yes" />
+          </Component>
+
           <Component Id="MainExe" Guid="{802E9B3B-9AAA-41A8-AF21-CB895645D4C1}">
             <File Id="MultiExplorerExe"
                   Source="$(var.PublishDir)MultiExplorer.exe" />
@@ -229,6 +262,7 @@
 
     <Feature Id="Main">
       <ComponentRef Id="MainExe" />
+      <ComponentRef Id="RemovePoisonedRuntimeAssemblies" />
       <ComponentGroupRef Id="PublishedRuntimeFiles" />
       <ComponentRef Id="DesktopShortcut" />
       <ComponentRef Id="StartMenuShortcut" />
@@ -361,6 +395,50 @@
       <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
       <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
       <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <Dialog Id="ReleaseNotesDlg"
+              Width="370"
+              Height="270"
+              Title="[ProductName] Setup">
+        <Control Id="BannerBitmap"
+                 Type="Bitmap"
+                 X="0" Y="0" Width="370" Height="44"
+                 TabSkip="no"
+                 Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine"
+                 Type="Line"
+                 X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title"
+                 Type="Text"
+                 X="15" Y="6" Width="340" Height="15"
+                 Transparent="yes"
+                 NoPrefix="yes"
+                 Text="{\WixUI_Font_Title}Release notes" />
+        <Control Id="Description"
+                 Type="Text"
+                 X="25" Y="23" Width="340" Height="15"
+                 Transparent="yes"
+                 NoPrefix="yes"
+                 Text="Changes included with this version of MultiExplorer." />
+        <Control Id="ReleaseNotesText"
+                 Type="ScrollableText"
+                 X="20" Y="55" Width="330" Height="165"
+                 Sunken="yes"
+                 TabSkip="no">
+          <Text SourceFile="$(var.ReleaseNotesRtf)" />
+        </Control>
+        <Control Id="BottomLine"
+                 Type="Line"
+                 X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Close"
+                 Type="PushButton"
+                 X="304" Y="243" Width="56" Height="17"
+                 Default="yes"
+                 Cancel="yes"
+                 Text="Close">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
 
       <!-- Ask before replacing a related product (including a package rebuilt
            with the same version but a different product code). An exact rerun

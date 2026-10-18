@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace MultiExplorer;
 
@@ -46,19 +49,28 @@ public sealed class LogEntry
 /// Debug entries go only to the VS Output window and the log file.
 /// Warn and Error entries additionally fire <see cref="MessageLogged"/> so the
 /// status bar (subscribed in MainForm) can show them to the user.
+/// File writes are performed by a dedicated background writer thread, so
+/// logging never blocks the calling (often UI) thread on disk access.
 /// </summary>
 public static class AppLog
 {
     private static readonly string _logDir =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                     "MultiExplorer");
+        ApplicationDataPath.MultiExplorerDirectory;
 
     private static readonly string _logPath = Path.Combine(_logDir, "app.log");
 
-    // Serialises all file access. The logger is documented as callable from any
-    // thread, so the read-trim-append sequence below must be atomic to avoid
-    // concurrent writers truncating or interleaving each other's output.
-    private static readonly object _fileLock = new();
+    private const long LogFileCapacityBytes = 512 * 1024;
+    private static readonly TimeSpan OpenRetryInterval = TimeSpan.FromSeconds(5);
+
+    // Entries are enqueued by callers and drained in batches by the writer
+    // thread; SemaphoreSlim carries the wake-up so the writer sleeps for free
+    // between batches instead of polling.
+    private static readonly ConcurrentQueue<LogEntry> _pendingEntries = new();
+    private static readonly SemaphoreSlim _pendingSignal = new(0);
+    private static readonly object _writerGate = new();
+    private static Task? _writerTask;
+    private static volatile bool _stopping;
+    private static LogEntry? _latestUserMessage;
 
     /// <summary>
     /// Raised for Warn/Error entries only.
@@ -68,6 +80,9 @@ public static class AppLog
     public static event Action<LogEntry>? MessageLogged;
 
     public static string LogFilePath => _logPath;
+
+    internal static LogEntry? TakeLatestUserMessage() =>
+        Interlocked.Exchange(ref _latestUserMessage, null);
 
     // ── Logging API ───────────────────────────────────────────────────────────
 
@@ -93,7 +108,12 @@ public static class AppLog
         try
         {
             if (File.Exists(_logPath))
-                Process.Start(new ProcessStartInfo(_logPath) { UseShellExecute = true });
+            {
+                using Process? viewer = Process.Start(new ProcessStartInfo(_logPath)
+                {
+                    UseShellExecute = true,
+                });
+            }
         }
         catch (Exception ex)
         {
@@ -111,32 +131,167 @@ public static class AppLog
         // Always write to the VS Output window
         System.Diagnostics.Debug.WriteLine(entry.ToString());
 
-        // Append to the rolling log file — best-effort; file I/O must never propagate
+        // Hand the entry to the background writer; file I/O must never run on
+        // the calling thread.
+        _pendingEntries.Enqueue(entry);
+        EnsureWriter();
+        _pendingSignal.Release();
+
+        // Notify UI subscribers for Warn and above
+        if (severity >= LogSeverity.Warn)
+        {
+            Volatile.Write(ref _latestUserMessage, entry);
+            MessageLogged?.Invoke(entry);
+        }
+    }
+
+    private static void EnsureWriter()
+    {
+        if (_writerTask is not null) return;
+        lock (_writerGate)
+        {
+            if (_writerTask is null)
+            {
+                Application.ApplicationExit += (_, _) => StopAndFlushWriter();
+                _writerTask = Task.Run(WritePendingEntriesAsync);
+            }
+        }
+    }
+
+    private static async Task WritePendingEntriesAsync()
+    {
+        StreamWriter? writer = TryOpenWriter(out long writtenLength);
         try
         {
-            lock (_fileLock)
+            while (true)
             {
-                Directory.CreateDirectory(_logDir);
+                await _pendingSignal.WaitAsync(CancellationToken.None).ConfigureAwait(false);
 
-                // Cap the file at ~512 KB by dropping the first half once exceeded
-                var fi = new FileInfo(_logPath);
-                if (fi.Exists && fi.Length > 512 * 1024)
+                if (writer is null)
                 {
-                    var lines = File.ReadAllLines(_logPath);
-                    File.WriteAllLines(_logPath, lines[(lines.Length / 2)..]);
+                    // Opening failed earlier (e.g. a transient lock) — retry,
+                    // but at most once per OpenRetryInterval.
+                    if (DateTime.UtcNow - _lastOpenAttemptUtc >= OpenRetryInterval)
+                        writer = TryOpenWriter(out writtenLength);
+                    if (writer is null)
+                    {
+                        DropPendingEntries();
+                        continue;
+                    }
                 }
 
-                File.AppendAllText(_logPath, entry + Environment.NewLine);
+                try
+                {
+                    while (_pendingEntries.TryDequeue(out LogEntry? entry))
+                    {
+                        string line = entry + Environment.NewLine;
+                        writer.Write(line);
+                        writtenLength += Encoding.UTF8.GetByteCount(line);
+                    }
+
+                    if (writtenLength > LogFileCapacityBytes)
+                    {
+                        // Cap the file at ~512 KB by dropping the first half.
+                        writer.Dispose();
+                        writer = TrimAndReopen();
+                        writtenLength = writer is null ? 0 : new FileInfo(_logPath).Length;
+                    }
+                    else
+                    {
+                        writer.Flush();
+                    }
+                }
+                catch (Exception ioEx)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"AppLog file write failed: {ioEx}");
+                }
+
+                // Swallow the signals the batch above already satisfied, but
+                // keep a wake-up if an entry was queued while the queue was
+                // being drained.
+                while (_pendingSignal.Wait(0)) { }
+                if (!_pendingEntries.IsEmpty) _pendingSignal.Release();
+
+                if (_stopping) break;
             }
+        }
+        finally
+        {
+            writer?.Dispose();
+        }
+    }
+
+    // Only touched from the writer thread.
+    private static DateTime _lastOpenAttemptUtc = DateTime.MinValue;
+
+    private static StreamWriter? TryOpenWriter(out long writtenLength)
+    {
+        writtenLength = 0;
+        _lastOpenAttemptUtc = DateTime.UtcNow;
+        try
+        {
+            Directory.CreateDirectory(_logDir);
+            writtenLength = File.Exists(_logPath)
+                ? new FileInfo(_logPath).Length
+                : 0;
+            return new StreamWriter(_logPath, append: true,
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
+            {
+                AutoFlush = false,
+            };
         }
         catch (Exception ioEx)
         {
             System.Diagnostics.Debug.WriteLine(
-                $"AppLog file write failed: {ioEx}");
+                $"AppLog could not open the log file: {ioEx}");
+            return null;
         }
+    }
 
-        // Notify UI subscribers for Warn and above
-        if (severity >= LogSeverity.Warn)
-            MessageLogged?.Invoke(entry);
+    private static StreamWriter? TrimAndReopen()
+    {
+        try
+        {
+            string[] lines = File.ReadAllLines(_logPath);
+            File.WriteAllLines(_logPath, lines[(lines.Length / 2)..]);
+            return TryOpenWriter(out _);
+        }
+        catch (Exception ioEx)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"AppLog could not trim the log file: {ioEx}");
+            return null;
+        }
+    }
+
+    private static void DropPendingEntries()
+    {
+        while (_pendingEntries.TryDequeue(out _)) { }
+    }
+
+    private static void StopAndFlushWriter()
+    {
+        Task? writer;
+        lock (_writerGate)
+        {
+            _stopping = true;
+            writer = _writerTask;
+        }
+        if (writer is null) return;
+
+        _pendingSignal.Release();
+        try
+        {
+            // Bounded wait: the writer only drains the queue and flushes
+            // buffered text, so this returns almost immediately; the cap
+            // guards against a stalled volume while the process exits.
+            writer.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (AggregateException)
+        {
+            // The exit flush is best-effort; losing buffered entries at
+            // shutdown is preferable to hanging the exit path.
+        }
     }
 }

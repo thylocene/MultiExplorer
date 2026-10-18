@@ -4,8 +4,8 @@
     Builds and signs the MultiExplorer MSI installer.
 
 .DESCRIPTION
-    1. Publishes MultiExplorer as a self-contained ReadyToRun app. Runtime files
-       remain separate so first-launch security scanning does not gate one huge exe.
+    1. Publishes MultiExplorer as a self-contained ReadyToRun app with separate
+       application assemblies, configuration files, and runtime libraries.
     2. Builds the WiX 4 installer project (downloads WixToolset.Sdk from NuGet
        automatically on first run — internet access required once).
     3. Signs the MSI with a self-signed code-signing certificate stored in
@@ -27,9 +27,9 @@
     Produce the MSI without signing it.
 
 .PARAMETER SkipMsiValidation
-    Skip WiX ICE validation and administrative-install payload validation. Use only
-    when the build environment cannot access Windows Installer validation APIs;
-    normal release builds should validate.
+    Skip administrative-install payload validation. WiX ICE validation is
+    suppressed by the installer project. Use only when the build environment
+    cannot access Windows Installer extraction APIs.
 
 .PARAMETER Force
     When used with -SkipPublish, bypasses the staleness check and proceeds
@@ -177,6 +177,72 @@ else {
     }
 }
 
+# Verify the separate-file layout for both executables before packaging. This
+# also prevents -SkipPublish from reusing an older single-file release.
+$requiredPublishedFiles = @(
+    "MultiExplorer.dll"
+    "MultiExplorer.deps.json"
+    "MultiExplorer.runtimeconfig.json"
+    "MultiExplorer.OperationHost.exe"
+    "MultiExplorer.OperationHost.dll"
+    "MultiExplorer.OperationHost.deps.json"
+    "MultiExplorer.OperationHost.runtimeconfig.json"
+    "System.Private.CoreLib.dll"
+)
+$missingPublishedFiles = @($requiredPublishedFiles | Where-Object {
+    -not (Test-Path -LiteralPath (Join-Path $PublishDir $_) -PathType Leaf)
+})
+if ($missingPublishedFiles.Count -gt 0) {
+    throw "The separate-file Release layout is incomplete: " + ($missingPublishedFiles -join ', ')
+}
+
+# A transitive NuGet dependency that ships a higher-versioned copy of a
+# framework assembly (for example SharpGen.Runtime pulling System.Text.Json
+# 9.x) silently replaces the runtime pack file in publish output, because
+# NuGet wins over the framework whenever its version is higher. The operation
+# host is published into this same directory and shares the install folder at
+# run time, so a mismatched runtime assembly breaks the host silently (file
+# operations are never acknowledged). Compare every framework-named assembly
+# in the payload against the pinned runtime packs; any version mismatch means
+# a package overrode the framework copy and must fail the build.
+$propsContent = Get-Content -LiteralPath (Join-Path $Root "Directory.Build.props") -Raw
+$runtimeVersionMatch = [regex]::Match($propsContent, '<SelfContainedRuntimeVersion>([^<]+)</SelfContainedRuntimeVersion>')
+if (-not $runtimeVersionMatch.Success) {
+    throw "Could not read SelfContainedRuntimeVersion from Directory.Build.props."
+}
+$expectedRuntimeVersion = $runtimeVersionMatch.Groups[1].Value
+
+$nugetCache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE ".nuget\packages" }
+$runtimePackDirs = @(
+    (Join-Path $nugetCache "microsoft.netcore.app.runtime.win-x64\$expectedRuntimeVersion\runtimes\win-x64")
+    (Join-Path $nugetCache "microsoft.windowsdesktop.app.runtime.win-x64\$expectedRuntimeVersion\runtimes\win-x64")
+) | Where-Object { Test-Path -LiteralPath $_ }
+if ($runtimePackDirs.Count -eq 0) {
+    throw "Runtime packs for $expectedRuntimeVersion were not found in the NuGet cache ($nugetCache). Run 'dotnet restore' before packaging."
+}
+$expectedFrameworkVersions = @{}
+foreach ($packDir in $runtimePackDirs) {
+    foreach ($packFile in Get-ChildItem -LiteralPath $packDir -Recurse -Filter *.dll -File) {
+        # The WindowsDesktop pack legitimately ships higher build numbers for a
+        # few assemblies the NETCore pack also provides, so keep the highest.
+        if (-not $expectedFrameworkVersions.ContainsKey($packFile.Name) -or
+            ($packFile.VersionInfo.FileVersion -as [version]) -gt ($expectedFrameworkVersions[$packFile.Name] -as [version])) {
+            $expectedFrameworkVersions[$packFile.Name] = $packFile.VersionInfo.FileVersion
+        }
+    }
+}
+$mismatchedFrameworkAssemblies = @(Get-ChildItem -LiteralPath $PublishDir -Filter *.dll -File | Where-Object {
+        $expectedFrameworkVersions.ContainsKey($_.Name) -and
+        $_.VersionInfo.FileVersion -ne $expectedFrameworkVersions[$_.Name]
+    } | ForEach-Object {
+        "{0} (payload {1}, runtime pack {2})" -f $_.Name, $_.VersionInfo.FileVersion, $expectedFrameworkVersions[$_.Name]
+    })
+if ($mismatchedFrameworkAssemblies.Count -gt 0) {
+    throw ("Framework assembly mismatch in the publish payload: " + ($mismatchedFrameworkAssemblies -join '; ') + ". " +
+        "A transitive NuGet package probably overrode the runtime pack copy; exclude it with ExcludeAssets=`"all`".")
+}
+Write-Host "   Framework payload matches runtime $expectedRuntimeVersion packs" -ForegroundColor Green
+
 # Build the small sparse package that gives the installed Win32 application an
 # identity. Windows requires that identity for Pin to Start secondary tiles.
 $IdentityPackagePath = Join-Path $PublishDir "MultiExplorer.Identity.msix"
@@ -201,10 +267,6 @@ $installerBuildArgs = @(
     "-p:BuildDate=$BuildDate",
     "-p:SkipAppPublish=true"
 )
-if ($SkipMsiValidation) {
-    $installerBuildArgs += "-p:SuppressValidation=true"
-    Write-Warning "Skipping WiX ICE validation because -SkipMsiValidation was specified."
-}
 & dotnet @installerBuildArgs
 if ($LASTEXITCODE -ne 0) { throw "WiX build failed (exit $LASTEXITCODE)." }
 
@@ -247,7 +309,30 @@ else {
     }
 
     $packagedRoot = $packagedExe.Directory.FullName
-    $publishedFiles = Get-ChildItem -LiteralPath $PublishDir -Recurse -File
+    function Test-NonEnglishSatellite([string]$relativePath) {
+        $parts = $relativePath -split '[\\/]', 3
+        if ($parts.Count -ne 2 -or
+            -not $parts[1].EndsWith('.resources.dll',
+                [StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+
+        try {
+            $culture = [Globalization.CultureInfo]::GetCultureInfo($parts[0])
+            return $culture.Name.Equals($parts[0],
+                [StringComparison]::OrdinalIgnoreCase) -and
+                $culture.TwoLetterISOLanguageName -ne 'en'
+        }
+        catch [Globalization.CultureNotFoundException] {
+            return $false
+        }
+    }
+
+    $publishedFiles = @(Get-ChildItem -LiteralPath $PublishDir -Recurse -File |
+        Where-Object {
+            $relative = $_.FullName.Substring($PublishDir.Length).TrimStart('\')
+            -not (Test-NonEnglishSatellite $relative)
+        })
     foreach ($publishedFile in $publishedFiles) {
         $relativePath = $publishedFile.FullName.Substring($PublishDir.Length).TrimStart('\')
         $packagedPath = Join-Path $packagedRoot $relativePath
@@ -264,6 +349,15 @@ Installer payload validation failed for '$relativePath':
   Packaged SHA-256 : $packagedHash
 "@
         }
+    }
+    $packagedNonEnglish = @(Get-ChildItem -LiteralPath $packagedRoot -Recurse -File |
+        Where-Object {
+            $relative = $_.FullName.Substring($packagedRoot.Length).TrimStart('\')
+            Test-NonEnglishSatellite $relative
+        })
+    if ($packagedNonEnglish.Count -gt 0) {
+        throw "Installer payload contains non-English satellite resources: " +
+            (($packagedNonEnglish | Select-Object -ExpandProperty FullName) -join ', ')
     }
     Write-Host "   All $($publishedFiles.Count) embedded application files match the fresh publish." -ForegroundColor Green
     Remove-Item -LiteralPath $validationFull -Recurse -Force

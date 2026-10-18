@@ -15,29 +15,49 @@ public sealed class PathBar : UserControl
     private int SegPadH => LogicalToDeviceUnits(8);
     private int SegPadV => LogicalToDeviceUnits(3);
     private int HoverR  => LogicalToDeviceUnits(4);
-    private int SepGap  => LogicalToDeviceUnits(5);
+    private int SepPadH => LogicalToDeviceUnits(8);
     private int LeftMgn => LogicalToDeviceUnits(8);
+    private int BinSize => LogicalToDeviceUnits(22);
+    private int BinGap  => LogicalToDeviceUnits(6);
+
+    // Segoe MDL2 Assets / Segoe Fluent Icons "Delete" glyph: the trash can Windows
+    // also uses for its Recycle Bin commands.
+    private const char RecycleBinGlyph = (char)0xE74D;
+
+    // Avoid enumerating every installed font during cold start, exactly as the
+    // command bars do.
+    private static readonly string IconFont =
+        OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
+            ? "Segoe Fluent Icons"
+            : "Segoe MDL2 Assets";
 
     private readonly TextBox _editor;
     private readonly Button  _historyButton;
     private readonly Font    _font;
     private readonly Font    _editorFont;
+    private readonly Font    _glyphFont;
+    private readonly ToolTip _toolTip = new();
     private readonly List<string> _history = new();
     private HistoryPopup? _historyPopup;
     private bool _committingEdit;
 
-    private bool   _editing;
-    private bool   _editorFocused;
-    private bool   _autoCompleteInitialized;
-    private string _path       = "";
-    private int    _hovered    = -1;
-    private int    _hoveredSep = -1;
+    private bool      _editing;
+    private bool      _editorFocused;
+    private bool      _autoCompleteInitialized;
+    private string    _path       = "";
+    private int       _hovered    = -1;
+    private int       _hoveredSep = -1;
+    private bool      _binHovered;
+    private Rectangle _binHit = Rectangle.Empty;
 
     private readonly List<(Rectangle Hit, string FullPath, string Display)> _segs = new();
     // SegIndex = index into _segs of the segment immediately LEFT of this ›
     private readonly List<(Rectangle Hit, int SegIndex)> _seps = new();
 
     public event EventHandler<string>? Navigate;
+
+    /// <summary>Raised when a Recycle Bin command is chosen from the address bar.</summary>
+    public event EventHandler<RecycleBinAction>? RecycleBinActionRequested;
 
     public void SetPath(string path)
     {
@@ -58,13 +78,21 @@ public sealed class PathBar : UserControl
 
     public List<string> GetHistory() => new(_history);
 
+    public void EditAddress()
+    {
+        if (!_editing) SwitchToEdit();
+    }
+
     public PathBar()
     {
+        AccessibleName = "Address bar";
+        TabStop = true;
         _font       = new Font("Segoe UI Semibold", 10f);
         _editorFont = new Font("Segoe UI", 10f, FontStyle.Regular);
+        _glyphFont  = new Font(IconFont, 11f, FontStyle.Regular);
 
         Height      = LogicalToDeviceUnits(32);
-        BackColor   = ThemeManager.Surface;
+        BackColor   = ThemeManager.NavigationSurface;
         BorderStyle = BorderStyle.None;
         SetStyle(ControlStyles.OptimizedDoubleBuffer |
                  ControlStyles.AllPaintingInWmPaint  |
@@ -72,9 +100,11 @@ public sealed class PathBar : UserControl
 
         _editor = new TextBox
         {
+            AccessibleName     = "Folder address",
+            TabIndex           = 0,
             Font               = _editorFont,
             BorderStyle        = BorderStyle.None,
-            BackColor          = ThemeManager.Surface,
+            BackColor          = ThemeManager.NavigationSurface,
             ForeColor          = ThemeManager.Text,
             Visible            = false,
         };
@@ -83,13 +113,7 @@ public sealed class PathBar : UserControl
         _editor.LostFocus += (_, _) =>
         {
             _editorFocused = false;
-            if (!_editing || IsDisposed || Disposing) return;
-            BeginInvoke(() =>
-            {
-                if (_editing && !_committingEdit && !ContainsFocus
-                    && _historyPopup?.ContainsFocus != true)
-                    SwitchToNav();
-            });
+            EndEditAfterFocusLeaves();
         };
 
         _historyButton = new Button
@@ -97,9 +121,10 @@ public sealed class PathBar : UserControl
             Text      = "×",
             Font      = new Font("Segoe UI", 13f, FontStyle.Regular),
             FlatStyle = FlatStyle.Flat,
-            TabStop   = false,
+            TabStop   = true,
+            TabIndex  = 1,
             Visible   = false,
-            BackColor = ThemeManager.Surface,
+            BackColor = ThemeManager.NavigationSurface,
             ForeColor = ThemeManager.MutedText,
             Cursor    = Cursors.Hand,
             AccessibleName = "Clear address",
@@ -120,6 +145,8 @@ public sealed class PathBar : UserControl
             _historyPopup?.Dispose();
             _font.Dispose();
             _editorFont.Dispose();
+            _glyphFont.Dispose();
+            _toolTip.Dispose();
             _historyButton.Font?.Dispose();
         }
         base.Dispose(disposing);
@@ -161,32 +188,63 @@ public sealed class PathBar : UserControl
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
+    protected override void OnEnter(EventArgs e)
+    {
+        base.OnEnter(e);
+        Invalidate();
+    }
+
+    protected override void OnLeave(EventArgs e)
+    {
+        base.OnLeave(e);
+        EndEditAfterFocusLeaves();
+        Invalidate();
+    }
+
+    private void EndEditAfterFocusLeaves()
+    {
+        if (!_editing || IsDisposed || Disposing) return;
+        BeginInvoke(() =>
+        {
+            if (!IsDisposed && !Disposing && _editing && !_committingEdit
+                && !ContainsFocus && _historyPopup?.ContainsFocus != true)
+                SwitchToNav();
+        });
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         var g = e.Graphics;
 
-        using (var pen = new Pen((_editing && _editorFocused)
+        using (var pen = new Pen((ContainsFocus || (_editing && _editorFocused))
             ? ThemeManager.Accent
             : ThemeManager.NavigationBorder))
             g.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
 
-        if (_editing || string.IsNullOrEmpty(_path)) return;
+        _segs.Clear();
+        _seps.Clear();
+        _binHit = Rectangle.Empty;
+
+        if (_editing) return;
 
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
-        _segs.Clear();
-        _seps.Clear();
+        // The Recycle Bin button leads the breadcrumbs, where File Explorer shows
+        // its location icon.
+        int x = PaintRecycleBinButton(g);
+
+        if (string.IsNullOrEmpty(_path)) return;
+
         var raw = BuildSegments(_path);
         if (raw.Count == 0) return;
 
-        const string Sep = "›";
         const TextFormatFlags TFF = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
 
         int textH = TextRenderer.MeasureText(g, "Ag", _font, Size.Empty, TFF).Height;
         int textY = (ClientSize.Height - textH) / 2;
-        int sepW  = TextRenderer.MeasureText(g, Sep, _font, Size.Empty, TFF).Width;
-        int x     = LeftMgn;
+        int sepH  = Math.Max(1, (int)Math.Round(textH * 0.5));
+        int sepW  = Math.Max(1, (int)Math.Round(sepH * 0.6));
 
         for (int i = 0; i < raw.Count; i++)
         {
@@ -209,11 +267,12 @@ public sealed class PathBar : UserControl
             TextRenderer.DrawText(g, display, _font, new Point(hit.X + SegPadH, textY),
                 textColor, TFF);
 
-            x = hit.Right + SepGap;
+            x = hit.Right + SepPadH;
 
             if (i < raw.Count - 1)
             {
-                var sepHit = new Rectangle(x - SepGap, 0, sepW + SepGap * 2, ClientSize.Height);
+                var sepHit = new Rectangle(x - SepPadH, 0,
+                    sepW + SepPadH * 2, ClientSize.Height);
                 int sepIdx = _seps.Count;
                 _seps.Add((sepHit, i));
 
@@ -226,19 +285,57 @@ public sealed class PathBar : UserControl
                 }
 
                 Color sepColor = sepIdx == _hoveredSep ? ThemeManager.AccentText : ThemeManager.MutedText;
-                TextRenderer.DrawText(g, Sep, _font, new Point(x, textY), sepColor, TFF);
-                x += sepW + SepGap;
+                float sepTop = (ClientSize.Height - sepH) / 2f;
+                float sepLeft = x + Math.Max(1f, DeviceDpi / 96f);
+                using var sepPen = new Pen(sepColor, Math.Max(1.4f, DeviceDpi / 96f * 1.4f))
+                {
+                    LineJoin = LineJoin.Round,
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round,
+                };
+                g.DrawLines(sepPen,
+                [
+                    new PointF(sepLeft, sepTop),
+                    new PointF(sepLeft + sepW - 1, sepTop + sepH / 2f),
+                    new PointF(sepLeft, sepTop + sepH),
+                ]);
+                x += sepW + SepPadH;
             }
         }
     }
 
+    /// <summary>
+    /// Paints the Recycle Bin button ahead of the breadcrumbs and returns the x
+    /// coordinate for the first segment.
+    /// </summary>
+    private int PaintRecycleBinButton(Graphics g)
+    {
+        _binHit = new Rectangle(LeftMgn, 0, BinSize + SegPadH, ClientSize.Height);
+
+        if (_binHovered)
+        {
+            var pill = new Rectangle(_binHit.X, SegPadV, _binHit.Width,
+                _binHit.Height - SegPadV * 2);
+            using var brush = new SolidBrush(ThemeManager.AccentHover);
+            using var path  = MakeRoundRect(pill, HoverR);
+            g.FillPath(brush, path);
+        }
+
+        TextRenderer.DrawText(g, RecycleBinGlyph.ToString(), _glyphFont, _binHit,
+            _binHovered ? ThemeManager.AccentText : ThemeManager.Text,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
+        return _binHit.Right + BinGap;
+    }
+
     public void ApplyTheme()
     {
-        BackColor = ThemeManager.Surface;
+        BackColor = ThemeManager.NavigationSurface;
         ForeColor = ThemeManager.Text;
-        _editor.BackColor = ThemeManager.Surface;
+        _editor.BackColor = ThemeManager.NavigationSurface;
         _editor.ForeColor = ThemeManager.Text;
-        _historyButton.BackColor = ThemeManager.Surface;
+        _historyButton.BackColor = ThemeManager.NavigationSurface;
         _historyButton.ForeColor = ThemeManager.MutedText;
         _historyButton.FlatAppearance.MouseOverBackColor = ThemeManager.AccentHover;
         _historyButton.FlatAppearance.MouseDownBackColor = ThemeManager.AccentHover;
@@ -262,19 +359,24 @@ public sealed class PathBar : UserControl
     {
         base.OnMouseMove(e);
         if (_editing) return;
-        int h  = HitTest(e.Location);
+        bool binHovered = _binHit.Contains(e.Location);
+        int h  = binHovered ? -1 : HitTest(e.Location);
         int hs = h < 0 ? HitTestSep(e.Location) : -1;
-        if (h == _hovered && hs == _hoveredSep) return;
+        if (binHovered == _binHovered && h == _hovered && hs == _hoveredSep) return;
+        if (binHovered != _binHovered) ShowRecycleBinToolTip(binHovered);
+        _binHovered = binHovered;
         _hovered    = h;
         _hoveredSep = hs;
-        Cursor = (h >= 0 || hs >= 0) ? Cursors.Hand : Cursors.IBeam;
+        Cursor = (binHovered || h >= 0 || hs >= 0) ? Cursors.Hand : Cursors.IBeam;
         Invalidate();
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        bool changed = _hovered != -1 || _hoveredSep != -1;
+        bool changed = _hovered != -1 || _hoveredSep != -1 || _binHovered;
+        if (_binHovered) ShowRecycleBinToolTip(show: false);
+        _binHovered = false;
         _hovered    = -1;
         _hoveredSep = -1;
         Cursor = Cursors.IBeam;
@@ -285,6 +387,7 @@ public sealed class PathBar : UserControl
     {
         base.OnMouseDown(e);
         if (_editing || e.Button != MouseButtons.Left) return;
+        if (_binHit.Contains(e.Location)) { ShowRecycleBinMenu(); return; }
         int h = HitTest(e.Location);
         if (h >= 0) { Navigate?.Invoke(this, _segs[h].FullPath); return; }
         int hs = HitTestSep(e.Location);
@@ -292,11 +395,26 @@ public sealed class PathBar : UserControl
         SwitchToEdit();
     }
 
+    private void ShowRecycleBinToolTip(bool show)
+    {
+        if (show)
+            _toolTip.Show("Recycle Bin", this, _binHit.Left, _binHit.Bottom - 1);
+        else
+            _toolTip.Hide(this);
+    }
+
+    private void HideRecycleBinToolTip()
+    {
+        if (_binHovered) ShowRecycleBinToolTip(show: false);
+        _binHovered = false;
+    }
+
     private int HitTest(Point pt)    => _segs.FindIndex(s => s.Hit.Contains(pt));
     private int HitTestSep(Point pt) => _seps.FindIndex(s => s.Hit.Contains(pt));
 
     private void SwitchToEdit()
     {
+        HideRecycleBinToolTip();
         // File-system autocomplete initializes Windows shell services when the
         // TextBox handle is created. Defer that cold-start cost until the user
         // actually opens the address editor.
@@ -331,6 +449,7 @@ public sealed class PathBar : UserControl
         _historyButton.Visible = false;
         _hovered        = -1;
         _hoveredSep     = -1;
+        HideRecycleBinToolTip();
         Invalidate();
     }
 
@@ -357,12 +476,6 @@ public sealed class PathBar : UserControl
         {
             e.SuppressKeyPress = true;
             SwitchToNav();
-        }
-        else if (e.KeyCode == Keys.F4
-                 || (e.KeyCode == Keys.Down && e.Alt))
-        {
-            e.SuppressKeyPress = true;
-            ShowHistoryMenu();
         }
     }
 
@@ -582,6 +695,30 @@ public sealed class PathBar : UserControl
             previous?.Dispose();
         }
 
+    }
+
+    private void ShowRecycleBinMenu()
+    {
+        // File Explorer disables its Bin commands while the Bin is empty. If the
+        // count cannot be read, leave the commands enabled and let Windows report
+        // the failure.
+        bool hasItems = !RecycleBinService.TryGetItemCount(out long itemCount)
+            || itemCount > 0;
+
+        var menu = new ContextMenuStrip { Font = _font };
+        menu.Items.Add("Open Recycle Bin", null, (_, _) =>
+            BeginInvoke(() => RecycleBinActionRequested?.Invoke(this, RecycleBinAction.Open)));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Restore all items", null, (_, _) =>
+            BeginInvoke(() => RecycleBinActionRequested?.Invoke(this, RecycleBinAction.RestoreAll)))
+            .Enabled = hasItems;
+        menu.Items.Add("Empty Recycle Bin", null, (_, _) =>
+            BeginInvoke(() => RecycleBinActionRequested?.Invoke(this, RecycleBinAction.Empty)))
+            .Enabled = hasItems;
+
+        ThemeManager.ApplyToolStrip(menu);
+
+        menu.Show(this, new Point(_binHit.Left, Height));
     }
 
     private void ShowSeparatorMenu(int sepIndex)

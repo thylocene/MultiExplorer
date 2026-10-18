@@ -19,25 +19,14 @@ namespace MultiExplorer;
 /// The native ExplorerBrowser remains alive underneath it for navigation, shell
 /// integration, and the other native view modes.
 /// </summary>
-internal sealed class ManagedDetailsListView : ListView
+internal sealed partial class ManagedDetailsListView : ListView
 {
-    private const int WmSize = 0x0005;
-    private const int WmPaint = 0x000F;
-    private const int WmNcPaint = 0x0085;
-    private const int WmNcMouseMove = 0x00A0;
-    private const int WmNcLeftButtonDown = 0x00A1;
-    private const int WmNcLeftButtonUp = 0x00A2;
-    private const int WmTimer = 0x0113;
-    private const int WmVerticalScroll = 0x0115;
-    private const int WmSystemTimer = 0x0118;
-    private const int WmMouseWheel = 0x020A;
-    private const int WmCaptureChanged = 0x0215;
-    private const int WmNcMouseLeave = 0x02A2;
     private const int MaximumAutomaticNameWidth = 520;
     private const int AdditionalRowPadding = 5;
     private const int CompactMinimumRowHeight = 24;
     private const int StandardMinimumRowHeight = 32;
     private const int IconPadding = 4;
+    private const int MkShift = 0x0004;
     private const int MkControl = 0x0008;
     private const string DropDescriptionFormat = "DropDescription";
     internal const int VirtualizationThreshold = 512;
@@ -56,25 +45,56 @@ internal sealed class ManagedDetailsListView : ListView
     private bool _compactMode;
     private bool _synchronizingItemChecks;
     private bool _applyingWidths;
+    private bool _fitColumnContents;
+    private int[]? _contentColumnWidths;
     private bool _hasInputFocus;
     private int _hoveredItemIndex = -1;
+    private int _dragPaintItemIndex = -1;
+    private string[]? _dragSourcePaths;
     private string _sortColumnId = "Name";
     private bool _sortAscending = true;
+    private bool _sortFoldersWithFilesByName;
     private ManagedDetailsGroupColumn? _groupColumn;
     private bool _groupAscending = true;
     private string? _pendingRenamePath;
+    private string? _pendingSelectionPath;
     private DateTime _suppressFolderRefreshUntilUtc;
     private long _lastBlankAreaClickTick;
     private Point _lastBlankAreaClickPoint;
     private IReadOnlyList<ManagedFileItem> _entries = [];
     private IReadOnlyList<ManagedFileItem> _displayEntries = [];
+    private string _completedLoadPath = string.Empty;
     private readonly VirtualListItemCache _virtualItemCache = new();
     private bool _materializeForInlineRename;
+    private int _editingItemIndex = -1;
     private bool _ownedResourcesDisposed;
     private IReadOnlyList<ColumnDefinition>? _availableColumns;
+    // Content-based column widths are measured once per rows/font/DPI/column set
+    // and reused across responsive fit toggles, so collapsing a pane or resizing
+    // the window no longer re-measures every value in the folder.
+    private int[]? _measuredContentWidths;
+    private int _measuredDisplayGeneration = -1;
+    private int _measuredDpi = -1;
+    private int _measuredLeading = -1;
+    private int _measuredRowCount = -1;
+    private Font? _measuredFont;
+    private string[]? _measuredColumns;
+    // Sorts of large folders run on a background thread; a generation counter
+    // lets a newer populate supersede one still in flight so rows, selection,
+    // and scroll anchors always reflect the latest state.
+    private int _populateGeneration;
+    private int _displayGeneration;
+    internal const int AsyncPopulateThreshold = 2000;
+    private readonly ListViewScrollBar _verticalScrollBar;
     private readonly HeaderWindowHook _headerWindowHook;
+    private readonly ListViewHeaderDragFeedback _columnDragFeedback;
     private ColumnChooserPopup? _columnChooserPopup;
     private bool _columnChooserPending;
+    private bool _headerMenuPending;
+    private DarkShellMenuRenderer? _headerMenuRenderer;
+    private string[] _columnDisplayOrder = [];
+    private int _columnLayoutGeneration;
+    private int _pendingColumnOrderGeneration = -1;
     private readonly List<ColumnDefinition> _visibleColumns =
     [
         new("Name", "Name", 180, 180),
@@ -90,6 +110,9 @@ internal sealed class ManagedDetailsListView : ListView
     internal event EventHandler<CommandBar.Cmd>? CommandRequested;
     internal event EventHandler<string>? QuickLookRequested;
     internal event EventHandler<char>? FilterCharInput;
+    internal event EventHandler<string>? DirectoryLoadCompleted;
+    internal event EventHandler? VisibleColumnsChanged;
+    internal event EventHandler? ColumnOrderChanged;
 
     internal ManagedDetailsListView()
     {
@@ -99,11 +122,17 @@ internal sealed class ManagedDetailsListView : ListView
         LabelEdit = true;
         MultiSelect = true;
         AllowDrop = true;
+        AllowColumnReorder = true;
         BorderStyle = BorderStyle.None;
         HeaderStyle = ColumnHeaderStyle.Clickable;
         OwnerDraw = true;
         DoubleBuffered = true;
+        _verticalScrollBar = new ListViewScrollBar(this);
         _headerWindowHook = new HeaderWindowHook(this);
+        _columnDragFeedback = new ListViewHeaderDragFeedback(this, index =>
+            index >= 0 && index < _visibleColumns.Count
+                && _visibleColumns[index].Id == _sortColumnId ? _sortAscending : null);
+        _columnDragFeedback.OrderCommitted += (_, _) => PublishColumnDisplayOrder();
         _rowHeightImageList = new ImageList { ColorDepth = ColorDepth.Depth32Bit };
         SmallImageList = _rowHeightImageList;
         UpdateRowHeight();
@@ -144,32 +173,79 @@ internal sealed class ManagedDetailsListView : ListView
         ? null
         : GetPathAt(SelectedIndices[0]);
 
-    internal IReadOnlyList<string> SelectedPaths => SelectedIndices
-        .Cast<int>()
-        .Select(GetPathAt)
-        .OfType<string>()
-        .ToArray();
+    internal bool HasCompletedLoad(string path) =>
+        !string.IsNullOrWhiteSpace(path)
+        && string.Equals(path, _completedLoadPath,
+            StringComparison.OrdinalIgnoreCase);
+
+    internal IReadOnlyList<string> SelectedPaths
+    {
+        get
+        {
+            int count = SelectedIndices.Count;
+            var paths = new List<string>(count);
+            for (int position = 0; position < count; position++)
+            {
+                string? path = GetPathAt(SelectedIndices[position]);
+                if (path is not null) paths.Add(path);
+            }
+            return paths;
+        }
+    }
+
+    /// <summary>Captures the current selection into a new ordinal-ignore-case path set.</summary>
+    internal HashSet<string> CollectSelectedPaths() =>
+        CollectSelectedPaths(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>Captures the current selection without the per-row allocations of LINQ.</summary>
+    internal HashSet<string> CollectSelectedPaths(HashSet<string> destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        int count = SelectedIndices.Count;
+        for (int position = 0; position < count; position++)
+        {
+            string? path = GetPathAt(SelectedIndices[position]);
+            if (path is not null) destination.Add(path);
+        }
+        return destination;
+    }
 
     internal void SelectAllItems()
     {
+        if (VirtualMode)
+        {
+            // One native message selects every virtual row. Materializing
+            // ListViewItems for tens of thousands of rows just to set a state
+            // flag would defeat virtualization entirely.
+            SetAllItemStates(selected: true);
+            return;
+        }
+
         BeginUpdate();
         try
         {
-            if (VirtualMode)
-            {
-                for (int index = 0; index < VirtualListSize; index++)
-                    Items[index].Selected = true;
-            }
-            else
-            {
-                foreach (ListViewItem item in Items)
-                    item.Selected = true;
-            }
+            foreach (ListViewItem item in Items)
+                item.Selected = true;
         }
         finally
         {
             EndUpdate();
         }
+    }
+
+    private void SetAllItemStates(bool selected)
+    {
+        if (!IsHandleCreated) return;
+        var item = new NativeMethods.LVITEMW
+        {
+            mask = NativeMethods.LVIF_STATE,
+            iItem = -1,
+            state = selected ? NativeMethods.LVIS_SELECTED : 0,
+            stateMask = NativeMethods.LVIS_SELECTED,
+        };
+        // LVM_SETITEMSTATE reads the target item from wParam; -1 means every row.
+        NativeMethods.SendMessageLv(Handle, NativeMethods.LVM_SETITEMSTATE,
+            unchecked((IntPtr)(-1)), ref item);
     }
 
     internal ManagedDetailsSortColumn? SortColumn => _sortColumnId switch
@@ -182,6 +258,92 @@ internal sealed class ManagedDetailsListView : ListView
     };
 
     internal bool IsSortAscending => _sortAscending;
+
+    internal void SetSortFoldersWithFilesByName(bool enabled)
+    {
+        if (_sortFoldersWithFilesByName == enabled) return;
+        _sortFoldersWithFilesByName = enabled;
+        _ = RefreshDisplayAsync();
+        Invalidate(true);
+    }
+
+    internal IReadOnlyList<ColumnDefinition> VisibleColumnDefinitions =>
+        _visibleColumns.ToArray();
+
+    internal IReadOnlyList<string> ColumnDisplayOrder => _columnDisplayOrder.Length > 0
+        ? _columnDisplayOrder.ToArray()
+        : _visibleColumns.Select(column => column.Id).ToArray();
+
+    internal void SetColumnDisplayOrder(IReadOnlyList<string> columnIds)
+    {
+        ArgumentNullException.ThrowIfNull(columnIds);
+        _columnDragFeedback.CancelDrag();
+        string[] order = ListViewColumnOrder.Normalize(columnIds);
+        bool changed = !_columnDisplayOrder.SequenceEqual(order, StringComparer.Ordinal);
+        _columnDisplayOrder = order;
+        ListViewColumnOrder.Apply(this, order.Length > 0
+            ? order : _visibleColumns.Select(column => column.Id).ToArray());
+        if (changed)
+            ColumnOrderChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    protected override void OnColumnReordered(ColumnReorderedEventArgs e)
+    {
+        // The native ListView binds its icon/label cell to logical column zero.
+        // Keep that cell and its header first, including when another column
+        // would otherwise displace it.
+        if (e.Header is not { } header || ListViewColumnOrder.IsPinned(header)
+            || e.NewDisplayIndex == 0)
+        {
+            e.Cancel = true;
+            return;
+        }
+        base.OnColumnReordered(e);
+        if (e.Cancel || !IsHandleCreated
+            || _pendingColumnOrderGeneration == _columnLayoutGeneration)
+            return;
+
+        int generation = _columnLayoutGeneration;
+        _pendingColumnOrderGeneration = generation;
+        // The native header and WinForms update DisplayIndex after this event.
+        // Publish the committed visual order without rebuilding rows or scanning.
+        BeginInvoke((MethodInvoker)(() =>
+        {
+            if (_pendingColumnOrderGeneration == generation)
+                _pendingColumnOrderGeneration = -1;
+            if (IsDisposed || Disposing || !IsHandleCreated
+                || generation != _columnLayoutGeneration)
+                return;
+            PublishColumnDisplayOrder();
+        }));
+    }
+
+    private void PublishColumnDisplayOrder()
+    {
+        string[] visibleOrder = ListViewColumnOrder.Capture(this);
+        SetColumnDisplayOrder(visibleOrder.Concat(_columnDisplayOrder
+            .Where(id => !visibleOrder.Contains(id, StringComparer.Ordinal))).ToArray());
+    }
+
+    internal void SetVisibleColumns(IReadOnlyList<ColumnDefinition> columns)
+    {
+        ArgumentNullException.ThrowIfNull(columns);
+        if (columns.Count == 0 || columns.All(static column => column.Id != "Name"))
+            return;
+        ColumnDefinition[] normalized = columns
+            .OrderBy(column => column.Id != "Name").ToArray();
+        if (_visibleColumns.SequenceEqual(normalized)) return;
+
+        _visibleColumns.Clear();
+        _visibleColumns.AddRange(normalized);
+        if (_visibleColumns.All(column => column.Id != _sortColumnId))
+        {
+            _sortColumnId = "Name";
+            _sortAscending = true;
+        }
+        RebuildColumns();
+        VisibleColumnsChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     internal ManagedDetailsGroupColumn? GroupColumn => _groupColumn;
 
@@ -196,50 +358,108 @@ internal sealed class ManagedDetailsListView : ListView
         // current light or dark colours.
         ThemeManager.ApplyNativeWindow(Handle, includeChildren: false);
         InstallHeaderWindowHook();
+        if (_direct3DRequested) TryStartDirect3D();
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
+        _columnLayoutGeneration++;
+        // The swap chain is bound to this window; drop it with the handle and
+        // rebuild on the next OnHandleCreated when the setting is still on.
+        TearDownDirect3DOverlay();
         _headerWindowHook.Detach();
+        // Close the separator's cached theme data with the window it was opened for.
+        ListViewColumnSeparator.Release(Handle);
         base.OnHandleDestroyed(e);
     }
 
     protected override void WndProc(ref Message message)
     {
-        base.WndProc(ref message);
-
-        if (!ThemeManager.IsDark)
-            return;
-
-        switch (message.Msg)
+        if (_headerMenuRenderer?.TryHandleMessage(ref message) == true) return;
+        if (_columnDragFeedback?.ProcessListMessage(ref message) == true) return;
+        try
         {
-            case WmSize:
-            case WmPaint:
-            case WmNcPaint:
-            case WmNcMouseMove:
-            case WmNcLeftButtonDown:
-            case WmNcLeftButtonUp:
-            case WmTimer:
-            case WmVerticalScroll:
-            case WmSystemTimer:
-            case WmMouseWheel:
-            case WmCaptureChanged:
-            case WmNcMouseLeave:
-                DrawDarkVerticalScrollBar();
-                break;
+            base.WndProc(ref message);
+        }
+        catch (Exception ex) when (ex is NullReferenceException or InvalidOperationException)
+        {
+            // Permanent diagnostic: pin the failing message and full list state
+            // so any future native-state exception is one log line actionable.
+            AppLog.Warn(ex, nameof(WndProc),
+                $"ListView.WndProc failed for message 0x{message.Msg:X4}.{ProbeListState()} FULL:{ex.StackTrace}");
+            throw;
+        }
+        if (message.Msg == WmPaint) SynchronizeDirect3DSurface();
+        _columnDragFeedback?.ObserveNotification(ref message);
+        ListViewHeaderBackground.ObserveNotification(this, ref message);
+    }
+
+    /// <summary>Native row count straight from the control (LVM_GETITEMCOUNT),
+    /// used to report managed/native divergence when WinForms throws inside
+    /// <see cref="ListView.WndProc(ref Message)"/>.</summary>
+    private int NativeItemCount =>
+        IsHandleCreated
+            ? (int)(nint)NativeMethods.SendMessageI(
+                Handle, 0x1004 /*LVM_GETITEMCOUNT*/, IntPtr.Zero, IntPtr.Zero)
+            : -1;
+
+    private string ProbeListState()
+    {
+        try
+        {
+            int count = Items.Count;
+            int native = NativeItemCount;
+            object? updateCounter = typeof(ListView)
+                .GetField("_updateCounter",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.GetValue(this);
+            string probe =
+                $" Virtual={VirtualMode} Count={count} VSize={VirtualListSize}" +
+                $" Native={native} Upd={updateCounter}";
+            if (!VirtualMode && count > 0)
+            {
+                int firstNull = -1;
+                for (int i = 0; i < count; i++)
+                {
+                    if (Items[i] is null)
+                    {
+                        firstNull = i;
+                        break;
+                    }
+                }
+
+                probe += $" FirstNull={(firstNull < 0 ? "none" : firstNull.ToString())}";
+            }
+
+            probe += $" Focused={(FocusedItem is null ? "null" : "ok")}" +
+                $" Hwnd=0x{Handle.ToInt64():X} Created={IsHandleCreated} Chk={CheckBoxes}";
+            if (updateCounter is int up && up > 0)
+            {
+                probe += $" UpdStack:{Environment.StackTrace.Replace("\n", " | ")}";
+            }
+
+            return probe;
+        }
+        catch (Exception ex)
+        {
+            return $" probe-failed:{ex.GetType().Name}";
         }
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
         base.OnDpiChangedAfterParent(e);
+        _contentColumnWidths = null;
         UpdateRowHeight();
+        if (_fitColumnContents) ApplyResponsiveColumnWidths();
     }
 
     protected override void OnFontChanged(EventArgs e)
     {
         base.OnFontChanged(e);
+        _contentColumnWidths = null;
         UpdateRowHeight();
+        if (_fitColumnContents) ApplyResponsiveColumnWidths();
     }
 
     protected override void OnKeyPress(KeyPressEventArgs e)
@@ -260,6 +480,8 @@ internal sealed class ManagedDetailsListView : ListView
     internal void ShowDirectory(string path, bool showHiddenItems)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (!ExplorerHost.PathsReferToSameFolder(path, _folderPath))
+            _pendingSelectionPath = null;
         _folderPath = path;
         _showHiddenItems = showHiddenItems;
         WatchFolder(path);
@@ -271,6 +493,13 @@ internal sealed class ManagedDetailsListView : ListView
         if (string.IsNullOrWhiteSpace(_folderPath)) return;
         _showHiddenItems = showHiddenItems;
         StartLoad(_folderPath, showHiddenItems);
+    }
+
+    internal void CancelDirectoryLoad()
+    {
+        _loadCancellation?.Cancel();
+        _completedLoadPath = string.Empty;
+        _pendingSelectionPath = null;
     }
 
     internal void ApplyShellDisplaySettings(
@@ -289,8 +518,7 @@ internal sealed class ManagedDetailsListView : ListView
 
         if (CheckBoxes != showItemCheckBoxes)
         {
-            HashSet<string> previousSelections = SelectedPaths.ToHashSet(
-                StringComparer.OrdinalIgnoreCase);
+            HashSet<string> previousSelections = CollectSelectedPaths();
             _synchronizingItemChecks = true;
             try
             {
@@ -315,8 +543,12 @@ internal sealed class ManagedDetailsListView : ListView
 
     internal void BeginRename()
     {
-        int itemIndex = FocusedItem?.Index
-            ?? (SelectedIndices.Count > 0 ? SelectedIndices[0] : -1);
+        if (SelectedIndices.Count == 0) return;
+
+        // Clearing the selection can leave a focus marker on an unselected row.
+        int itemIndex = FocusedItem is { Selected: true } focusedItem
+            ? focusedItem.Index
+            : SelectedIndices[0];
         string? path = GetPathAt(itemIndex);
         if (path is not null)
             BeginInlineRename(path);
@@ -337,17 +569,27 @@ internal sealed class ManagedDetailsListView : ListView
         try
         {
             Directory.CreateDirectory(path);
-            DirectorySnapshotCache.Invalidate(_folderPath);
-            _pendingRenamePath = path;
-            _suppressFolderRefreshUntilUtc = DateTime.UtcNow.AddSeconds(2);
-            Reload(_showHiddenItems);
-            StartRenameRetry(path);
+            BeginRenameCreatedItem(path);
         }
         catch (Exception ex)
         {
             AppLog.Warn(ex, nameof(ManagedDetailsListView),
                 "Could not create the new folder.");
         }
+    }
+
+    internal void BeginRenameCreatedItem(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (!ExplorerHost.PathsReferToSameFolder(
+                Path.GetDirectoryName(path), _folderPath))
+            return;
+
+        DirectorySnapshotCache.Invalidate(_folderPath);
+        _pendingRenamePath = path;
+        _suppressFolderRefreshUntilUtc = DateTime.UtcNow.AddSeconds(5);
+        Reload(_showHiddenItems);
+        StartRenameRetry(path);
     }
 
     internal void SortBy(ManagedDetailsSortColumn column)
@@ -360,27 +602,38 @@ internal sealed class ManagedDetailsListView : ListView
             ManagedDetailsSortColumn.Size => "Size",
             _ => throw new ArgumentOutOfRangeException(nameof(column), column, null),
         };
-        PopulateItems(SelectedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        _ = RefreshDisplayAsync();
         Invalidate(true);
     }
 
     internal void SetSortDirection(bool ascending)
     {
         _sortAscending = ascending;
-        PopulateItems(SelectedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        _ = RefreshDisplayAsync();
+        Invalidate(true);
+    }
+
+    internal void SetSortState(string columnId, bool ascending)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(columnId);
+        if (_visibleColumns.All(column => column.Id != columnId)) return;
+        if (_sortColumnId == columnId && _sortAscending == ascending) return;
+        _sortColumnId = columnId;
+        _sortAscending = ascending;
+        _ = RefreshDisplayAsync();
         Invalidate(true);
     }
 
     internal void GroupBy(ManagedDetailsGroupColumn column)
     {
         _groupColumn = column;
-        PopulateItems(SelectedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        _ = RefreshDisplayAsync();
     }
 
     internal void SetGroupDirection(bool ascending)
     {
         _groupAscending = ascending;
-        PopulateItems(SelectedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        _ = RefreshDisplayAsync();
     }
 
     internal void OpenColumnChooser() => RequestColumnChooser();
@@ -392,110 +645,6 @@ internal sealed class ManagedDetailsListView : ListView
         if (IsHandleCreated)
             ThemeManager.ApplyNativeWindow(Handle, includeChildren: false);
         Invalidate(true);
-        if (ThemeManager.IsDark && IsHandleCreated)
-            BeginInvoke(DrawDarkVerticalScrollBar);
-    }
-
-    private void DrawDarkVerticalScrollBar()
-    {
-        if (!IsHandleCreated
-            || (NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_STYLE)
-                & NativeMethods.WS_VSCROLL) == 0
-            || !NativeMethods.GetWindowRect(Handle, out NativeMethods.RECT windowRectangle)
-            || !NativeMethods.GetClientRect(Handle, out NativeMethods.RECT clientRectangle))
-            return;
-
-        int windowWidth = windowRectangle.Right - windowRectangle.Left;
-        int windowHeight = windowRectangle.Bottom - windowRectangle.Top;
-        int scrollBarLeft = clientRectangle.Right;
-        int scrollBarWidth = windowWidth - scrollBarLeft;
-        if (scrollBarWidth <= 0 || windowHeight <= 0)
-            return;
-
-        IntPtr deviceContext = NativeMethods.GetWindowDC(Handle);
-        if (deviceContext == IntPtr.Zero)
-            return;
-
-        try
-        {
-            using Graphics graphics = Graphics.FromHdc(deviceContext);
-            using var trackBrush = new SolidBrush(ThemeManager.Surface);
-            using var thumbBrush = new SolidBrush(ThemeManager.NavigationBorder);
-            using var arrowPen = new Pen(ThemeManager.MutedText,
-                Math.Max(1f, DeviceDpi / 96f));
-
-            var scrollBarBounds = new Rectangle(
-                scrollBarLeft, 0, scrollBarWidth, windowHeight);
-            graphics.FillRectangle(trackBrush, scrollBarBounds);
-
-            int buttonHeight = Math.Min(scrollBarWidth, windowHeight / 2);
-            DrawScrollArrow(graphics, arrowPen,
-                new Rectangle(scrollBarLeft, 0, scrollBarWidth, buttonHeight), pointsUp: true);
-            DrawScrollArrow(graphics, arrowPen,
-                new Rectangle(scrollBarLeft, windowHeight - buttonHeight,
-                    scrollBarWidth, buttonHeight), pointsUp: false);
-
-            var scrollInfo = new NativeMethods.SCROLLINFO
-            {
-                cbSize = (uint)Marshal.SizeOf<NativeMethods.SCROLLINFO>(),
-                fMask = NativeMethods.SIF_ALL,
-            };
-            if (!NativeMethods.GetScrollInfo(Handle, NativeMethods.SB_VERT, ref scrollInfo))
-                return;
-
-            int trackTop = buttonHeight;
-            int trackHeight = Math.Max(0, windowHeight - (buttonHeight * 2));
-            long range = (long)scrollInfo.nMax - scrollInfo.nMin + 1;
-            if (trackHeight == 0 || range <= 0 || scrollInfo.nPage >= range)
-                return;
-
-            int minimumThumbHeight = Math.Min(trackHeight,
-                Math.Max(LogicalToDeviceUnits(18), scrollBarWidth));
-            int thumbHeight = Math.Clamp(
-                (int)((long)trackHeight * scrollInfo.nPage / range),
-                minimumThumbHeight,
-                trackHeight);
-            long maximumPosition = Math.Max(1,
-                range - Math.Max(1L, scrollInfo.nPage));
-            long currentPosition = Math.Clamp(
-                (long)scrollInfo.nPos - scrollInfo.nMin,
-                0,
-                maximumPosition);
-            int thumbTop = trackTop + (int)(
-                (long)(trackHeight - thumbHeight) * currentPosition / maximumPosition);
-            int inset = Math.Max(2, scrollBarWidth / 5);
-            var thumbBounds = new Rectangle(
-                scrollBarLeft + inset,
-                thumbTop + 1,
-                Math.Max(1, scrollBarWidth - (inset * 2)),
-                Math.Max(1, thumbHeight - 2));
-            graphics.FillRectangle(thumbBrush, thumbBounds);
-        }
-        finally
-        {
-            NativeMethods.ReleaseDC(Handle, deviceContext);
-        }
-    }
-
-    private static void DrawScrollArrow(Graphics graphics, Pen pen,
-        Rectangle bounds, bool pointsUp)
-    {
-        int halfWidth = Math.Max(2, bounds.Width / 5);
-        int halfHeight = Math.Max(1, bounds.Height / 8);
-        int centerX = bounds.Left + (bounds.Width / 2);
-        int centerY = bounds.Top + (bounds.Height / 2);
-        Point[] points = pointsUp
-            ? [
-                new(centerX - halfWidth, centerY + halfHeight),
-                new(centerX, centerY - halfHeight),
-                new(centerX + halfWidth, centerY + halfHeight),
-            ]
-            : [
-                new(centerX - halfWidth, centerY - halfHeight),
-                new(centerX, centerY + halfHeight),
-                new(centerX + halfWidth, centerY - halfHeight),
-            ];
-        graphics.DrawLines(pen, points);
     }
 
     /// <summary>Updates the owner-drawn selection palette for the focused pane.</summary>
@@ -504,7 +653,7 @@ internal sealed class ManagedDetailsListView : ListView
         if (_hasInputFocus == hasInputFocus) return;
 
         _hasInputFocus = hasInputFocus;
-        Invalidate();
+        Invalidate(true);
     }
 
     protected override void OnResize(EventArgs e)
@@ -525,7 +674,10 @@ internal sealed class ManagedDetailsListView : ListView
             loadCancellation?.Dispose();
             _fileSystemChangeDebounce.Dispose();
             _folderWatchSubscription?.Dispose();
+            TearDownDirect3DOverlay();
             _dragFeedbackWindow.Dispose();
+            _columnDragFeedback.Dispose();
+            _verticalScrollBar.Dispose();
             _rowHeightImageList.Images.Clear();
             _rowHeightImage?.Dispose();
             foreach (Bitmap image in _rowIconImages) image.Dispose();
@@ -567,15 +719,17 @@ internal sealed class ManagedDetailsListView : ListView
         _rowHeightImageList.ImageSize = new Size(imageWidth, rowHeight);
         _rowHeightImage = new Bitmap(imageWidth, rowHeight);
         _rowHeightImageList.Images.Add(_rowHeightImage);
+        _iconCacheGeneration++;
 
         if (_entries.Count > 0)
-            PopulateItems(SelectedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase));
+            _ = RefreshDisplayAsync();
     }
 
     private void StartLoad(string path, bool showHiddenItems)
     {
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
+        _completedLoadPath = string.Empty;
         var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
         ColumnDefinition[] columns = _visibleColumns.ToArray();
@@ -592,6 +746,10 @@ internal sealed class ManagedDetailsListView : ListView
     {
         _folderWatchSubscription?.Dispose();
         _folderWatchSubscription = null;
+
+        // Network views are refreshed explicitly. Creating a watcher against a
+        // disconnected share can block the UI thread before the async load starts.
+        if (ExplorerHost.IsNetworkPath(path)) return;
 
         try
         {
@@ -630,6 +788,63 @@ internal sealed class ManagedDetailsListView : ListView
         _fileSystemChangeDebounce.Start();
     }
 
+    /// <summary>
+    /// Runs <paramref name="action"/> on the UI thread that owns the control —
+    /// synchronously when already on that thread, otherwise posted to the
+    /// control's message queue. The ambient WinForms
+    /// <see cref="SynchronizationContext"/> cannot be trusted here: it is
+    /// uninstalled whenever a message loop exits (for example after
+    /// <c>Application.DoEvents</c>), so an <c>await</c> can resume on a
+    /// thread-pool thread, and binding the ListView from there races the UI
+    /// thread's message processing. The returned task completes once the
+    /// action has run (faulting if the action throws), but its continuation
+    /// may resume on any thread — callers must therefore do no further
+    /// control-state work after awaiting it; everything that touches the
+    /// control belongs inside <paramref name="action"/>.
+    /// </summary>
+    private Task RunOnUiThreadAsync(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        if (!InvokeRequired && !IsDisposed && !Disposing)
+        {
+            action();
+            return Task.CompletedTask;
+        }
+
+        var done = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            BeginInvoke((MethodInvoker)(() =>
+            {
+                if (IsDisposed || Disposing)
+                {
+                    done.TrySetResult(true);
+                    return;
+                }
+
+                try
+                {
+                    action();
+                    done.TrySetResult(true);
+                }
+                catch (Exception ex)
+                {
+                    done.TrySetException(ex);
+                }
+            }));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            // The handle went away while the post was in flight; the control
+            // is going away, so the action's own IsDisposed guards make it
+            // safe to treat it as done.
+            done.TrySetResult(true);
+        }
+        return done.Task;
+    }
+
     private async Task LoadDirectoryAsync(
         string path,
         bool showHiddenItems,
@@ -659,30 +874,100 @@ internal sealed class ManagedDetailsListView : ListView
         {
             AppLog.Debug(ex, nameof(ManagedDetailsListView),
                 $"Could not enumerate \"{path}\" for the managed Details view.");
+            await RunOnUiThreadAsync(() => CompleteLoad(path, cancellationToken));
             return;
         }
         catch (Exception ex)
         {
             AppLog.Warn(ex, nameof(ManagedDetailsListView),
                 $"The managed Details view could not display \"{path}\".");
+            await RunOnUiThreadAsync(() => CompleteLoad(path, cancellationToken));
             return;
         }
 
-        if (cancellationToken.IsCancellationRequested
-            || IsDisposed
-            || !string.Equals(path, _folderPath, StringComparison.OrdinalIgnoreCase))
-            return;
+        // The snapshot/build awaits above resume wherever the background work
+        // finished — often a thread-pool thread — so every step that touches
+        // control state runs inside a UI-thread post instead of trusting the
+        // ambient context.
+        Task? bindTask = null;
+        await RunOnUiThreadAsync(() =>
+        {
+            if (cancellationToken.IsCancellationRequested
+                || IsDisposed
+                || !string.Equals(path, _folderPath, StringComparison.OrdinalIgnoreCase))
+                return;
 
-        _entries = entries;
-        PopulateItems(SelectedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase));
-        ApplyResponsiveColumnWidths();
+            _entries = entries;
+            // Await the rebind so DirectoryLoadCompleted still fires only after
+            // the new rows, selection, and column widths are in place.
+            bindTask = RefreshDisplayAsync();
+        });
+
+        if (bindTask is null) return; // Guard failed above; no rebind started.
+        await bindTask;
+        await RunOnUiThreadAsync(() =>
+        {
+            ApplyResponsiveColumnWidths();
+            CompleteLoad(path, cancellationToken);
+        });
     }
 
+    private void CompleteLoad(string path, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested
+            || IsDisposed
+            || !string.Equals(path, _folderPath,
+                StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _completedLoadPath = path;
+        DirectoryLoadCompleted?.Invoke(this, path);
+    }
+
+    /// <summary>
+    /// Sorts and rebinds rows. Sorting runs inline for folders below
+    /// <see cref="AsyncPopulateThreshold"/> (the common case, and every path that
+    /// needs the new rows immediately); larger folders go through
+    /// <see cref="RefreshDisplayAsync"/> so the UI thread never stalls on the sort.
+    /// </summary>
     private void PopulateItems(IReadOnlySet<string> previousSelections)
     {
         ArgumentNullException.ThrowIfNull(previousSelections);
+        // A synchronous populate supersedes any background sort still in flight.
+        _populateGeneration++;
+        BindDisplayEntries(previousSelections,
+            BuildDisplayEntries(_entries, _displayEntries, CaptureSortState()));
+    }
 
-        _displayEntries = GetDisplayEntries();
+    private void BindDisplayEntries(IReadOnlySet<string> previousSelections,
+        ManagedFileItem[] displayEntries)
+    {
+        ArgumentNullException.ThrowIfNull(previousSelections);
+        ArgumentNullException.ThrowIfNull(displayEntries);
+
+        // Capture scroll and focus anchors against the rows currently on screen,
+        // before the new order replaces them.
+        ListViewItem? focusedItem = FocusedItem;
+        string? focusedPath = GetPathAt(focusedItem?.Index ?? -1);
+        bool revealFocusedItem = focusedItem is not null && IsHandleCreated
+            && focusedItem.Bounds.IntersectsWith(GetRowsViewport());
+        string? topPath = IsHandleCreated && _groupColumn is null
+            ? GetPathAt(TopItem?.Index ?? -1)
+            : null;
+        _displayEntries = displayEntries;
+        _displayGeneration++;
+        _contentColumnWidths = null;
+        bool revealRenamedItem = _pendingSelectionPath is { } selectionPath
+            && FindDisplayEntry(selectionPath) >= 0;
+        if (revealRenamedItem)
+        {
+            focusedPath = _pendingSelectionPath;
+            previousSelections = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                _pendingSelectionPath!,
+            };
+            _pendingSelectionPath = null;
+        }
         bool useVirtualMode = ShouldVirtualizeRows(
             _displayEntries.Count,
             grouping: _groupColumn is not null,
@@ -750,8 +1035,92 @@ internal sealed class ManagedDetailsListView : ListView
             EndUpdate();
         }
 
+        // Clearing ordinary or virtual rows can reset the scroll position.
+        // Preserve the row the user was viewing, including when they scrolled
+        // away from the selection. Resolve its path again after sorting.
+        int topIndex = topPath is null ? -1 : FindDisplayEntry(topPath);
+        if (topIndex >= 0)
+            TopItem = Items[topIndex];
+
+        // Rebuilding rows clears the native focus index, even when selected
+        // paths survive. Restore the row by path because sorting (including a
+        // rename) can move it. This does not move keyboard focus from another
+        // pane or control when a background refresh completes.
+        int focusedIndex = focusedPath is null ? -1 : FindDisplayEntry(focusedPath);
+        if (focusedIndex >= 0)
+        {
+            Items[focusedIndex].Focused = true;
+            // The rename's watcher can trigger another refresh after the
+            // pending destination has been consumed. Keep a visible focused
+            // row in view through that refresh without undoing user scrolling.
+            if (revealRenamedItem || revealFocusedItem)
+                Items[focusedIndex].EnsureVisible();
+        }
+
         if (_pendingRenamePath is { } pendingPath)
             BeginInvoke((MethodInvoker)(() => BeginRenameIfAvailable(pendingPath)));
+        if (_fitColumnContents) ApplyResponsiveColumnWidths();
+    }
+
+    /// <summary>
+    /// Re-sorts and rebinds rows, moving the sort of a large folder off the UI
+    /// thread. Small folders bind synchronously so callers keep today's
+    /// immediate-rows semantics. The returned task completes after the rows are
+    /// bound; failures are logged and leave the current rows in place.
+    /// </summary>
+    private Task RefreshDisplayAsync()
+    {
+        if (_entries.Count < AsyncPopulateThreshold)
+        {
+            PopulateItems(CollectSelectedPaths());
+            return Task.CompletedTask;
+        }
+
+        int generation = ++_populateGeneration;
+        DisplaySortState state = CaptureSortState();
+        IReadOnlyList<ManagedFileItem> source = _entries;
+        IReadOnlyList<ManagedFileItem> previousOrder = _displayEntries;
+        return BindWhenSortedAsync(generation, Task.Run(
+            () => BuildDisplayEntries(source, previousOrder, state)));
+    }
+
+    private async Task BindWhenSortedAsync(int generation, Task<ManagedFileItem[]> sortTask)
+    {
+        try
+        {
+            ManagedFileItem[] displayEntries = await sortTask;
+            // The sort runs on the thread pool and the ambient context may be
+            // gone, so the bind executes inside a UI-thread post. Running it
+            // there keeps the generation/disposed check and the bind atomic
+            // with respect to other populates. Selection is read at bind time
+            // rather than when the sort was queued so a click made while the
+            // sort ran is not clobbered by stale state.
+            await RunOnUiThreadAsync(() =>
+            {
+                if (generation != _populateGeneration || IsDisposed || Disposing) return;
+                BindDisplayEntries(CollectSelectedPaths(), displayEntries);
+                Invalidate(true);
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn(ex, nameof(ManagedDetailsListView),
+                "The managed Details view could not re-sort its rows.");
+        }
+    }
+
+    private Rectangle GetRowsViewport()
+    {
+        Rectangle viewport = ClientRectangle;
+        if (HeaderStyle != ColumnHeaderStyle.None
+            && _headerWindowHook.Handle != IntPtr.Zero
+            && NativeMethods.GetWindowRect(_headerWindowHook.Handle, out var headerBounds))
+        {
+            int rowsTop = PointToClient(new Point(headerBounds.Left, headerBounds.Bottom)).Y;
+            viewport = Rectangle.FromLTRB(viewport.Left, Math.Max(viewport.Top, rowsTop),
+                viewport.Right, viewport.Bottom);
+        }
+        return viewport;
     }
 
     internal static bool ShouldVirtualizeRows(
@@ -767,12 +1136,48 @@ internal sealed class ManagedDetailsListView : ListView
             && !inlineRename;
     }
 
-    private ManagedFileItem[] GetDisplayEntries()
+    /// <summary>Snapshot of every field that influences row order, read on the UI
+    /// thread before a background sort is started.</summary>
+    private readonly record struct DisplaySortState(
+        string SortColumnId,
+        bool SortAscending,
+        bool SortFoldersWithFilesByName,
+        ManagedDetailsGroupColumn? GroupColumn,
+        bool GroupAscending);
+
+    private DisplaySortState CaptureSortState() => new(
+        _sortColumnId, _sortAscending, _sortFoldersWithFilesByName,
+        _groupColumn, _groupAscending);
+
+    /// <summary>
+    /// Sorts and groups a folder's entries. Pure over its arguments — it never
+    /// reads live control state — so it can run on a background thread while the
+    /// UI thread keeps serving the current rows.
+    /// </summary>
+    private static ManagedFileItem[] BuildDisplayEntries(
+        IReadOnlyList<ManagedFileItem> source,
+        IReadOnlyList<ManagedFileItem> previousDisplayOrder,
+        DisplaySortState state)
     {
-        IEnumerable<ManagedFileItem> entries = GetSortedEntries();
-        if (_groupColumn is { } selectedGroupColumn)
+        var previousOrder = new Dictionary<string, int>(
+            StringComparer.OrdinalIgnoreCase);
+        if (state.SortColumnId != "Name")
         {
-            entries = _groupAscending
+            for (int index = 0; index < previousDisplayOrder.Count; index++)
+                previousOrder.TryAdd(previousDisplayOrder[index].FullPath, index);
+        }
+
+        bool groupFoldersFirst = state.SortColumnId != "Name"
+            || !state.SortFoldersWithFilesByName;
+        IEnumerable<ManagedFileItem> entries = source
+            .OrderBy(entry => groupFoldersFirst && !entry.IsDirectory ? 1 : 0)
+            .ThenBy(static entry => entry, Comparer<ManagedFileItem>.Create(
+                (left, right) => CompareEntries(state, left, right)))
+            .ThenBy(entry => previousOrder.GetValueOrDefault(entry.FullPath, int.MaxValue));
+
+        if (state.GroupColumn is { } selectedGroupColumn)
+        {
+            entries = state.GroupAscending
                 ? entries.OrderBy(entry => GetGroupName(entry, selectedGroupColumn),
                     StringComparer.CurrentCultureIgnoreCase)
                 : entries.OrderByDescending(entry => GetGroupName(entry, selectedGroupColumn),
@@ -784,10 +1189,49 @@ internal sealed class ManagedDetailsListView : ListView
 
     private void RestoreVirtualSelections(IReadOnlySet<string> previousSelections)
     {
+        bool allSelected = previousSelections.Count >= _displayEntries.Count;
         for (int index = 0; index < _displayEntries.Count; index++)
         {
-            if (previousSelections.Contains(_displayEntries[index].FullPath))
+            if (!previousSelections.Contains(_displayEntries[index].FullPath))
+            {
+                allSelected = false;
+                break;
+            }
+        }
+
+        if (allSelected && previousSelections.Count > 0
+            && VirtualMode && IsHandleCreated)
+        {
+            // The whole folder was selected (Ctrl+A before a re-sort): one message.
+            SetAllItemStates(selected: true);
+            return;
+        }
+
+        for (int index = 0; index < _displayEntries.Count; index++)
+        {
+            if (!previousSelections.Contains(_displayEntries[index].FullPath))
+                continue;
+
+            if (VirtualMode && IsHandleCreated)
+            {
+                // Setting ListViewItems[i].Selected would materialize every
+                // selected row through RetrieveVirtualItem; the native message
+                // updates the selection state directly instead. LVM_SETITEMSTATE
+                // reads the target item from wParam (not the LVITEM's iItem).
+                var item = new NativeMethods.LVITEMW
+                {
+                    mask = NativeMethods.LVIF_STATE,
+                    iItem = index,
+                    state = NativeMethods.LVIS_SELECTED,
+                    stateMask = NativeMethods.LVIS_SELECTED,
+                };
+                NativeMethods.SendMessageLv(Handle, NativeMethods.LVM_SETITEMSTATE,
+                    index, ref item);
+            }
+            else
+            {
                 Items[index].Selected = true;
+            }
         }
     }
 
@@ -833,10 +1277,26 @@ internal sealed class ManagedDetailsListView : ListView
         int attempts = 0;
         timer.Tick += (_, _) =>
         {
-            if (BeginRenameIfAvailable(path) || ++attempts >= 20)
+            if (BeginRenameIfAvailable(path) || ++attempts >= 50)
             {
                 timer.Stop();
                 timer.Dispose();
+                if (attempts >= 50 && string.Equals(_pendingRenamePath,
+                        path, StringComparison.OrdinalIgnoreCase))
+                    _pendingRenamePath = null;
+                return;
+            }
+
+            // An application-owned ShellNew command can create its file after
+            // the first folder load. Refresh once the file exists so the retry
+            // can find and edit the new row.
+            if (attempts % 10 == 0
+                && (File.Exists(path) || Directory.Exists(path))
+                && ExplorerHost.PathsReferToSameFolder(
+                    _completedLoadPath, _folderPath))
+            {
+                DirectorySnapshotCache.Invalidate(_folderPath);
+                Reload(_showHiddenItems);
             }
         };
         timer.Start();
@@ -866,16 +1326,21 @@ internal sealed class ManagedDetailsListView : ListView
 
     private bool BeginInlineRename(string path)
     {
-        HashSet<string> selections = SelectedPaths.ToHashSet(
-            StringComparer.OrdinalIgnoreCase);
+        HashSet<string> selections = CollectSelectedPaths();
         selections.Add(path);
         _materializeForInlineRename = true;
+        // The swap chain keeps painting the row's original name under the edit
+        // box; suspend it for the duration of the inline editor.
+        _renameInProgress = true;
+        SynchronizeDirect3DSurface();
         PopulateItems(selections);
 
         int itemIndex = FindDisplayEntry(path);
         if (itemIndex < 0 || itemIndex >= Items.Count)
         {
             _materializeForInlineRename = false;
+            _renameInProgress = false;
+            SynchronizeDirect3DSurface();
             return false;
         }
 
@@ -885,6 +1350,7 @@ internal sealed class ManagedDetailsListView : ListView
         item.Focused = true;
         item.EnsureVisible();
         Focus();
+        _editingItemIndex = itemIndex;
         item.BeginEdit();
         int selectionLength = GetInitialRenameSelectionLength(
             item.Text,
@@ -942,13 +1408,10 @@ internal sealed class ManagedDetailsListView : ListView
         return -1;
     }
 
-    private IEnumerable<ManagedFileItem> GetSortedEntries() => _entries
-        .OrderBy(static entry => entry.IsDirectory ? 0 : 1)
-        .ThenBy(static entry => entry, Comparer<ManagedFileItem>.Create(CompareEntries));
-
-    private int CompareEntries(ManagedFileItem left, ManagedFileItem right)
+    private static int CompareEntries(DisplaySortState state,
+        ManagedFileItem left, ManagedFileItem right)
     {
-        int comparison = _sortColumnId switch
+        int comparison = state.SortColumnId switch
         {
             "DateModified" => left.Modified.CompareTo(right.Modified),
             "DateCreated" => left.Created.CompareTo(right.Created),
@@ -956,22 +1419,22 @@ internal sealed class ManagedDetailsListView : ListView
                 StringComparison.CurrentCultureIgnoreCase),
             "Size" => left.SizeBytes.CompareTo(right.SizeBytes),
             "Attributes" => left.Attributes.CompareTo(right.Attributes),
+            // Path-shaped and property columns order ordinally: it is cheaper
+            // than culture collation and indistinguishable on screen, while
+            // Name and Type keep culture-aware ordering for the user.
             "Extension" => string.Compare(left.Extension, right.Extension,
-                StringComparison.CurrentCultureIgnoreCase),
+                StringComparison.OrdinalIgnoreCase),
             "FullPath" => string.Compare(left.FullPath, right.FullPath,
-                StringComparison.CurrentCultureIgnoreCase),
+                StringComparison.OrdinalIgnoreCase),
             "Name" => string.Compare(left.Name, right.Name,
                 StringComparison.CurrentCultureIgnoreCase),
             _ => string.Compare(
-                left.Properties.GetValueOrDefault(_sortColumnId),
-                right.Properties.GetValueOrDefault(_sortColumnId),
-                StringComparison.CurrentCultureIgnoreCase),
+                left.Properties.GetValueOrDefault(state.SortColumnId),
+                right.Properties.GetValueOrDefault(state.SortColumnId),
+                StringComparison.OrdinalIgnoreCase),
         };
-        comparison = _sortAscending ? comparison : -comparison;
-        return comparison != 0 || _sortColumnId == "Name"
-            ? comparison
-            : string.Compare(left.Name, right.Name,
-                StringComparison.CurrentCultureIgnoreCase);
+        comparison = state.SortAscending ? comparison : -comparison;
+        return comparison;
     }
 
     private static string GetGroupName(ManagedFileItem entry, ManagedDetailsGroupColumn column) =>
@@ -1036,6 +1499,7 @@ internal sealed class ManagedDetailsListView : ListView
 
             _rowHeightImageList.Images.Add(canvas);
             _rowIconImages.Add(canvas);
+            _iconCacheGeneration++;
             return _rowHeightImageList.Images.Count - 1;
         }
         catch (ArgumentException ex)
@@ -1093,24 +1557,41 @@ internal sealed class ManagedDetailsListView : ListView
                      .ThenBy(static item => item.Name, StringComparer.OrdinalIgnoreCase))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string extension = child.Extension.TrimStart('.').ToUpperInvariant();
-            items.Add(new ManagedFileItem(
-                GetDisplayName(child.Name, child.IsDirectory, showFileExtensions),
-                child.FullPath,
-                child.IsDirectory
-                    ? "Folder"
-                    : extension.Length > 0 ? $"{extension} file" : "File",
-                child.IsDirectory ? string.Empty : FormatFileSize(child.Length),
-                child.LastWriteTime,
-                child.CreationTime,
-                child.Attributes,
-                child.Extension,
-                child.IsDirectory,
-                child.Length,
-                GetShellProperties(child.FullPath, columns)));
+            items.Add(CreateEntry(child, showFileExtensions, columns));
         }
 
         return items;
+    }
+
+    internal static string[] GetFilterDisplayValues(
+        DirectorySnapshotItem item,
+        IReadOnlyList<ColumnDefinition> columns)
+    {
+        ArgumentNullException.ThrowIfNull(columns);
+        ManagedFileItem entry = CreateEntry(item, showFileExtensions: true, columns);
+        return columns.Select(entry.GetDisplayValue).ToArray();
+    }
+
+    private static ManagedFileItem CreateEntry(
+        DirectorySnapshotItem child,
+        bool showFileExtensions,
+        IReadOnlyList<ColumnDefinition> columns)
+    {
+        string extension = child.Extension.TrimStart('.').ToUpperInvariant();
+        return new ManagedFileItem(
+            GetDisplayName(child.Name, child.IsDirectory, showFileExtensions),
+            child.FullPath,
+            child.IsDirectory
+                ? "Folder"
+                : extension.Length > 0 ? $"{extension} file" : "File",
+            child.IsDirectory ? string.Empty : FormatFileSize(child.Length),
+            child.LastWriteTime,
+            child.CreationTime,
+            child.Attributes,
+            child.Extension,
+            child.IsDirectory,
+            child.Length,
+            GetShellProperties(child.FullPath, columns));
     }
 
     private static IReadOnlyDictionary<string, string> GetShellProperties(
@@ -1193,6 +1674,53 @@ internal sealed class ManagedDetailsListView : ListView
         }
     }
 
+    internal void SetFitColumnContents(bool enabled)
+    {
+        if (_fitColumnContents == enabled) return;
+        _fitColumnContents = enabled;
+        _contentColumnWidths = null;
+        ApplyResponsiveColumnWidths();
+    }
+
+    private int[] MeasureContentColumnWidths()
+    {
+        int leading = _rowHeightImageList.ImageSize.Width + LogicalToDeviceUnits(IconPadding);
+        if (CheckBoxes)
+        {
+            using Graphics graphics = CreateGraphics();
+            leading += CheckBoxRenderer.GetGlyphSize(graphics,
+                CheckBoxState.UncheckedNormal).Width + LogicalToDeviceUnits(8);
+        }
+
+        // Reuse the previous measurement while everything it depends on is
+        // unchanged. Fit toggles and pane resizes call this often; only a real
+        // change of rows, font, DPI, icon lead-in, or visible columns re-measures.
+        string[] columns = new string[_visibleColumns.Count];
+        for (int index = 0; index < _visibleColumns.Count; index++)
+            columns[index] = $"{_visibleColumns[index].Id}\n{_visibleColumns[index].Text}";
+        if (_measuredContentWidths is not null
+            && _measuredDisplayGeneration == _displayGeneration
+            && _measuredDpi == DeviceDpi
+            && _measuredLeading == leading
+            && _measuredRowCount == _displayEntries.Count
+            && ReferenceEquals(_measuredFont, Font)
+            && _measuredColumns.AsSpan().SequenceEqual(columns))
+        {
+            return _measuredContentWidths;
+        }
+
+        int[] widths = ListViewContentSizing.MeasureWidths(this, _displayEntries.Count,
+            (row, column) => _displayEntries[row].GetDisplayValue(_visibleColumns[column]), leading);
+        _measuredContentWidths = widths;
+        _measuredDisplayGeneration = _displayGeneration;
+        _measuredDpi = DeviceDpi;
+        _measuredLeading = leading;
+        _measuredRowCount = _displayEntries.Count;
+        _measuredFont = Font;
+        _measuredColumns = columns;
+        return widths;
+    }
+
     private void ApplyResponsiveColumnWidths()
     {
         if (_applyingWidths || Columns.Count != _visibleColumns.Count || ClientSize.Width <= 0)
@@ -1201,6 +1729,13 @@ internal sealed class ManagedDetailsListView : ListView
         _applyingWidths = true;
         try
         {
+            if (_fitColumnContents)
+            {
+                _contentColumnWidths ??= MeasureContentColumnWidths();
+                ListViewContentSizing.ApplyWidths(this, _contentColumnWidths);
+                return;
+            }
+
             int available = Math.Max(1, ClientSize.Width - LogicalToDeviceUnits(2));
             int nameIndex = _visibleColumns.FindIndex(
                 static column => column.Id == "Name");
@@ -1264,12 +1799,21 @@ internal sealed class ManagedDetailsListView : ListView
 
     private void RebuildColumns()
     {
+        _contentColumnWidths = null;
+        _columnDragFeedback.CancelDrag();
+        _columnLayoutGeneration++;
         Columns.Clear();
         foreach (ColumnDefinition column in _visibleColumns)
         {
-            Columns.Add(column.Text,
-                LogicalToDeviceUnits(column.PreferredWidth), column.Alignment);
+            Columns.Add(new ColumnHeader
+            {
+                Name = column.Id,
+                Text = column.Text,
+                Width = LogicalToDeviceUnits(column.PreferredWidth),
+                TextAlign = column.Alignment,
+            });
         }
+        ListViewColumnOrder.Apply(this, _columnDisplayOrder);
     }
 
     private void OnColumnWidthChanging(object? sender, ColumnWidthChangingEventArgs e)
@@ -1288,7 +1832,7 @@ internal sealed class ManagedDetailsListView : ListView
         string selectedColumnId = _visibleColumns[e.Column].Id;
         (_sortColumnId, _sortAscending) = GetNextSortState(
             _sortColumnId, _sortAscending, selectedColumnId);
-        PopulateItems(SelectedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        _ = RefreshDisplayAsync();
         Invalidate(true);
     }
 
@@ -1323,13 +1867,134 @@ internal sealed class ManagedDetailsListView : ListView
         }));
     }
 
-    private void ShowColumnChooser()
+    private void ShowColumnChooser(Point? screenLocation = null)
     {
         IReadOnlyList<ColumnDefinition> availableColumns = GetAvailableColumns();
         _columnChooserPopup?.Close();
         _columnChooserPopup = new ColumnChooserPopup(this, availableColumns, _visibleColumns);
         _columnChooserPopup.Closed += (_, _) => _columnChooserPopup = null;
-        _columnChooserPopup.Show(Cursor.Position);
+        _columnChooserPopup.Show(screenLocation ?? Cursor.Position);
+    }
+
+    private void RequestHeaderContextMenu(Point screenLocation)
+    {
+        if (_headerMenuPending || IsDisposed || !IsHandleCreated) return;
+        _headerMenuPending = true;
+        BeginInvoke((MethodInvoker)(() =>
+        {
+            try
+            {
+                if (!IsDisposed) ShowHeaderContextMenu(screenLocation);
+            }
+            finally { _headerMenuPending = false; }
+        }));
+    }
+
+    private void ShowHeaderContextMenu(Point screenLocation)
+    {
+        IntPtr menu = NativeMethods.CreatePopupMenu();
+        if (menu == IntPtr.Zero) return;
+        try
+        {
+            Dictionary<int, Action> commands = PopulateHeaderContextMenu(menu,
+                GetHeaderColumnAt(screenLocation), screenLocation);
+            using DarkShellMenuRenderer? renderer = ThemeManager.IsDark
+                ? new DarkShellMenuRenderer(DeviceDpi) : null;
+            _headerMenuRenderer = renderer;
+            renderer?.Apply(menu);
+            int selected = NativeMethods.TrackPopupMenuEx(menu,
+                NativeMethods.TPM_RETURNCMD | NativeMethods.TPM_RIGHTBUTTON,
+                screenLocation.X, screenLocation.Y, Handle, IntPtr.Zero);
+            _headerMenuRenderer = null;
+            if (!IsDisposed && commands.TryGetValue(selected, out Action? command)) command();
+        }
+        finally
+        {
+            _headerMenuRenderer = null;
+            NativeMethods.DestroyMenu(menu);
+        }
+    }
+
+    private unsafe int GetHeaderColumnAt(Point screenLocation)
+    {
+        IntPtr header = _headerWindowHook.Handle;
+        var point = new NativeMethods.POINT(screenLocation.X, screenLocation.Y);
+        if (header == IntPtr.Zero || !NativeMethods.ScreenToClient(header, ref point)) return -1;
+        for (int index = 0; index < Columns.Count; index++)
+        {
+            NativeMethods.RECT bounds = default;
+            if (NativeMethods.SendMessageI(header, 0x1207 /* HDM_GETITEMRECT */,
+                    (IntPtr)index, (IntPtr)(&bounds)) != IntPtr.Zero
+                && Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom)
+                    .Contains(point.x, point.y))
+                return index;
+        }
+        return -1;
+    }
+
+    private Dictionary<int, Action> PopulateHeaderContextMenu(
+        IntPtr menu, int columnIndex, Point screenLocation)
+    {
+        var commands = new Dictionary<int, Action>();
+        if (columnIndex >= 0 && columnIndex < Columns.Count)
+            Add("Size Column to Fit", () => FitHeaderColumns(columnIndex));
+        Add("Size All Columns to Fit", () => FitHeaderColumns(-1));
+        Separator();
+
+        IReadOnlyList<ColumnDefinition> available = GetAvailableColumns();
+        string[] preferredIds = ["Name", "DateModified", "Type", "Size", "DateCreated",
+            "System.Author", "System.Keywords", "System.Title"];
+        IEnumerable<ColumnDefinition> choices = preferredIds
+            .SelectMany(id => available.Where(column => column.Id == id))
+            .Concat(_visibleColumns).DistinctBy(column => column.Id);
+        foreach (ColumnDefinition column in choices)
+        {
+            bool visible = _visibleColumns.Any(current => current.Id == column.Id);
+            Add(column.Text, () =>
+            {
+                var selectedIds = _visibleColumns.Select(current => current.Id)
+                    .ToHashSet(StringComparer.Ordinal);
+                if (!selectedIds.Remove(column.Id)) selectedIds.Add(column.Id);
+                ApplyColumnSelection(selectedIds);
+            }, visible, enabled: column.Id != "Name");
+        }
+        Separator();
+        Add("More...", () => ShowColumnChooser(screenLocation));
+        return commands;
+
+        void Add(string text, Action action, bool isChecked = false, bool enabled = true)
+        {
+            int id = commands.Count + 1;
+            uint flags = (isChecked ? 0x0008u /* MF_CHECKED */ : 0)
+                | (enabled ? 0 : 0x0001u /* MF_GRAYED */);
+            if (!NativeMethods.AppendMenu(menu, flags, (nuint)id, text))
+                throw new InvalidOperationException("Could not create the column-header menu.");
+            commands.Add(id, action);
+        }
+
+        void Separator() => NativeMethods.AppendMenu(menu, NativeMethods.MF_SEPARATOR, 0, null);
+    }
+
+    private void FitHeaderColumns(int columnIndex)
+    {
+        int[] widths = MeasureContentColumnWidths();
+        _applyingWidths = true;
+        try
+        {
+            if (columnIndex >= 0 && columnIndex < Columns.Count)
+            {
+                Columns[columnIndex].Width = widths[columnIndex];
+                if (_contentColumnWidths is not null)
+                    _contentColumnWidths[columnIndex] = widths[columnIndex];
+            }
+            else
+            {
+                ListViewContentSizing.ApplyWidths(this, widths);
+                if (_fitColumnContents) _contentColumnWidths = widths;
+            }
+        }
+        finally { _applyingWidths = false; }
+        Invalidate(true);
     }
 
     private void ApplyColumnSelection(IReadOnlySet<string> selectedColumnIds)
@@ -1354,6 +2019,7 @@ internal sealed class ManagedDetailsListView : ListView
         }
         RebuildColumns();
         StartLoad(_folderPath, _showHiddenItems);
+        VisibleColumnsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private IReadOnlyList<ColumnDefinition> GetAvailableColumns()
@@ -1487,7 +2153,8 @@ internal sealed class ManagedDetailsListView : ListView
             : ThemeManager.Window;
 
     private Color GetItemTextColor(ListViewItem item) => !item.Selected
-        ? ThemeManager.Text
+        ? ThemeManager.FileItemText(item.Index >= 0 && item.Index < _displayEntries.Count
+            ? _displayEntries[item.Index].Attributes : FileAttributes.Normal)
         : _hasInputFocus ? Color.White : ThemeManager.InactiveSelectionText;
 
     private void OnItemActivate(object? sender, EventArgs e)
@@ -1503,7 +2170,7 @@ internal sealed class ManagedDetailsListView : ListView
         if (hit.Item?.Tag is not string path)
         {
             if (e.Location.Y < Font.Height + LogicalToDeviceUnits(12))
-                RequestColumnChooser();
+                RequestHeaderContextMenu(PointToScreen(e.Location));
             else
                 BackgroundContextMenuRequested?.Invoke(this,
                     new ManagedBackgroundContextMenuEventArgs(e.Location));
@@ -1572,7 +2239,8 @@ internal sealed class ManagedDetailsListView : ListView
         {
             if (m.Msg == NativeMethods.WM_CONTEXTMENU)
             {
-                _owner.RequestColumnChooser();
+                _owner.RequestHeaderContextMenu(ExplorerHost.GetContextMenuScreenLocation(
+                    m.LParam, Cursor.Position));
                 return;
             }
 
@@ -1587,6 +2255,7 @@ internal sealed class ManagedDetailsListView : ListView
             Keys.C when e.Modifiers == (Keys.Control | Keys.Shift) =>
                 CommandBar.Cmd.CopyPaths,
             Keys.Delete => CommandBar.Cmd.Delete,
+            Keys.Back when e.Modifiers == Keys.None => CommandBar.Cmd.GoToParent,
             Keys.F2 => CommandBar.Cmd.Rename,
             Keys.A when e.Control => CommandBar.Cmd.SelectAll,
             Keys.C when e.Control => CommandBar.Cmd.Copy,
@@ -1595,7 +2264,8 @@ internal sealed class ManagedDetailsListView : ListView
             _ => null,
         };
 
-        if (e.KeyCode == Keys.Space && !e.Control && !e.Alt && !e.Shift)
+        if (e.KeyCode == Keys.Space && !e.Control && !e.Alt && !e.Shift
+            && !IsInlineRenameActive())
         {
             if (SelectedPath is { } path)
                 QuickLookRequested?.Invoke(this, path);
@@ -1606,7 +2276,14 @@ internal sealed class ManagedDetailsListView : ListView
         if (command is not { } value) return;
         CommandRequested?.Invoke(this, value);
         e.Handled = true;
+        e.SuppressKeyPress = true;
     }
+
+    private bool IsInlineRenameActive() =>
+        _editingItemIndex >= 0
+        || IsHandleCreated && NativeMethods.SendMessageI(
+            Handle, NativeMethods.LVM_GETEDITCONTROL,
+            IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero;
 
     private void OnItemCheck(object? sender, ItemCheckEventArgs e)
     {
@@ -1658,12 +2335,13 @@ internal sealed class ManagedDetailsListView : ListView
     private void OnAfterLabelEdit(object? sender, LabelEditEventArgs e)
     {
         e.CancelEdit = true;
-        HashSet<string> selections = SelectedPaths.ToHashSet(
-            StringComparer.OrdinalIgnoreCase);
+        _editingItemIndex = -1;
         _materializeForInlineRename = false;
+        _renameInProgress = false;
+        string folderPath = _folderPath;
         if (e.Label is null || GetPathAt(e.Item) is not { } path)
         {
-            BeginInvoke((MethodInvoker)(() => PopulateItems(selections)));
+            BeginInvoke((MethodInvoker)(() => FinishRename(null, folderPath)));
             return;
         }
 
@@ -1672,43 +2350,113 @@ internal sealed class ManagedDetailsListView : ListView
             e.Label,
             Directory.Exists(path),
             _showFileExtensions);
-        RenameRequested?.Invoke(this, new ManagedRenameEventArgs(path, newName));
-        BeginInvoke((MethodInvoker)(() => PopulateItems(selections)));
+        var rename = new ManagedRenameEventArgs(path, newName);
+        RenameRequested?.Invoke(this, rename);
+        BeginInvoke((MethodInvoker)(() => FinishRename(rename.RenamedPath, folderPath)));
+    }
+
+    private void FinishRename(string? renamedPath, string folderPath)
+    {
+        // Safety net for editors that close without an AfterLabelEdit round-trip.
+        _renameInProgress = false;
+        if (IsDisposed || Disposing
+            || !ExplorerHost.PathsReferToSameFolder(folderPath, _folderPath))
+            return;
+
+        if (renamedPath is not null)
+        {
+            // The watcher can arrive before or after the rename callback. Keep
+            // the destination until a fresh snapshot contains it, rather than
+            // attempting to restore the old, now nonexistent path.
+            _pendingSelectionPath = renamedPath;
+            DirectorySnapshotCache.Invalidate(folderPath);
+            Reload(_showHiddenItems);
+        }
+        else
+        {
+            _ = RefreshDisplayAsync();
+        }
     }
 
     private void OnDragEnter(object? sender, DragEventArgs e)
     {
+        // The OLE data object is stable for the whole drag, so the FileDrop
+        // payload is fetched once here instead of on every DragOver tick.
+        _dragSourcePaths = GetFileDropPaths(e);
         UpdateDragFeedback(e);
+        RepaintDragRows(e);
     }
 
     private void OnDragOver(object? sender, DragEventArgs e)
     {
         UpdateDragFeedback(e);
+        RepaintDragRows(e);
     }
 
     private void OnDragLeave(object? sender, EventArgs e)
     {
+        EndDragFeedback();
+    }
+
+    private void RepaintDragRows(DragEventArgs e)
+    {
+        if (!IsHandleCreated) return;
+
+        // The OLE drag image can erase owner-drawn subitem text as it moves.
+        // Redraw both the row it left and the row under the cursor, including
+        // horizontal moves within the same row.
+        int itemIndex = HitTest(PointToClient(new Point(e.X, e.Y))).Item?.Index ?? -1;
+        if (_dragPaintItemIndex != itemIndex)
+            RedrawItem(_dragPaintItemIndex);
+        _dragPaintItemIndex = itemIndex;
+        RedrawItem(itemIndex);
+        // No Update(): forcing a synchronous WM_PAINT inside the OLE DragOver
+        // callback stalls drag feedback at pointer sample rate. RedrawItem
+        // already invalidates the row; the message loop paints it shortly.
+    }
+
+    private void EndDragFeedback()
+    {
         _dragFeedbackWindow.HideFeedback();
+        _dragPaintItemIndex = -1;
+        _dragSourcePaths = null;
+        if (!IsHandleCreated) return;
+
+        // Restore any adjacent cells that were covered by the drag image or
+        // feedback window when the drag was cancelled or completed.
+        Invalidate();
+        Update();
     }
 
     private void UpdateDragFeedback(DragEventArgs e)
     {
-        if (e.Data?.GetDataPresent(DataFormats.FileDrop) != true)
+        // Cached on DragEnter; the fallback keeps correctness if a DragOver
+        // ever arrives without a preceding DragEnter.
+        string[]? sourcePaths = _dragSourcePaths ??= GetFileDropPaths(e);
+        if (e.Data is null
+            || sourcePaths is null
+            || string.IsNullOrWhiteSpace(_folderPath))
         {
             e.Effect = DragDropEffects.None;
             _dragFeedbackWindow.HideFeedback();
             return;
         }
 
-        e.Effect = ChooseDropEffect(e.AllowedEffect, e.KeyState);
-        if (e.Effect == DragDropEffects.None || string.IsNullOrWhiteSpace(_folderPath))
+        string destinationPath = GetDropDestination(
+            PointToClient(new Point(e.X, e.Y)));
+        e.Effect = ChooseDropEffect(
+            e.AllowedEffect,
+            e.KeyState,
+            sourcePaths,
+            destinationPath);
+        if (e.Effect == DragDropEffects.None)
         {
             _dragFeedbackWindow.HideFeedback();
             return;
         }
 
-        string destinationPath = GetDropDestination(PointToClient(new Point(e.X, e.Y)));
-        if (e.Effect == DragDropEffects.Move && IsRedundantMove(e.Data, destinationPath))
+        if (e.Effect == DragDropEffects.Move
+            && IsRedundantMove(sourcePaths, destinationPath))
         {
             e.Effect = DragDropEffects.None;
             _dragFeedbackWindow.HideFeedback();
@@ -1720,17 +2468,47 @@ internal sealed class ManagedDetailsListView : ListView
         _dragFeedbackWindow.ShowFeedback(new Point(e.X, e.Y), e.Effect, destinationName);
     }
 
-    internal static DragDropEffects ChooseDropEffect(DragDropEffects allowedEffect, int keyState)
+    private static string[]? GetFileDropPaths(DragEventArgs e)
     {
-        // Match File Explorer: an in-place drag moves by default; holding Ctrl
-        // explicitly requests a copy.
-        DragDropEffects requestedEffect = (keyState & MkControl) != 0
-            ? DragDropEffects.Copy
-            : DragDropEffects.Move;
+        if (e.Data?.GetData(DataFormats.FileDrop) is not string[] paths
+            || paths.Length == 0)
+            return null;
+        return paths;
+    }
+
+    internal static DragDropEffects ChooseDropEffect(
+        DragDropEffects allowedEffect,
+        int keyState,
+        IEnumerable<string> sourcePaths,
+        string destinationPath)
+    {
+        ArgumentNullException.ThrowIfNull(sourcePaths);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
+        string[] paths = sourcePaths
+            .Where(static path => !string.IsNullOrWhiteSpace(path))
+            .ToArray();
+        if (paths.Length == 0) return DragDropEffects.None;
+
+        DragDropEffects requestedEffect;
+        if ((keyState & MkControl) != 0)
+        {
+            requestedEffect = DragDropEffects.Copy;
+        }
+        else if ((keyState & MkShift) != 0)
+        {
+            requestedEffect = DragDropEffects.Move;
+        }
+        else
+        {
+            requestedEffect = FileDragDropPolicy.ShouldMoveByDefault(
+                paths, destinationPath)
+                ? DragDropEffects.Move
+                : DragDropEffects.Copy;
+        }
 
         if ((allowedEffect & requestedEffect) != 0) return requestedEffect;
-        if ((allowedEffect & DragDropEffects.Move) != 0) return DragDropEffects.Move;
         if ((allowedEffect & DragDropEffects.Copy) != 0) return DragDropEffects.Copy;
+        if ((allowedEffect & DragDropEffects.Move) != 0) return DragDropEffects.Move;
         return DragDropEffects.None;
     }
 
@@ -1749,19 +2527,27 @@ internal sealed class ManagedDetailsListView : ListView
         }
         finally
         {
-            _dragFeedbackWindow.HideFeedback();
+            EndDragFeedback();
         }
     }
 
     private void OnDragDrop(object? sender, DragEventArgs e)
     {
-        _dragFeedbackWindow.HideFeedback();
+        EndDragFeedback();
         if (e.Data?.GetData(DataFormats.FileDrop) is not string[] paths
             || paths.Length == 0
             || string.IsNullOrWhiteSpace(_folderPath))
             return;
 
         string destinationPath = GetDropDestination(PointToClient(new Point(e.X, e.Y)));
+
+        e.Effect = ChooseDropEffect(
+            e.AllowedEffect,
+            e.KeyState,
+            paths,
+            destinationPath);
+        if (e.Effect == DragDropEffects.None)
+            return;
 
         FileOperationKind operation = e.Effect == DragDropEffects.Move
             ? FileOperationKind.Move
@@ -1776,10 +2562,6 @@ internal sealed class ManagedDetailsListView : ListView
         HitTest(clientPoint).Item?.Tag is string targetPath && Directory.Exists(targetPath)
             ? targetPath
             : _folderPath;
-
-    private static bool IsRedundantMove(IDataObject dataObject, string destinationPath) =>
-        dataObject.GetData(DataFormats.FileDrop) is string[] sourcePaths
-        && IsRedundantMove(sourcePaths, destinationPath);
 
     internal static bool IsRedundantMove(IEnumerable<string> sourcePaths, string destinationPath)
     {
@@ -1814,7 +2596,7 @@ internal sealed class ManagedDetailsListView : ListView
         };
     }
 
-    private static void SetDropDescription(
+    internal static void SetDropDescription(
         IDataObject dataObject, DragDropEffects effect, string destinationName)
     {
         // Only our DataObject can be changed.  Windows Explorer's IDataObject
@@ -1853,13 +2635,11 @@ internal sealed class ManagedDetailsListView : ListView
 
     private void OnDrawColumnHeader(object? sender, DrawListViewColumnHeaderEventArgs e)
     {
-        using var brush = new SolidBrush(ThemeManager.Surface);
-        using var pen = new Pen(ThemeManager.Border);
-        e.Graphics.FillRectangle(brush, e.Bounds);
-        e.Graphics.DrawLine(pen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
-        if (e.Bounds.Right < ClientSize.Width)
-            e.Graphics.DrawLine(pen, e.Bounds.Right - 1, e.Bounds.Top,
-                e.Bounds.Right - 1, e.Bounds.Bottom - 1);
+        e.Graphics.FillRectangle(GdiResourceCache.GetSolid(ThemeManager.Surface), e.Bounds);
+        if (_columnDragFeedback.IsDraggingColumn(e.ColumnIndex)) return;
+        ListViewColumnSeparator.Draw(this, e.Graphics, e.Bounds);
+        e.Graphics.DrawLine(GdiResourceCache.GetPen(ThemeManager.Border),
+            e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
 
         var textBounds = Rectangle.Inflate(e.Bounds, -LogicalToDeviceUnits(6), 0);
         bool isSortColumn = e.ColumnIndex >= 0
@@ -1885,7 +2665,7 @@ internal sealed class ManagedDetailsListView : ListView
                     new(centerX + (glyphWidth / 2), centerY - (glyphHeight / 2)),
                     new(centerX, centerY + (glyphHeight / 2)),
                 ];
-            using var glyphBrush = new SolidBrush(ThemeManager.MutedText);
+            using var glyphBrush = GdiResourceCache.GetSolid(ThemeManager.MutedText);
             e.Graphics.FillPolygon(glyphBrush, points);
             textBounds.Width = Math.Max(1,
                 textBounds.Width - glyphWidth - LogicalToDeviceUnits(6));
@@ -1898,19 +2678,19 @@ internal sealed class ManagedDetailsListView : ListView
 
     private void OnDrawItem(object? sender, DrawListViewItemEventArgs e)
     {
+        if (Direct3DRenderingActive) return;
         if (e.Item is not { } item) return;
-        Color background = GetItemBackColor(item);
-        using var brush = new SolidBrush(background);
-        e.Graphics.FillRectangle(brush, new Rectangle(0, e.Bounds.Top, ClientSize.Width, e.Bounds.Height));
+        ListViewRowBackground.DrawTrailingArea(this, e.Graphics, e.Bounds,
+            GetItemBackColor(item));
     }
 
     private void OnDrawSubItem(object? sender, DrawListViewSubItemEventArgs e)
     {
+        if (Direct3DRenderingActive) return;
         if (e.Item is not { } item || e.SubItem is not { } subItem) return;
         Color background = GetItemBackColor(item);
         Color foreground = GetItemTextColor(item);
-        using var brush = new SolidBrush(background);
-        e.Graphics.FillRectangle(brush, e.Bounds);
+        e.Graphics.FillRectangle(GdiResourceCache.GetSolid(background), e.Bounds);
         int textInset = LogicalToDeviceUnits(6);
         Rectangle textBounds = Rectangle.Inflate(e.Bounds, -textInset, 0);
         if (e.ColumnIndex == 0)
@@ -1948,15 +2728,31 @@ internal sealed class ManagedDetailsListView : ListView
             textBounds.Width = Math.Max(1,
                 e.Bounds.Right - textInset - textBounds.X);
         }
-        TextRenderer.DrawText(e.Graphics, subItem.Text, Font,
-            textBounds, foreground,
-            GetTextFlags(e.Header?.TextAlign ?? HorizontalAlignment.Left));
+        // Owner drawing normally repaints the label even while ListView's edit
+        // control is open. That leaves pieces of "New folder" behind the text
+        // the user types. Keep the row background and icon, but let the editor
+        // be the only painter for the Name cell during inline rename.
+        if (e.ColumnIndex != 0 || item.Index != _editingItemIndex)
+            TextRenderer.DrawText(e.Graphics, subItem.Text, Font,
+                textBounds, foreground,
+                GetTextFlags(e.Header?.TextAlign ?? HorizontalAlignment.Left));
 
-        if (e.ColumnIndex == Columns.Count - 1 && item.Selected && item.Focused)
+        ListViewColumnSeparator.Draw(this, e.Graphics, e.Bounds);
+
+        if (item.Selected && item.Focused)
         {
             var focusBounds = new Rectangle(1, e.Bounds.Top,
                 Math.Max(1, ClientSize.Width - 2), e.Bounds.Height);
-            ControlPaint.DrawFocusRectangle(e.Graphics, focusBounds, foreground, background);
+            var state = e.Graphics.Save();
+            try
+            {
+                e.Graphics.SetClip(e.Bounds, System.Drawing.Drawing2D.CombineMode.Intersect);
+                ControlPaint.DrawFocusRectangle(e.Graphics, focusBounds, foreground, background);
+            }
+            finally
+            {
+                e.Graphics.Restore(state);
+            }
         }
     }
 
@@ -2047,7 +2843,7 @@ internal sealed class ManagedDetailsListView : ListView
         new("FullPath", "Full path", 220, 160),
     ];
 
-    private readonly record struct ColumnDefinition(
+    internal readonly record struct ColumnDefinition(
         string Id,
         string Text,
         int PreferredWidth,
@@ -2261,6 +3057,7 @@ internal sealed class ManagedRenameEventArgs(string path, string newName) : Even
 {
     internal string Path { get; } = path;
     internal string NewName { get; } = newName;
+    internal string? RenamedPath { get; set; }
 }
 
 internal enum ManagedDetailsSortColumn

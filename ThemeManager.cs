@@ -1,76 +1,31 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace MultiExplorer;
-
-public enum ApplicationTheme
-{
-    Light,
-    Dark,
-}
 
 /// <summary>
 /// Single source of truth for application colours and Windows dark-mode integration.
 /// WinForms does not provide an application-wide dark theme, and IExplorerBrowser is
 /// a native child window, so both managed controls and native HWNDs are handled here.
 /// </summary>
-internal static class ThemeManager
+internal static partial class ThemeManager
 {
     private const int ButtonCornerRadius = 6;
     private const string NativeThemeMarkerProperty =
         "MultiExplorer.NativeTheme.4FD929EE-85DD-44C8-BC73-3A6864450CC8";
 
-    internal static ApplicationTheme Current { get; private set; } = ApplicationTheme.Light;
-    internal static bool IsDark => Current == ApplicationTheme.Dark;
-
-    internal static Color Background => IsDark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243);
-    internal static Color Surface    => IsDark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
-    internal static Color Window     => IsDark ? Color.FromArgb(30, 30, 30) : Color.White;
-    internal static Color Text       => IsDark ? Color.FromArgb(245, 245, 245) : Color.FromArgb(25, 25, 25);
-    internal static Color MutedText  => IsDark ? Color.FromArgb(190, 190, 190) : Color.FromArgb(96, 96, 96);
-    internal static Color Border     => IsDark ? Color.FromArgb(82, 82, 82) : Color.FromArgb(190, 190, 190);
-    internal static Color Hover      => IsDark ? Color.FromArgb(62, 62, 62) : Color.FromArgb(224, 224, 224);
-    // Explorer-style selection colour requested for every application menu.
-    internal static Color MenuHighlight => Color.FromArgb(229, 243, 255); // #e5f3ff
-    internal static Color MenuHighlightText => Color.FromArgb(25, 25, 25);
-    internal static Color Pressed    => IsDark ? Color.FromArgb(76, 76, 76) : Color.FromArgb(207, 207, 207);
-    internal static Color Accent     => Color.FromArgb(0, 120, 212);
-    internal static Color ActiveSelection => Color.FromArgb(43, 136, 197); // #2B88C5
-    internal static Color DetailsFolderIcon => IsDark
-        ? Color.FromArgb(166, 212, 247)
-        : Color.FromArgb(126, 189, 237);
-    // The standard accent is intended primarily for filled controls.  Use a
-    // lighter variant when it is rendered as foreground text on dark surfaces.
-    internal static Color AccentText => IsDark ? Color.FromArgb(96, 205, 255) : Accent;
-    internal static Color AccentHover => IsDark ? Color.FromArgb(48, 68, 84) : Color.FromArgb(222, 238, 250);
-    // Selected items in a pane that does not own keyboard focus. Keep the
-    // selection visible without competing with the active pane's blue accent.
-    internal static Color InactiveSelection => IsDark
-        ? Color.FromArgb(65, 78, 91)
-        : Color.FromArgb(213, 222, 231);
-    internal static Color InactiveSelectionText => Text;
-    internal static Color NavigationBorder => IsDark ? Color.FromArgb(105, 105, 105) : Color.FromArgb(158, 158, 158);
-    internal static Color Filter     => IsDark ? Color.FromArgb(55, 49, 28) : Color.FromArgb(255, 252, 224);
-    internal static Color Error      => IsDark ? Color.FromArgb(255, 112, 112) : Color.Crimson;
-    internal static Color Warning    => IsDark ? Color.FromArgb(255, 190, 80) : Color.DarkOrange;
-
-    internal static ApplicationTheme Parse(string? value) =>
-        Enum.TryParse(value, true, out ApplicationTheme result) ? result : ApplicationTheme.Light;
-
-    /// <summary>Call before the first HWND is created, then again for live changes.</summary>
-    internal static void SetCurrent(ApplicationTheme theme)
-    {
-        Current = theme;
-        NativeDarkMode.SetPreferredMode(IsDark);
-    }
-
-
     internal static void ApplyTo(Control root)
     {
+        // Colour values are cached as GDI objects by the owner-drawn views.
+        // The first pass of a theme change releases them; paints after the
+        // switch rebuild the cache for the new palette.
+        GdiResourceCache.Clear();
         ApplyManagedControl(root);
         foreach (Control child in root.Controls)
             ApplyTo(child);
@@ -138,7 +93,7 @@ internal static class ThemeManager
 
     internal static void ApplyToolStrip(ToolStrip strip)
     {
-        strip.BackColor = Surface;
+        strip.BackColor = strip is CommandBar ? NavigationSurface : Surface;
         strip.ForeColor = Text;
         if (strip is ToolStripDropDown rootDropDown)
             rootDropDown.DropShadowEnabled = false;
@@ -310,10 +265,10 @@ internal static class ThemeManager
         private void DrawThemedButtonBackground(ToolStripItemRenderEventArgs e)
         {
             bool isChecked = e.Item is ToolStripButton button && button.Checked;
-            bool drawBorder = e.Item.Selected || e.Item.Pressed || isChecked;
-            Color fill = e.Item.Pressed ? Pressed
+            bool drawBorder = e.Item.Enabled && (e.Item.Selected || e.Item.Pressed || isChecked);
+            Color fill = e.Item.Enabled && e.Item.Pressed ? Pressed
                 : drawBorder ? Hover
-                : Surface;
+                : e.ToolStrip?.BackColor ?? Surface;
             int radius = Math.Max(2,
                 ButtonCornerRadius * (e.ToolStrip?.DeviceDpi ?? 96) / 96);
             var bounds = new Rectangle(1, 1,
@@ -333,16 +288,45 @@ internal static class ThemeManager
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            bool highlightedMenuItem = e.Item.Selected && e.ToolStrip is ToolStripDropDown;
+            bool highlightedMenuItem = e.Item.Enabled && e.Item.Selected
+                && e.ToolStrip is ToolStripDropDown;
             e.TextColor = highlightedMenuItem
                 ? MenuHighlightText
                 : e.Item.Enabled ? Text : MutedText;
             base.OnRenderItemText(e);
         }
 
+        protected override void OnRenderItemImage(ToolStripItemImageRenderEventArgs e)
+        {
+            if (e.Item.Enabled || e.Image is null)
+            {
+                base.OnRenderItemImage(e);
+                return;
+            }
+
+            // Preserve the glyph's colour and antialiasing in either theme;
+            // the stock disabled-image rendering can look embossed on dark bars.
+            using var attributes = new ImageAttributes();
+            attributes.SetColorMatrix(new ColorMatrix { Matrix33 = 0.35f });
+            e.Graphics.DrawImage(e.Image, e.ImageRectangle, 0, 0,
+                e.Image.Width, e.Image.Height, GraphicsUnit.Pixel, attributes);
+        }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            if (e.ToolStrip is not CommandBar)
+            {
+                base.OnRenderToolStripBackground(e);
+                return;
+            }
+
+            using var brush = new SolidBrush(NavigationSurface);
+            e.Graphics.FillRectangle(brush, e.AffectedBounds);
+        }
+
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
         {
-            if (!e.Item.Selected)
+            if (!e.Item.Enabled || !e.Item.Selected)
             {
                 base.OnRenderMenuItemBackground(e);
                 return;
@@ -402,7 +386,7 @@ internal static class ThemeManager
 
         protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
         {
-            e.ArrowColor = e.Item?.Enabled != false ? Text : MutedText;
+            e.ArrowColor = e.Item?.Enabled == false ? MutedText : IsDark ? Color.White : Text;
             base.OnRenderArrow(e);
         }
 
@@ -428,6 +412,7 @@ internal static class ThemeManager
         public override Color ToolStripGradientBegin => Surface;
         public override Color ToolStripGradientMiddle => Surface;
         public override Color ToolStripGradientEnd => Surface;
+        public override Color ToolStripBorder => Border;
         public override Color StatusStripGradientBegin => Surface;
         public override Color StatusStripGradientEnd => Surface;
         public override Color ToolStripDropDownBackground => Surface;
@@ -451,40 +436,12 @@ internal static class ThemeManager
         public override Color ButtonPressedGradientMiddle => Pressed;
         public override Color ButtonPressedGradientEnd => Pressed;
         public override Color SeparatorDark => Border;
-        public override Color SeparatorLight => Surface;
+        public override Color SeparatorLight => Border;
         public override Color CheckBackground => Hover;
         public override Color CheckSelectedBackground => Hover;
         public override Color CheckPressedBackground => Pressed;
     }
 
-    private static class NativeDarkMode
-    {
-        internal static void SetPreferredMode(bool dark)
-        {
-            try
-            {
-                SetPreferredAppMode(dark ? 2 : 3); // ForceDark / ForceLight
-                FlushMenuThemes();
-            }
-            catch (EntryPointNotFoundException) { }
-            catch (DllNotFoundException) { }
-        }
-
-        internal static void AllowForWindow(IntPtr hwnd, bool dark)
-        {
-            try { AllowDarkModeForWindow(hwnd, dark); }
-            catch (EntryPointNotFoundException) { }
-            catch (DllNotFoundException) { }
-        }
-
-        [DllImport("uxtheme.dll", EntryPoint = "#135")]
-        private static extern int SetPreferredAppMode(int appMode);
-
-        [DllImport("uxtheme.dll", EntryPoint = "#133")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool AllowDarkModeForWindow(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool allow);
-
-        [DllImport("uxtheme.dll", EntryPoint = "#136")]
-        private static extern void FlushMenuThemes();
-    }
+    static partial void ReportNativeThemeWarning(Exception exception, string message)
+        => AppLog.Warn(exception, nameof(ThemeManager), message);
 }

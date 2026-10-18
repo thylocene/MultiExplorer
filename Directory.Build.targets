@@ -1,0 +1,20 @@
+<Project>
+  <!-- These .NET runtime tools support debugging and dump analysis, but neither
+       application invokes them. Exclude them before the SDK writes the publish
+       dependency manifest and copies the self-contained runtime. Keep this in
+       a shared target because OperationHost publishes into the same directory. -->
+  <Target Name="ExcludeUnusedRuntimeDiagnosticFiles"
+          AfterTargets="ResolveRuntimePackAssets"
+          Condition="'$(Configuration)' == 'Release' and '$(SelfContained)' == 'true' and
+                     ('$(MSBuildProjectName)' == 'MultiExplorer' or '$(MSBuildProjectName)' == 'MultiExplorer.OperationHost')">
+    <ItemGroup>
+      <_UnusedRuntimeDiagnosticFile Include="@(RuntimePackAsset)"
+                                    Condition="'%(RuntimePackAsset.Filename)' == 'createdump' or
+                                               '%(RuntimePackAsset.Filename)' == 'mscordbi' or
+                                               '%(RuntimePackAsset.Filename)' == 'mscordaccore' or
+                                               $([System.String]::Copy('%(RuntimePackAsset.Filename)').StartsWith('mscordaccore_'))" />
+      <RuntimePackAsset Remove="@(_UnusedRuntimeDiagnosticFile)" />
+      <ReferenceCopyLocalPaths Remove="@(_UnusedRuntimeDiagnosticFile)" />
+    </ItemGroup>
+  </Target>
+</Project>

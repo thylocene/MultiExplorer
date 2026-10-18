@@ -102,7 +102,9 @@
         <li><a href="#files">Manage files</a></li>
         <li><a href="#view">Views and panes</a></li>
         <li><a href="#filter">Find items</a></li>
+        <li><a href="#search">File search</a></li>
         <li><a href="#more">More menu</a></li>
+        <li><a href="#settings-file">Settings file</a></li>
         <li><a href="#shortcuts">Keyboard shortcuts</a></li>
         <li><a href="#background">Background operations</a></li>
       </ul>
@@ -119,95 +121,187 @@
       <p>MultiExplorer has two independent file panes. Use them to browse different locations, then copy or move items between them. Drag the centre splitter to resize the panes, or use its arrows to temporarily collapse one pane.</p>
 
       <h3>Tabs</h3>
-      <p>Each pane has its own tabs. Click <strong>+</strong> to open another tab, click a tab to switch to it, and click <strong>×</strong> to close it. Drag a tab within its tab bar to reorder it, or onto the other pane's tab bar to move that explorer tab between panes. A pane always keeps at least one tab.</p>
+      <p>Choose <strong>Maximum tabs per pane</strong> in <strong>Settings → Explorer</strong> to allow between 1 and 100 tabs in each pane (default 10). The limit applies to both panes as soon as you save. Lowering it keeps existing tabs open, but prevents adding or copying more until you are below the limit. On restart, each pane restores up to the chosen limit, keeping the previously active folder.</p>
+      <p>When tabs do not all fit, use the left and right arrows beside <strong>+</strong>, or the mouse wheel over the tab bar, to scroll. Selecting a tab brings it into view. Press <kbd>Ctrl</kbd>+<kbd>W</kbd> to close the active tab; each pane always keeps at least one tab. A full pane cannot accept additional or duplicated tabs until you close tabs or increase the limit in Settings.</p>
+      <p>Each pane has its own tabs. Click <strong>+</strong> to open another tab, click a tab to switch to it, and click <strong>×</strong> to close it. Drag a tab along its current tab bar to reorder it, then drop at the insertion marker. Its folder view stays open and the floating preview says "Reorder tabs in current pane". Dropping below the tab bar in the same pane moves it to the end. Hold <kbd>Ctrl</kbd> while dropping a tab in its own pane to duplicate it at the end, like pressing <kbd>Ctrl</kbd>+<kbd>T</kbd>; the preview says "Duplicate in current pane".</p>
+      <p>Drop a tab on the other pane to move it there; the floating preview says "Move tab to other pane". Hold <kbd>Ctrl</kbd> to copy it instead; the source tab stays in place and the preview says "Copy tab to other pane". Drop on the destination tab bar to choose the position, or elsewhere in the pane to append it. Moving the only tab out of a pane opens a new tab at <code>C:\</code> in the source pane.</p>
+      <p>In Settings, you can enable opening a tab in Windows File Explorer by dropping it outside MultiExplorer. File Explorer opens on the screen where you release it, then the MultiExplorer tab closes. The last tab in a pane cannot be dropped on the desktop, so that drag shows only the blocked cursor and no floating preview; it can still be duplicated within its pane or moved or copied into the other pane.</p>
 
       <h3>Address bar</h3>
       <p>Click a breadcrumb segment to go to that folder. Click a chevron between segments to choose an immediate subfolder. Press <kbd>F4</kbd> or click empty space in the address bar to type a path directly. Press <kbd>Enter</kbd> to navigate or <kbd>Esc</kbd> to cancel.</p>
       <p class="tip">You can enter normal paths, UNC paths such as <code>\\server\share</code>, and paths containing environment variables such as <code>%USERPROFILE%</code>.</p>
+      <p>The trash-can icon at the start of the address bar opens the <strong>Recycle Bin</strong> commands. Choose <strong>Open Recycle Bin</strong> to view it in a Windows File Explorer window, <strong>Restore all items</strong> to return everything to its original location, or <strong>Empty Recycle Bin</strong> to delete its contents permanently. The restore and empty commands are unavailable while the Bin is empty.</p>
+      <p>The <strong>Task Manager</strong> and gear-shaped <strong>Windows Settings</strong> icons share a group on either pane's command bar. Click them to open the corresponding Windows application. <strong>Search</strong> has its own group, separated from these Windows tools.</p>
     </section>
 
     <section id="files">
       <h2>Manage files</h2>
       <p>Use the toolbar, standard Windows shortcuts, right-click menus, or drag and drop. The file lists use the Windows shell, so familiar file associations, thumbnails, and context-menu extensions remain available.</p>
+      <p>Toolbar buttons and Organize menu commands are dimmed when they are unavailable in that pane. Select an item to enable its file actions; Rename requires one selected item. Paste becomes available when the clipboard contains files and the pane has a folder destination. Tab navigation skips disabled commands.</p>
       <ul>
         <li><strong>New folder:</strong> click <strong>New folder</strong> or press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd>. The new folder is selected and ready to rename.</li>
         <li><strong>Copy or move:</strong> use cut/copy and paste, or drag files into the other pane. A same-drive drag normally moves files; holding <kbd>Ctrl</kbd> copies and holding <kbd>Shift</kbd> moves.</li>
         <li><strong>Copy as path (Ctrl+Shift+C):</strong> place the selected file and folder paths on the clipboard, one per line.</li>
+        <li><strong>Create shortcut:</strong> right-click one file or folder and choose <strong>Create shortcut...</strong>. Choose a Windows shortcut (.lnk), a file hard link, or a symlink, then place it in the current folder, its parent, the Desktop, or the other browser pane. Hard links require the same volume; symlinks may require Windows Developer Mode or permission.</li>
         <li><strong>Delete:</strong> press <kbd>Del</kbd> to send items to the Recycle Bin, or <kbd>Shift</kbd> + <kbd>Del</kbd> for a permanent delete.</li>
       </ul>
+      <h3>Undo and Redo</h3>
+      <p>Click the curved-arrow <strong>Undo</strong> icon beside Delete on either command bar, choose <strong>Organize → Undo</strong>, or press <kbd>Ctrl</kbd>+<kbd>Z</kbd> in a file pane. The tooltip and menu show the available action, such as <strong>Undo Copy</strong>. The command is dimmed when Windows has no operation to undo or MultiExplorer is still running a file operation. In a text field, Ctrl+Z undoes text editing.</p>
+      <p>Click the <strong>Redo</strong> icon immediately to the right of Undo, choose <strong>Organize → Redo</strong>, or press <kbd>Ctrl</kbd>+<kbd>Y</kbd> in a file pane to repeat an undone operation. Its tooltip shows the available action, such as <strong>Redo Copy</strong>. Redo is dimmed when Windows has no operation to repeat or an operation is running. A new file operation may clear the redo history. In a text field, Ctrl+Y remains available for text editing.</p>
+      <p>Undo uses Windows' shared file-operation history, so the latest action may have been performed in File Explorer or another pane. Windows determines which actions can be undone; permanent deletion cannot be undone. MultiExplorer asks Windows to record its copy, move, and Recycle Bin operations in this history.</p>
+      <h3>Checking before a copy</h3>
+      <p>Before copying, MultiExplorer checks the selected files and subfolders for existing destination items. For larger operations, the progress window shows <strong>Checking files and folders…</strong>, an animated indicator, the number of files and folders checked, and the number of conflicts found. These counts describe the checks, not completed copies. You can cancel while checking.</p>
+      <p>If names conflict, the <strong>Existing files</strong> dialog asks how to handle them before copying starts. Your choice applies to this copy operation; a later copy checks and asks again, including for files with the same date and size.</p>
+      <ul>
+        <li><strong>Replace existing files:</strong> replace conflicting destination files with the files being copied.</li>
+        <li><strong>Skip existing files:</strong> keep the existing destination files and copy the new files.</li>
+        <li><strong>Let me decide for each file:</strong> review conflicts individually before continuing.</li>
+        <li><strong>Cancel copy:</strong> stop this operation before copying starts.</li>
+      </ul>
+      <h3>Let me decide for each file</h3>
+      <p>The review lists the source and destination side by side, with each file's name, folder path, modified date, and size. Choose which versions to keep using the checkboxes:</p>
+      <table>
+        <thead><tr><th scope="col">Files being copied</th><th scope="col">Files already in the destination</th><th scope="col">Result</th></tr></thead>
+        <tbody>
+          <tr><td>Selected</td><td>Not selected</td><td>Replace the destination file with the source file.</td></tr>
+          <tr><td>Not selected</td><td>Selected</td><td>Keep the destination file and skip this source file.</td></tr>
+          <tr><td>Selected</td><td>Selected</td><td>Keep both versions. The copied file gets a numbered name, such as <code>Report (2).txt</code>.</td></tr>
+          <tr><td>Not selected</td><td>Not selected</td><td>Skip this source file and leave the destination unchanged.</td></tr>
+        </tbody>
+      </table>
+      <p>The checkbox above each column selects or clears all available files on that side. <strong>Skip files with the same date and size</strong> excludes those matching files from the copy; it compares their recorded size and last modified time without reading their contents. Scroll the list to review more conflicts.</p>
+      <p>Click <strong>Continue</strong> to apply your choices and copy any new files. Click <strong>Cancel</strong> to stop before copying starts. While either conflict dialog is open, the progress window shows <strong>Waiting for your choice…</strong> and stays behind the dialog.</p>
+      <h3>Sync files between the two panes (Ctrl+S)</h3>
+      <p>Press <kbd>Ctrl</kbd> + <kbd>S</kbd> or open <strong>View → Sync files...</strong> to scan the active left and right folders, including subfolders. The <strong>Action</strong> column initially copies missing items and files newer by more than two seconds toward the other side. Matching files and items without a clear copy direction start at <strong>Skip</strong>. You can change an action even when the files match.</p>
+      <p><strong>Copy all left → right</strong> and <strong>Copy all right → left</strong> set all eligible rows to that direction, including matches. Rows without a source on that side, links and file/folder conflicts are set to <strong>Skip</strong>. <strong>Skip all</strong> clears the choices. These buttons change the action list; click <strong>Review actions...</strong> to see every source and destination before starting background operations.</p>
+      <p>Drag a column header's right edge to resize that column independently, including <strong>Action</strong> and the checksum columns. Your widths are retained while the dialog stays open, including after comparing again or toggling checksum comparison.</p>
+      <p>By default, comparison uses size and modified time. Enable <strong>Compare file contents using SHA-256 checksums</strong>, then click <strong>Compare again</strong>, to compare contents. The results show full SHA-256 values in <strong>Left checksum</strong> and <strong>Right checksum</strong> columns; scroll horizontally if needed. Every ordinary file shown in the results is hashed, including files found on only one side or with different sizes. Folders, links and missing files show a dash. The checksum columns are hidden when the option is off. Identical contents count as a match regardless of timestamps. Selected hashed files are checked again before operations start. Checksum comparison reads file contents and can take longer, especially on network shares.</p>
+      <p>A changed folder requires a new comparison. Links are listed but cannot be synchronized. Network locations are scanned only when you open this command, and deleting from a network share may be permanent.</p>
     </section>
 
     <section id="view">
       <h2>Views and panes</h2>
       <p>Open <strong>View ▾</strong> on the toolbar to choose the responsive Details view, List, Tiles, icon sizes, or Content view. MultiExplorer remembers the view mode and icon size separately for each folder, so returning to a folder restores its previous presentation. The same menu can show or hide the optional Details and Preview panes.</p>
+      <p>In Details view and filtered results, the vertical scrollbar shows a thin position indicator. Move the pointer over the scrollbar to widen the indicator and reveal the up and down arrows. Drag the indicator, click the track or arrows, or use the mouse wheel to scroll.</p>
+      <p>Drag a column header left or right to change its position in Details view or filtered results. Name and its icons stay anchored as the first column; the other columns can move after it. Each pane remembers its column order across restarts.</p>
+      <p>While dragging, a light blue copy of the header follows the pointer and the other columns move aside. Press Escape to cancel and restore the original order.</p>
       <ul>
         <li><strong>Details pane:</strong> shows the selected item's icon, type, size, and modified date.</li>
-        <li><strong>Preview pane:</strong> uses the Windows preview handler registered for the selected file type, when available. Drag the vertical divider at the preview pane's left edge to resize it. The left and right explorer panes remember their preview widths independently.</li>
+        <li><strong>Preview pane:</strong> shows .txt files in a theme-aware text viewer and uses the registered Windows preview handler for other supported file types. Drag the vertical divider at the preview pane's left edge to resize it. The left and right explorer panes remember their preview widths independently.</li>
         <li><strong>Status bar:</strong> shows file and folder totals on the left and the number and combined size of selected files and folders on the right. Selected-folder contents contribute to the size but not the top-level selection count. Sizes use decimal storage units, where 1 KB is 1,000 bytes. Selection details are not calculated for network locations.</li>
         <li><strong>Show submenu:</strong> controls the navigation pane, compact view, item check boxes, filename extensions, and hidden items for the active tab only.</li>
+        <li><strong>Quick access:</strong> opening a pinned folder in the navigation pane shows it in the active MultiExplorer tab.</li>
         <li><strong>QuickLook preview:</strong> if QuickLook is installed and enabled, press <kbd>Space</kbd> on a selected file to preview it.</li>
       </ul>
       <p class="tip"><strong>QuickLook is a separate third-party application.</strong> It is not included with, or developed as part of, MultiExplorer. Learn more or download it from the <a href="https://github.com/ql-win/quicklook" target="_blank" rel="noopener noreferrer">QuickLook GitHub page</a>.</p>
       <p class="tip">Compact view, item check boxes, filename extensions, and hidden items are retained independently by each tab for the current MultiExplorer session. They do not change Windows File Explorer or another tab.</p>
       <p class="tip">The row directly below MultiExplorer's command bar is called the <strong>Explorer command band</strong>. Windows supplies it in Light mode; MultiExplorer uses a fully dark replacement with the common commands in Dark mode.</p>
+      <p>In <strong>Settings → Appearance</strong>, <strong>Use DirectX rendering for the file list (GPU-accelerated rows)</strong> draws the Details rows of both panes' main file lists with your graphics card instead of standard Windows drawing. The option is off by default and takes effect as soon as you save Settings. Column headers, scroll bars, selection, and context menus behave exactly as before. If the graphics device is unavailable, is lost, or fails, MultiExplorer falls back to standard drawing automatically.</p>
     </section>
 
     <section id="filter">
       <h2>Find items in the current folder</h2>
-      <p>With a file list active, just start typing. MultiExplorer opens a <strong>Contains</strong> filter for the current folder and shows matching folders first, then matching files.</p>
+      <p>With a file list active, just start typing. MultiExplorer opens a <strong>Contains</strong> filter for the current folder and shows matching folders first, then matching files. The filtered list keeps the columns and their order from the active file view, including network tabs; scroll horizontally to see columns beyond the pane width.</p>
+      <p>To copy or move selected files and folders to the other pane's current folder, press <kbd>Alt</kbd> + <kbd>C</kbd> or <kbd>Alt</kbd> + <kbd>M</kbd>. Both actions are also available in the selected items' right-click menu.</p>
       <ul>
         <li>Press <kbd>Enter</kbd> or double-click a result to open it.</li>
+        <li>Select a result and press <kbd>F2</kbd> to rename the file or folder in the filtered list.</li>
+        <li>Press <kbd>Ctrl</kbd> + <kbd>Del</kbd> to move selected results to the Recycle Bin, or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Del</kbd> to delete them permanently.</li>
+        <li>Drag selected results to another folder or pane. Drop onto a folder result to target that folder; dropping onto a file result or empty space targets the open folder. Hold <kbd>Ctrl</kbd> to copy or <kbd>Shift</kbd> to move.</li>
+        <li>The filter closes after a completed rename, move, or delete. Copying leaves it open.</li>
+        <li>Click a column header to sort the results; click it again to reverse the order. Folders stay above files.</li>
         <li>Press <kbd>Backspace</kbd> to remove the last filter character.</li>
         <li>Press <kbd>Esc</kbd> or click <strong>×</strong> to clear the filter.</li>
         <li>Right-click a result for its standard Windows context menu.</li>
       </ul>
     </section>
 
+    <section id="search">
+      <h2>File search (Ctrl+F)</h2>
+      <p>Press <kbd>Ctrl</kbd> + <kbd>F</kbd>, click the command bar's Search icon, or choose <strong>… ▾ → Search</strong> to search from the active pane's folder. The search window stays open while you use MultiExplorer. Each input has a dropdown history, saved when you start a search. File name and Containing text also remember their last values when you close Search, including cleared fields and edits made without starting a search.</p>
+      <ul>
+        <li><strong>File name:</strong> Windows wildcards such as <code>*.txt</code>; separate alternatives with semicolons. <code>*.png;*.jpg:holiday</code> finds either image type with holiday in its name. <code>NOT:*.doc;*.xls</code> excludes those extensions. <code>holiday;NOT:*.exe;*.dll</code> combines a name fragment with exclusions. Blank means all files.</li>
+        <li><strong>Containing text:</strong> use <code>work AND document</code> (or <code>work document</code>), <code>work OR document</code>, <code>work NOT document</code>, quoted phrases, and parentheses. NOT takes precedence over AND, then OR. Terms match literal text, including partial words, anywhere across the whole file. Matching ignores case unless <strong>Match case</strong> is checked. Blank means a name-only search.</li>
+        <li><strong>Regular expression:</strong> check this option to use .NET regex syntax in Containing text instead of Boolean operators. <code>^class</code> matches class at the start of any line; <code>^\s*class\b</code> also allows indentation and requires a whole word. Use <code>work|document</code> for alternatives. Match case still applies. <code>^</code> and <code>$</code> are line anchors; use <code>\r?$</code> for Windows line endings. Add <code>(?s)</code> to let a dot match newlines. Regex searches buffer up to 64 MiB of decoded text per file; larger files and regex timeouts are skipped with a warning in Summary. Regular expression applies only to Containing text. When that field is empty or contains only spaces, the checkbox is cleared and disabled. Enter text to enable it, then select it if needed. The choice is remembered while Containing text has a value.</li>
+        <li><strong>Look in:</strong> separate full folder paths with semicolons or click <strong>Add folder</strong>. Subfolders are included by default. Duplicate roots and, when recursive, child folders already covered by another root are removed. Junctions and symbolic links are not followed.</li>
+        <li><strong>Dates tab:</strong> optionally enable <strong>On or After</strong> and/or <strong>On or Before</strong> for Modified, Created and Last Accessed. Each limit has a calendar selector with an optional <strong>Include time</strong> setting (hours, minutes and seconds). All date restrictions start disabled whenever you reopen Search. Enabled limits are combined with the name and content criteria and with each other.</li>
+        <li><strong>Date boundaries:</strong> date-only limits include the whole day. Modified on or after <code>1/04/2026</code> and on or before <code>1/05/2026</code> includes all of 1 May. A timed upper limit such as <code>1/05/2026 10:00:00</code> includes that entire second. Times use your local time zone. Reversed ranges are rejected before searching. Last Accessed uses the timestamp recorded by Windows before file contents are read; filesystem settings can delay access-time updates.</li>
+        <li><strong>Start / Pause / Resume:</strong> control the background search. <strong>Stop</strong> cancels it and keeps partial results.</li>
+        <li><strong>Results:</strong> left-click to select; right-click for file actions such as Open, Copy, Cut, Rename, Delete and Properties; double-click or press Enter to open. Press <kbd>Space</kbd> on a highlighted row to preview the file with QuickLook when it is running and integration is enabled in Settings. Space continues to enter text during an inline rename. Copy to opposite pane and Move to opposite pane are available only in the main panes. The results are a snapshot; start a new search after moving, renaming or deleting files.</li>
+        <li><strong>Summary:</strong> Found counts matching files and their size. Text counts positive-term occurrences in Boolean mode, or individual matches (including zero-width matches) in regex mode. Searched counts successfully searched text files after the name and date filters; Pending counts discovered files awaiting content search. Checked counts files examined against the name expression. Status, elapsed time, completion time, exclusions by name/date/content, skipped files and errors are also shown.</li>
+        <li><strong>Hits:</strong> select one or more results, or choose <strong>Edit → Select All</strong>. Each hit highlights its matching text in the excerpt, including phrases and regex matches. Zero-width regex hits highlight the “(zero-width match)” label. Use Previous and Next to page through every hit. Large hit sets use temporary storage that is cleared when you start another search or close the search window.</li>
+      </ul>
+      <p>Hover over a checkbox to see a tooltip explaining its effect.</p>
+      <p>Content searches support text files, including source code, logs, CSV and JSON, in UTF-8, Unicode with a byte-order mark, or Windows text encoding. Text is not extracted from Office documents, PDF files or archives. Binary and inaccessible files are reported in Summary. The Search syntax tab contains examples.</p>
+    </section>
+
     <section id="more">
       <h2>The … ▾ menu</h2>
       <p>Click <strong>… ▾</strong> at the far right of either toolbar for application-wide commands:</p>
       <ul>
-        <li><strong>Explorer options:</strong> open Windows Folder Options.</li>
-        <li><strong>Set appearance:</strong> switch between the light and dark application themes.</li>
-        <li><strong>Set hotkey:</strong> choose the global shortcut that toggles MultiExplorer between its window and the system tray.</li>
-        <li><strong>Set Auto-start:</strong> run the app when you sign in.</li>
-        <li><strong>Minimize to System Tray:</strong> when ticked, closing the main window keeps MultiExplorer running in the notification area. Clear it to exit when the window is closed.</li>
+        <li><strong>Search (Ctrl+F):</strong> open file search from that pane's folder.</li>
+        <li><strong>Settings:</strong> configure Explorer options, deletion confirmation, tab drops to Windows File Explorer, appearance, the global hotkey, Auto-start, System Tray behaviour, and QuickLook integration.</li>
         <li><strong>View logs:</strong> open the application log if it exists.</li>
         <li><strong>Help:</strong> open this page.</li>
-        <li><strong>About MultiExplorer:</strong> show version and licence information.</li>
+        <li><strong>About MultiExplorer:</strong> show version, original author, and CC0 licence information, including warranty and support notices. Choose <strong>Full licence</strong> to read the complete agreement offline, then <strong>Back to About</strong> to return.</li>
       </ul>
+    </section>
+
+    <section id="settings-file">
+      <h2>Settings file</h2>
+      <p>MultiExplorer stores your preferences, window layout, and saved tab paths in <code>%APPDATA%\MultiExplorer\settings.json</code>. You can paste <code>%APPDATA%\MultiExplorer</code> into the File Explorer address bar to open its folder.</p>
+      <p>If <code>settings.json</code> does not exist, MultiExplorer starts with default settings. It creates the file when it next saves settings, including when you exit normally.</p>
+      <p>If the file contains invalid JSON or cannot be read, MultiExplorer also starts with default settings and records the load failure in its log. Loading does not change the file, but a later successful settings save replaces it with the settings used in that session. To recover old values, make a copy of a damaged file before it is overwritten. Then close MultiExplorer, repair the JSON or restore a backup, and reopen the program.</p>
+      <p class="tip">Close MultiExplorer before editing <code>settings.json</code>, and keep a backup copy. Changes made while the program is running may be overwritten by a later save.</p>
     </section>
 
     <section id="shortcuts">
       <h2>Keyboard shortcuts</h2>
+      <p>Use <kbd>Alt</kbd> + <kbd>1</kbd> to focus the left pane or <kbd>Alt</kbd> + <kbd>2</kbd> to focus the right pane. These shortcuts focus the current file list, keep its selection and filter, and expand the requested pane if it is collapsed.</p>
+      <p>Press <kbd>Tab</kbd> to move through controls and command-bar buttons, or <kbd>Shift</kbd> + <kbd>Tab</kbd> to move backwards. Focus continues between the two panes. Press <kbd>Enter</kbd> to use the focused command or edit the address bar. On the folder tab strip, use <kbd>Left</kbd> and <kbd>Right</kbd> to choose a tab or the <strong>+</strong> button, <kbd>Enter</kbd> to activate it, and <kbd>Delete</kbd> to close the chosen tab. On the pane divider, <kbd>Left</kbd> and <kbd>Right</kbd> resize the panes, <kbd>Enter</kbd> toggles the left pane, and <kbd>Space</kbd> toggles the right pane.</p>
       <table>
         <thead><tr><th>Shortcut</th><th>Action</th></tr></thead>
         <tbody>
-          <tr><td><kbd>Win</kbd> + <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>M</kbd></td><td>Toggle MultiExplorer between its window and the system tray (default global hotkey; configurable under <strong>Set hotkey</strong>)</td></tr>
+          <tr><td><kbd>Win</kbd> + <kbd>Shift</kbd> + <kbd>E</kbd></td><td>Toggle MultiExplorer between its window and the system tray (default global hotkey; configurable in <strong>Settings</strong>)</td></tr>
           <tr><td><kbd>F1</kbd></td><td>Open MultiExplorer Help</td></tr>
           <tr><td><kbd>F5</kbd></td><td>Refresh the current folder in the active pane</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>O</kbd></td><td>Open Windows Explorer options</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>F</kbd></td><td>Open file search</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>S</kbd></td><td>Open Sync files for the two active folders</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>L</kbd></td><td>Open the MultiExplorer log</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>P</kbd></td><td>Show or hide the preview pane in the active file pane</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>,</kbd></td><td>Open MultiExplorer Settings</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Q</kbd></td><td>Exit MultiExplorer</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd></td><td>Create a new folder</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>C</kbd></td><td>Copy the selected file and folder paths</td></tr>
+          <tr><td><kbd>Alt</kbd> + <kbd>1</kbd></td><td>Focus the left pane</td></tr>
+          <tr><td><kbd>Alt</kbd> + <kbd>2</kbd></td><td>Focus the right pane</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>N</kbd> or <kbd>Ctrl</kbd> + <kbd>T</kbd></td><td>Open a new tab in the active pane</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>W</kbd></td><td>Close the active tab (keeps the last tab in each pane)</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>X</kbd></td><td>Cut the selected items</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>C</kbd></td><td>Copy the selected items</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>V</kbd></td><td>Paste items into the current folder</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Z</kbd></td><td>Undo the latest available Windows file operation (undo text editing in text fields)</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Y</kbd></td><td>Redo an undone Windows file operation (text editing in text fields)</td></tr>
+          <tr><td><kbd>Alt</kbd> + <kbd>C</kbd></td><td>Copy selected files and folders to the opposite pane</td></tr>
+          <tr><td><kbd>Alt</kbd> + <kbd>M</kbd></td><td>Move selected files and folders to the opposite pane</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>A</kbd></td><td>Select all items</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>D</kbd></td><td>Select none</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>I</kbd></td><td>Invert selection</td></tr>
           <tr><td><kbd>Enter</kbd></td><td>Open the selected item or filter result; in the address editor, navigate to the entered path</td></tr>
           <tr><td><kbd>F2</kbd></td><td>Rename the selected item</td></tr>
           <tr><td><kbd>Del</kbd></td><td>Delete selected items</td></tr>
           <tr><td><kbd>Shift</kbd> + <kbd>Del</kbd></td><td>Permanently delete selected items</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Del</kbd> / <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Del</kbd> while filtering</td><td>Delete selected filter results to the Recycle Bin / permanently</td></tr>
           <tr><td><kbd>Alt</kbd> + <kbd>Enter</kbd></td><td>Show selected-item properties</td></tr>
           <tr><td><kbd>Backspace</kbd></td><td>Go to the parent folder; while filtering, remove the last filter character</td></tr>
           <tr><td><kbd>F4</kbd></td><td>Edit the address bar</td></tr>
-          <tr><td><kbd>Alt</kbd> + <kbd>Down</kbd></td><td>Show address history while editing the address bar</td></tr>
           <tr><td><kbd>Esc</kbd></td><td>Cancel address editing or clear the current filter</td></tr>
           <tr><td><kbd>Space</kbd></td><td>QuickLook preview, when enabled</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Space</kbd></td><td>Close filtering and preview the selected result with QuickLook</td></tr>
           <tr><td><kbd>Ctrl</kbd> while dragging</td><td>Copy the dragged items</td></tr>
+          <tr><td>Drag a tab within its tab bar</td><td>Reorder tabs at the insertion marker</td></tr>
+          <tr><td><kbd>Ctrl</kbd> while dragging a tab</td><td>Duplicate within the current pane or copy to the other pane</td></tr>
           <tr><td><kbd>Shift</kbd> while dragging</td><td>Move the dragged items</td></tr>
         </tbody>
       </table>
@@ -215,11 +309,13 @@
 
     <section id="background">
       <h2>Background file operations</h2>
+      <p>The progress window shows the current stage, file name, and available progress details. During copying, moving, or deleting, use the pause/resume button to pause or continue, or the cancel button to stop. <strong>Fewer details</strong> and <strong>More details</strong> collapse or expand the extra information. Copy checks and conflict choices are shown before transfer progress begins.</p>
+      <p>The progress, <strong>Existing files</strong>, and <strong>Let me decide for each file</strong> windows use the application's selected Light or Dark theme, including their title bars, text, checkboxes, buttons, and graphs. Choose <strong>Application theme</strong> in <strong>Settings → Appearance</strong> before starting an operation.</p>
       <p>Copies, moves, and deletes started from MultiExplorer can continue in the background. If you exit while an operation is active, choose whether to keep it running, wait in the system tray, or cancel it.</p>
       <p>For operation progress and recovery, MultiExplorer temporarily stores request and status records under <code>%LOCALAPPDATA%\MultiExplorer\Operations</code>. Completed status records are kept for up to 24 hours; temporary request and cancellation records are removed when the operation ends.</p>
     </section>
   </main>
 
-  <footer>MultiExplorer Help</footer>
+  <footer>MultiExplorer 1.8.20 Help · Updated 18 October 2026</footer>
 </body>
 </html>

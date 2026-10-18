@@ -3,6 +3,39 @@ namespace MultiExplorer.Tests;
 public sealed class ExplorerCommandBandTests
 {
     [Fact]
+    public void RefreshButton_RemainsVisibleAtMinimumPaneWidth()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var bar = new CommandBar { Width = 598 };
+                bar.CreateControl();
+                bar.PerformLayout();
+
+                ToolStripButton refresh = bar.Items.OfType<ToolStripButton>()
+                    .Single(item => item.ToolTipText == "Refresh current folder (F5)");
+                Assert.Equal(ToolStripItemPlacement.Main, refresh.Placement);
+
+                CommandBar.Cmd? issued = null;
+                bar.CommandIssued += (_, command) => issued = command;
+                refresh.PerformClick();
+                Assert.Equal(CommandBar.Cmd.Refresh, issued);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure is not null) throw failure;
+    }
+
+    [Fact]
     public void PaneHeader_DoesNotDuplicateTheCommandBarViewMenu()
     {
         Exception? failure = null;

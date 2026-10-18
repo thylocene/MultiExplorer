@@ -56,6 +56,31 @@ function Escape-Xml([string]$value) {
     return [Security.SecurityElement]::Escape($value)
 }
 
+# The root component keeps its identity across upgrades. RemoveExistingProducts
+# runs after the incoming files are installed, so files omitted from that shared
+# component can otherwise survive from an older package. Remove only these known
+# obsolete files, and only when the current publish no longer supplies them.
+$obsoleteRootFiles = @(
+    "MultiExplorer.dll"
+    "MultiExplorer.deps.json"
+    "MultiExplorer.runtimeconfig.json"
+    "Microsoft.Windows.SDK.NET.dll"
+    "WinRT.Runtime.dll"
+    "MultiExplorer.OperationHost.dll"
+    "MultiExplorer.OperationHost.deps.json"
+    "MultiExplorer.OperationHost.runtimeconfig.json"
+    "System.Private.CoreLib.dll"
+    "coreclr.dll"
+    "clrjit.dll"
+    "hostfxr.dll"
+    "hostpolicy.dll"
+    "createdump.exe"
+    "mscordbi.dll"
+    "mscordaccore.dll"
+) | Where-Object {
+    -not (Test-Path -LiteralPath (Join-Path $publishRoot $_) -PathType Leaf)
+}
+
 $files = Get-ChildItem -LiteralPath $publishRoot -Recurse -File |
     Where-Object {
         $_.FullName -ne (Join-Path $publishRoot "MultiExplorer.exe") -and
@@ -72,6 +97,8 @@ $groups = $files | Group-Object {
 }
 
 $cultureDirectories = [Collections.Generic.List[object]]::new()
+$excludedCultureDirectories = [Collections.Generic.HashSet[string]]::new(
+    [StringComparer]::OrdinalIgnoreCase)
 $unknown = [Collections.Generic.List[object]]::new()
 
 foreach ($group in $groups) {
@@ -87,6 +114,7 @@ foreach ($group in $groups) {
     }).Count -eq 0
 
     $isCultureDirectory = $false
+    $culture = $null
     if ($isTopLevelDirectory -and $containsOnlySatelliteAssemblies) {
         try {
             $culture = [Globalization.CultureInfo]::GetCultureInfo($directory)
@@ -102,6 +130,14 @@ foreach ($group in $groups) {
         continue
     }
 
+    # The self-contained Windows Desktop runtime can copy localized resource
+    # assemblies even with SatelliteResourceLanguages=en. Never harvest them
+    # into the MSI; retain English satellites if a future runtime supplies any.
+    if ($culture.TwoLetterISOLanguageName -ne 'en') {
+        [void]$excludedCultureDirectories.Add($directory)
+        continue
+    }
+
     $directoryId = Get-StableId 'PublishedDirectory' $directory
     $directoryIds[$directory] = $directoryId
     $cultureDirectories.Add([pscustomobject]@{
@@ -113,6 +149,10 @@ foreach ($group in $groups) {
 if ($unknown.Count -gt 0) {
     throw "Publish output contains unhandled subdirectories: $($unknown.Name -join ', ')"
 }
+
+$includedGroups = @($groups | Where-Object {
+    -not $excludedCultureDirectories.Contains([string]$_.Name)
+})
 
 $sb = [Text.StringBuilder]::new()
 [void]$sb.AppendLine('<?xml version="1.0" encoding="utf-8"?>')
@@ -129,7 +169,7 @@ if ($cultureDirectories.Count -gt 0) {
 
 [void]$sb.AppendLine('    <ComponentGroup Id="PublishedRuntimeFiles">')
 
-foreach ($group in $groups | Sort-Object Name) {
+foreach ($group in $includedGroups | Sort-Object Name) {
     $directory = [string]$group.Name
     $componentId = Get-StableId "PublishedComponent" $directory
     $componentGuid = Get-StableGuid $directory
@@ -141,6 +181,13 @@ foreach ($group in $groups | Sort-Object Name) {
         $source = '$' + '(var.PublishDir)' + $relative
         $fileId = Get-StableId "PublishedFile" $relative
         [void]$sb.AppendLine("        <File Id=`"$fileId`" Source=`"$(Escape-Xml $source)`" />")
+    }
+
+    if ($directory -eq "") {
+        foreach ($obsoleteFile in $obsoleteRootFiles) {
+            $removeFileId = Get-StableId "RemoveObsoleteFile" $obsoleteFile
+            [void]$sb.AppendLine("        <RemoveFile Id=`"$removeFileId`" Name=`"$(Escape-Xml $obsoleteFile)`" On=`"install`" />")
+        }
     }
 
     if ($directory -ne "") {
@@ -160,4 +207,5 @@ $outputFull = [IO.Path]::GetFullPath($OutputPath)
 $outputDirectory = [IO.Path]::GetDirectoryName($outputFull)
 [IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
 [IO.File]::WriteAllText($outputFull, $sb.ToString(), [Text.UTF8Encoding]::new($false))
-Write-Host "Generated WiX manifest for $($files.Count) published runtime files: $outputFull"
+$includedFileCount = @($includedGroups | ForEach-Object { $_.Group }).Count
+Write-Host "Generated WiX manifest for $includedFileCount English runtime files: $outputFull"

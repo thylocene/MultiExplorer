@@ -1,4 +1,4 @@
-namespace MultiExplorer;
+﻿namespace MultiExplorer;
 
 /// <summary>
 /// Persisted application state. Serialised to / deserialised from
@@ -9,6 +9,18 @@ public sealed class AppSettings
     public const int CurrentSplitterPositionVersion = 1;
     public const int DefaultSplitterDistance = 1034;
     public const int DefaultPreviewPaneWidth = 300;
+    public const int MinimumTabsPerPane = 1;
+    public const int MaximumAllowedTabsPerPane = 100;
+    public const int DefaultMaximumTabsPerPane = 10;
+
+    private int _maximumTabsPerPane = DefaultMaximumTabsPerPane;
+
+    /// <summary>Maximum number of tabs that can be opened in either pane.</summary>
+    public int MaximumTabsPerPane
+    {
+        get => _maximumTabsPerPane;
+        set => _maximumTabsPerPane = Math.Clamp(value, MinimumTabsPerPane, MaximumAllowedTabsPerPane);
+    }
 
     // ── Window geometry ──────────────────────────────────────────────────────
 
@@ -72,13 +84,35 @@ public sealed class AppSettings
     /// <summary>Last preview-pane width selected in the right explorer.</summary>
     public int RightPreviewPaneWidth { get; set; } = DefaultPreviewPaneWidth;
 
+    /// <summary>Visual Details column order, stored independently for each pane.</summary>
+    public List<string> LeftDetailsColumnOrder { get; set; } = [];
+    public List<string> RightDetailsColumnOrder { get; set; } = [];
+
     // Per-panel tab paths. If empty on load, LeftPanelPath / RightPanelPath are used instead.
     public List<string> LeftPanelTabs  { get; set; } = new() { @"C:\" };
     public List<string> RightPanelTabs { get; set; } = new() { @"C:\" };
 
+    /// <summary>Selected tab in each pane. Null means an older settings file.</summary>
+    public int? LeftActiveTabIndex { get; set; }
+    public int? RightActiveTabIndex { get; set; }
+
     // Most-recent-first address-bar histories, maintained independently per pane.
     public List<string> LeftPathHistory  { get; set; } = new();
     public List<string> RightPathHistory { get; set; } = new();
+
+    // Experimental file-search inputs, most recent first.
+    public List<string> SearchFileNameHistory { get; set; } = [];
+    public List<string> SearchContentHistory { get; set; } = [];
+    public List<string> SearchFolderHistory { get; set; } = [];
+    // Null means an older settings file; an empty string is an intentionally cleared field.
+    public string? SearchLastFileName { get; set; }
+    public string? SearchLastContainingText { get; set; }
+    public bool SearchSubfolders { get; set; } = true;
+    public bool SearchMatchCase { get; set; } = false;
+    public bool SearchUseRegex { get; set; } = false;
+
+    /// <summary>Last normal search-dialog position, relative to its monitor's work area.</summary>
+    public SearchDialogPosition? SearchDialogPosition { get; set; }
 
     // ── System tray ──────────────────────────────────────────────────────────
 
@@ -87,6 +121,21 @@ public sealed class AppSettings
 
     /// <summary>When true MultiExplorer is registered to start when this user signs in.</summary>
     public bool StartWithWindows { get; set; } = false;
+
+    /// <summary>When true, file and folder deletions require confirmation.</summary>
+    public bool ConfirmFileAndFolderDeletions { get; set; } = true;
+
+    /// <summary>When true, dropping a tab outside MultiExplorer opens its folder in Windows File Explorer.</summary>
+    public bool OpenExplorerWhenTabDroppedOutside { get; set; } = false;
+
+    /// <summary>When sorting by Name, interleave files and folders alphabetically.</summary>
+    public bool SortFoldersWithFilesByName { get; set; } = false;
+
+    /// <summary>
+    /// When true, file-list rows are painted through a Direct3D (DirectX)
+    /// swap-chain overlay instead of the GDI owner-draw path.
+    /// </summary>
+    public bool UseDirect3DRendering { get; set; } = false;
 
     // ── QuickLook integration ─────────────────────────────────────────────────
 
@@ -101,8 +150,9 @@ public sealed class AppSettings
     // ── Global window-toggle hotkey ───────────────────────────────────────────
 
     /// <summary>MOD_WIN/MOD_CONTROL/MOD_ALT/MOD_SHIFT flags for the window-toggle hotkey (without MOD_NOREPEAT).</summary>
-    public int ShowWindowModifiers { get; set; } = 0x000B; // MOD_WIN | MOD_CONTROL | MOD_ALT
+    public int ShowWindowModifiers { get; set; } =
+        NativeMethods.MOD_WIN | NativeMethods.MOD_SHIFT;
 
     /// <summary>Virtual-key code for the window-toggle hotkey.</summary>
-    public int ShowWindowVk { get; set; } = 0x4D; // 'M'
+    public int ShowWindowVk { get; set; } = NativeMethods.VK_E;
 }
