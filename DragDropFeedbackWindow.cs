@@ -18,9 +18,12 @@ internal sealed class DragDropFeedbackWindow : Form
     private const int WmNcHitTest = 0x0084;
     private string _message = string.Empty;
     private DragDropEffects _effect;
+    private Point _cursorScreenPosition;
+    private bool _layingOutFeedback;
 
     internal DragDropFeedbackWindow()
     {
+        AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -48,23 +51,62 @@ internal sealed class DragDropFeedbackWindow : Form
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationName);
 
+        ShowMessage(cursorScreenPosition, effect, GetMessage(effect, destinationName));
+    }
+
+    private void ShowMessage(Point cursorScreenPosition, DragDropEffects effect, string message)
+    {
+        _cursorScreenPosition = cursorScreenPosition;
         _effect = effect;
-        _message = GetMessage(effect, destinationName);
-
-        int iconSize = Scale(18);
-        int horizontalPadding = Scale(10);
-        int verticalPadding = Scale(7);
-        Size textSize = TextRenderer.MeasureText(_message, Font, Size.Empty,
-            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-        Size = new Size(
-            (horizontalPadding * 2) + iconSize + Scale(7) + textSize.Width,
-            (verticalPadding * 2) + Math.Max(iconSize, textSize.Height));
-        Location = new Point(
-            cursorScreenPosition.X + Scale(18),
-            cursorScreenPosition.Y + Scale(20));
-
-        if (!Visible) Show();
+        _message = message;
+        LayoutFeedback();
+        if (!Visible)
+        {
+            Show();
+            // Creating the HWND can select a different monitor DPI from the
+            // initial layout, especially when the first drag starts elsewhere.
+            LayoutFeedback();
+        }
         Invalidate();
+    }
+
+    private void LayoutFeedback()
+    {
+        if (_layingOutFeedback || IsDisposed || Disposing)
+            return;
+
+        _layingOutFeedback = true;
+        try
+        {
+            // A monitor transition can synchronously raise DpiChanged while
+            // setting Bounds. Recalculate once with the resulting current DPI.
+            for (int pass = 0; pass < 2; pass++)
+            {
+                int measuredDpi = DeviceDpi;
+                int iconSize = Scale(18);
+                int horizontalPadding = Scale(10);
+                int verticalPadding = Scale(7);
+                Size textSize = TextRenderer.MeasureText(_message, Font, Size.Empty,
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding |
+                    TextFormatFlags.NoPrefix);
+                Rectangle workingArea = Screen.FromPoint(_cursorScreenPosition).WorkingArea;
+                int width = Math.Min(workingArea.Width,
+                    (horizontalPadding * 2) + iconSize + Scale(7) + textSize.Width);
+                int height = Math.Min(workingArea.Height,
+                    (verticalPadding * 2) + Math.Max(iconSize, textSize.Height));
+                int left = Math.Clamp(_cursorScreenPosition.X + Scale(18),
+                    workingArea.Left, workingArea.Right - width);
+                int top = Math.Clamp(_cursorScreenPosition.Y + Scale(20),
+                    workingArea.Top, workingArea.Bottom - height);
+                Bounds = new Rectangle(left, top, width, height);
+                if (DeviceDpi == measuredDpi)
+                    break;
+            }
+        }
+        finally
+        {
+            _layingOutFeedback = false;
+        }
     }
 
     internal void HideFeedback()
@@ -91,6 +133,15 @@ internal sealed class DragDropFeedbackWindow : Form
         }
 
         base.WndProc(ref message);
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        if (_message.Length == 0)
+            return;
+        LayoutFeedback();
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -121,7 +172,8 @@ internal sealed class DragDropFeedbackWindow : Form
             ClientSize.Height);
         TextRenderer.DrawText(e.Graphics, _message, Font, textBounds, ThemeManager.Text,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
-            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding |
+            TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
     }
 
     private int Scale(int logicalPixels) =>

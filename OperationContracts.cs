@@ -23,14 +23,28 @@ internal enum FileOperationStatus
     Paused,
 }
 
+internal enum FileOperationPhase { Transferring, Scanning, AwaitingDecision, Preparing, Finalizing }
+
+internal sealed record FileOperationCopyItem(string Source, string Destination);
+
 internal sealed class FileOperationRequest
 {
     public Guid Id { get; set; }
     public FileOperationKind Kind { get; set; }
     public string[] Sources { get; set; } = [];
     public string? Destination { get; set; }
+    public FileOperationCopyItem[] CopyItems { get; set; } = [];
+    public string? MergeSourceDirectory { get; set; }
+    public bool UseFastLocalCopy { get; set; }
+    public bool UseFastCopyForCompressedDestinations { get; set; } = true;
+    public bool UseFastLocalMove { get; set; }
     public OperationWindowPlacement? WindowPlacement { get; set; }
+    public ApplicationTheme Theme { get; set; } = ApplicationTheme.Light;
     public DateTime CreatedUtc { get; set; }
+
+    internal IEnumerable<FileOperationCopyItem> GetCopyItems() => CopyItems.Length > 0
+        ? CopyItems
+        : Sources.Select(source => new FileOperationCopyItem(source, Destination ?? string.Empty));
 }
 
 internal sealed class OperationWindowPlacement
@@ -86,6 +100,14 @@ internal sealed class FileOperationState
     public Guid Id { get; set; }
     public FileOperationKind Kind { get; set; }
     public FileOperationStatus Status { get; set; }
+    public FileOperationPhase Phase { get; set; }
+    public long ScannedFiles { get; set; }
+    public long ScannedFolders { get; set; }
+    public long Conflicts { get; set; }
+    public CopyConflictChoice? ConflictChoice { get; set; }
+    public bool UsedFastCopy { get; set; }
+    public bool UsedFastMove { get; set; }
+    public bool UsedFastDelete { get; set; }
     public int TotalItems { get; set; }
     public int CompletedItems { get; set; }
     public int ProcessedItems { get; set; }
@@ -96,6 +118,7 @@ internal sealed class FileOperationState
     public ulong BytesCompleted { get; set; }
     public string? SourceDisplayName { get; set; }
     public string? DestinationDisplayName { get; set; }
+    public string? DestinationPath { get; set; }
     public string? CurrentItem { get; set; }
     public string? Error { get; set; }
     public string? FailureStage { get; set; }
@@ -120,7 +143,11 @@ internal static class FileOperationPresentation
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(request);
         state.SourceDisplayName = GetSourceLocationName(request.Sources);
-        state.DestinationDisplayName = string.IsNullOrWhiteSpace(request.Destination)
+        bool multipleDestinations = request.CopyItems.Select(static item => item.Destination)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any();
+        state.DestinationPath = multipleDestinations ? null : request.Destination;
+        state.DestinationDisplayName = multipleDestinations ? "multiple locations"
+            : string.IsNullOrWhiteSpace(request.Destination)
             ? null
             : GetPathDisplayName(request.Destination);
     }
@@ -173,34 +200,86 @@ internal static class FileOperationResultClassifier
 {
     private const int EAbort = unchecked((int)0x80004004);
     private const int ErrorCancelled = unchecked((int)0x800704C7);
-    private const int CopyEngineUserCancelled = unchecked((int)0x80270000);
+    internal const int CopyEngineUserCancelled = unchecked((int)0x80270000);
 
     internal static bool IsCancellation(int result) => result is EAbort
         or ErrorCancelled or CopyEngineUserCancelled;
 }
 
+internal static class ApplicationDataPath
+{
+    internal static string MultiExplorerDirectory
+    {
+        get
+        {
+            string root = Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData);
+            if (!Path.IsPathFullyQualified(root))
+                root = Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? string.Empty;
+            if (!Path.IsPathFullyQualified(root))
+                root = Path.GetTempPath();
+            return Path.Combine(Path.GetFullPath(root), "MultiExplorer");
+        }
+    }
+}
+
 internal static class ShellFileOperationOptions
 {
     private const uint FofSilent = 0x0004;
+    private const uint FofRenameOnCollision = 0x0008;
     private const uint FofNoConfirmation = 0x0010;
     private const uint FofAllowUndo = 0x0040;
+    private const uint FofxAddUndoRecord = 0x20000000;
     private const uint FofNoConfirmMkdir = 0x0200;
     private const uint FofxRecycleOnDelete = 0x00080000;
+    private const uint FofxPreserveFileExtensions = 0x00200000;
 
     internal static uint CreateFlags(
         FileOperationKind kind,
-        bool showNativeProgressDialog)
+        bool showNativeProgressDialog,
+        bool replaceExistingFiles = false,
+        bool keepBoth = false)
     {
         uint flags = FofNoConfirmMkdir;
         if (!showNativeProgressDialog)
             flags |= FofSilent;
-        if (kind == FileOperationKind.DeletePermanently)
+        // MultiExplorer confirms both delete modes before starting the host.
+        // A second Shell confirmation can stay behind the separate progress
+        // window and leave the operation waiting indefinitely.
+        if (kind is FileOperationKind.Delete or FileOperationKind.DeletePermanently)
             flags |= FofNoConfirmation;
+        if (kind == FileOperationKind.Copy && replaceExistingFiles)
+            flags |= FofNoConfirmation;
+        if (kind == FileOperationKind.Copy && keepBoth)
+            flags |= FofRenameOnCollision | FofxPreserveFileExtensions | FofNoConfirmation;
         if (kind != FileOperationKind.DeletePermanently)
-            flags |= FofAllowUndo;
+            flags |= FofAllowUndo | FofxAddUndoRecord;
         if (kind == FileOperationKind.Delete)
             flags |= FofxRecycleOnDelete;
         return flags;
+    }
+}
+
+internal static class WslCopyPolicy
+{
+    internal static bool IsWslDestination(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        string uncPath = path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)
+            ? @"\\" + path[8..]
+            : path;
+        if (!uncPath.StartsWith(@"\\", StringComparison.Ordinal))
+            return false;
+
+        int serverEnd = uncPath.IndexOf((char)92, 2);
+        if (serverEnd < 0)
+            serverEnd = uncPath.Length;
+
+        ReadOnlySpan<char> server = uncPath.AsSpan(2, serverEnd - 2);
+        return server.Equals("wsl$", StringComparison.OrdinalIgnoreCase)
+            || server.Equals("wsl.localhost", StringComparison.OrdinalIgnoreCase);
     }
 }
 
@@ -253,6 +332,7 @@ internal static class FileOperationFailurePresentation
                 .AppendLine(unchecked((uint)state.Result).ToString("X8"));
 
         if (IsNetworkPath(request.Destination)
+            || request.CopyItems.Any(static item => IsNetworkPath(item.Destination))
             || request.Sources.Any(IsNetworkPath))
         {
             message.AppendLine()
@@ -383,17 +463,22 @@ internal static class OperationProgressMath
     }
 
     internal static int CalculatePercentage(FileOperationState state)
+        => (int)Math.Round(CalculatePrecisePercentage(state));
+
+    internal static double CalculatePrecisePercentage(FileOperationState state)
     {
         ArgumentNullException.ThrowIfNull(state);
         if (state.Status == FileOperationStatus.Completed)
             return 100;
+        if (state.Phase is FileOperationPhase.Scanning or FileOperationPhase.Preparing)
+            return 0;
 
         double ratio = state.TotalWork > 0
             ? (double)state.WorkCompleted / state.TotalWork
             : state.ItemCountIsComplete && state.TotalItems > 0
                 ? (double)state.CompletedItems / state.TotalItems
                 : 0;
-        return (int)Math.Clamp(Math.Round(ratio * 100), 0, 99);
+        return Math.Clamp(ratio * 100, 0, 99);
     }
 
     internal static ulong EstimateCompletedBytes(
@@ -532,9 +617,8 @@ internal static class FileOperationStore
             string? overridden = Environment.GetEnvironmentVariable(
                 DirectoryOverrideEnvironmentVariable);
             return string.IsNullOrWhiteSpace(overridden)
-                ? Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "MultiExplorer", "Operations")
+                ? Path.Combine(ApplicationDataPath.MultiExplorerDirectory,
+                    "Operations", "v3")
                 : Path.GetFullPath(overridden);
         }
     }

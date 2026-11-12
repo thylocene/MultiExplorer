@@ -2,10 +2,25 @@ using System.Diagnostics;
 
 namespace MultiExplorer.Tests;
 
+[Collection("OperationManager")]
 public sealed class OperationHostTests
 {
     [Fact]
-    public void HelperProcess_CopiesAllSelectedFilesAndPublishesTerminalState()
+    public void DefaultOperationQueue_IsolatesDestinationAwareRequestsFromOlderHelpers()
+    {
+        string? previous = Environment.GetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, null);
+            Assert.Equal(Path.Combine(ApplicationDataPath.MultiExplorerDirectory, "Operations", "v3"), FileOperationStore.DirectoryPath);
+        }
+        finally { Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, previous); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HelperProcess_CopiesAllSelectedFilesAndPublishesTerminalState(bool fast)
     {
         Guid id = Guid.NewGuid();
         string testRoot = Path.Combine(Path.GetTempPath(),
@@ -37,6 +52,7 @@ public sealed class OperationHostTests
             {
                 Id = id,
                 Kind = FileOperationKind.Copy,
+                UseFastLocalCopy = fast,
                 Sources = [firstSourcePath, secondSourcePath, folderSourcePath],
                 Destination = destinationDirectory,
                 CreatedUtc = DateTime.UtcNow,
@@ -78,6 +94,7 @@ public sealed class OperationHostTests
                 FileOperationStore.StatePath(id));
             Assert.NotNull(state);
             Assert.Equal(FileOperationStatus.Completed, state!.Status);
+            Assert.Equal(fast, state.UsedFastCopy);
             Assert.True(state.TotalBytes > 0);
             Assert.Equal(6, state.TotalItems);
             Assert.Equal(6, state.CompletedItems);
@@ -209,8 +226,10 @@ public sealed class OperationHostTests
         }
     }
 
-    [Fact]
-    public void HelperProcess_PausesAndResumesAnOperation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HelperProcess_PausesAndResumesAnOperationAsync(bool fast)
     {
         Guid id = Guid.NewGuid();
         string testRoot = Path.Combine(Path.GetTempPath(),
@@ -236,6 +255,7 @@ public sealed class OperationHostTests
                 Kind = FileOperationKind.Copy,
                 Sources = [sourcePath],
                 Destination = destinationDirectory,
+                UseFastLocalCopy = fast,
                 CreatedUtc = DateTime.UtcNow,
             });
             FileOperationStore.RequestPause(id);
@@ -250,14 +270,16 @@ public sealed class OperationHostTests
 
             var waitForPause = Stopwatch.StartNew();
             FileOperationState? pausedState = null;
-            while (waitForPause.Elapsed < TimeSpan.FromSeconds(5)
+            // Allow the helper to initialize its UI and enumerate before the
+            // Shell reaches the requested pause, including under test I/O load.
+            while (waitForPause.Elapsed < TimeSpan.FromSeconds(15)
                    && !process!.HasExited)
             {
                 pausedState = FileOperationStore.TryReadState(
                     FileOperationStore.StatePath(id));
                 if (pausedState?.Status == FileOperationStatus.Paused)
                     break;
-                Thread.Sleep(25);
+                await Task.Delay(25);
             }
 
             Assert.NotNull(pausedState);
@@ -266,7 +288,8 @@ public sealed class OperationHostTests
                 destinationDirectory, Path.GetFileName(sourcePath))));
 
             FileOperationStore.RequestResume(id);
-            Assert.True(process!.WaitForExit(10_000));
+            using var resumeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await process!.WaitForExitAsync(resumeTimeout.Token);
             Assert.Equal(0, process.ExitCode);
             Assert.Equal("pause and resume", File.ReadAllText(Path.Combine(
                 destinationDirectory, Path.GetFileName(sourcePath))));
@@ -771,18 +794,7 @@ public sealed class OperationHostTests
         }
     }
 
-    private static string GetOperationHostPath()
-    {
-        var testOutputDirectory = new DirectoryInfo(AppContext.BaseDirectory);
-        string configuration = testOutputDirectory.Parent?.Name
-            ?? throw new DirectoryNotFoundException(
-                "The test build configuration directory was not found.");
-        string repositoryRoot = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", ".."));
-        return Path.Combine(repositoryRoot, "MultiExplorer.OperationHost", "bin",
-            configuration, "net8.0-windows", "win-x64",
-            "MultiExplorer.OperationHost.exe");
-    }
+    private static string GetOperationHostPath() => OperationHostTestPaths.Executable;
 
     private static async Task<IntPtr> WaitForTopLevelWindowAsync(
         int processId,

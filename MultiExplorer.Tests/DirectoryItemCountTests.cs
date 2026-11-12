@@ -52,6 +52,51 @@ public sealed class DirectoryItemCountTests
         Assert.Equal(expected, ExplorerHost.IsNetworkPath(path));
     }
 
+    [Theory]
+    [InlineData(@"Z:\folder")]
+    [InlineData(@"\\?\Z:\folder")]
+    public void IsNetworkPath_RechecksTheSamePathAfterDriveMappingChanges(string path)
+    {
+        DriveType driveType = DriveType.NoRootDirectory;
+        int reads = 0;
+        DriveType QueryDrive(string root)
+        {
+            Assert.Equal(@"Z:\", root);
+            reads++;
+            return driveType;
+        }
+
+        Assert.False(ExplorerHost.IsNetworkPath(path, QueryDrive));
+        driveType = DriveType.Network;
+        Assert.True(ExplorerHost.IsNetworkPath(path, QueryDrive));
+        driveType = DriveType.Fixed;
+        Assert.False(ExplorerHost.IsNetworkPath(path, QueryDrive));
+        driveType = DriveType.Network;
+        Assert.True(ExplorerHost.IsNetworkPath(path, QueryDrive));
+        Assert.Equal(4, reads);
+    }
+
+    [Fact]
+    public void IsNetworkPath_RetriesAfterTransientDriveQueryFailure()
+    {
+        int reads = 0;
+        DriveType QueryDrive(string _) => ++reads == 1
+            ? throw new IOException("Temporary drive query failure")
+            : DriveType.Network;
+
+        Assert.False(ExplorerHost.IsNetworkPath(@"Z:\folder", QueryDrive));
+        Assert.True(ExplorerHost.IsNetworkPath(@"Z:\folder", QueryDrive));
+    }
+
+    [Theory]
+    [InlineData(@"\\server\share")]
+    [InlineData(@"\\?\UNC\server\share\folder")]
+    public void IsNetworkPath_UncClassificationDoesNotQueryDrives(string path)
+    {
+        Assert.True(ExplorerHost.IsNetworkPath(path, _ =>
+            throw new InvalidOperationException("UNC classification should not query a drive.")));
+    }
+
     [Fact]
     public void CountDirectoryItems_DoesNotAccessNetworkPaths()
     {

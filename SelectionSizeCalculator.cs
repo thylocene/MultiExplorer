@@ -22,9 +22,25 @@ internal static class SelectionSizeCalculator
 
     internal static SelectedSizeResult Calculate(
         IReadOnlyList<string> paths,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, DriveType>? getDriveType = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
+        cancellationToken.ThrowIfCancellationRequested();
+        getDriveType ??= static root => new DriveInfo(root).DriveType;
+
+        // A selection commonly contains thousands of files on the same drive.
+        // Share this probe only for this calculation; a later selection must
+        // observe drive mappings that have changed in the meantime. Failed
+        // probes are deliberately not retained.
+        var driveTypes = new Dictionary<string, DriveType>(StringComparer.OrdinalIgnoreCase);
+        Func<string, DriveType> currentDriveType = root =>
+        {
+            if (driveTypes.TryGetValue(root, out DriveType type)) return type;
+            type = getDriveType(root);
+            driveTypes.Add(root, type);
+            return type;
+        };
 
         long totalBytes = 0;
         bool isComplete = true;
@@ -42,16 +58,23 @@ internal static class SelectionSizeCalculator
         foreach (string path in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(path) || ExplorerHost.IsNetworkPath(path))
+            if (string.IsNullOrWhiteSpace(path) || ExplorerHost.IsNetworkPath(path, currentDriveType))
             {
                 isComplete = false;
                 continue;
             }
 
             FileAttributes attributes;
+            FileInfo file;
             try
             {
-                attributes = File.GetAttributes(path);
+                file = new FileInfo(path);
+                attributes = file.Attributes;
+                if (attributes == (FileAttributes)(-1))
+                {
+                    isComplete = false;
+                    continue;
+                }
             }
             catch (Exception ex) when (IsRecoverableFileSystemException(ex))
             {
@@ -62,7 +85,8 @@ internal static class SelectionSizeCalculator
             if (!attributes.HasFlag(FileAttributes.Directory))
             {
                 selectedFileCount++;
-                AddFileLength(new FileInfo(path), ref totalBytes, ref isComplete);
+                // Attributes and length share FileInfo's current metadata read.
+                AddFileLength(file, ref totalBytes, ref isComplete);
                 continue;
             }
 

@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 
 namespace MultiExplorer.Tests;
 
@@ -141,7 +141,8 @@ public sealed class CreateShortcutTests
                 folders.Other, new ShortcutCreationService(), folders.Desktop);
 
             Assert.Equal(AutoScaleMode.Dpi, form.AutoScaleMode);
-            Assert.Equal(new SizeF(96f, 96f), form.AutoScaleDimensions);
+            // WinForms updates the design baseline to the monitor DPI during construction.
+            Assert.Equal(new SizeF(form.DeviceDpi, form.DeviceDpi), form.AutoScaleDimensions);
             TextBox targetBox = Find<TextBox>(form, "shortcutTarget");
             TextBox nameBox = Find<TextBox>(form, "shortcutName");
             TextBox destinationBox = Find<TextBox>(form, "shortcutDestination");
@@ -175,7 +176,7 @@ public sealed class CreateShortcutTests
     }
 
     [Fact]
-    public void ViewMenu_ShowAndCompareEntriesHaveIcons()
+    public void ViewMenu_ShowAndSyncEntriesHaveIcons()
     {
         RunOnSta(() =>
         {
@@ -186,7 +187,7 @@ public sealed class CreateShortcutTests
             Assert.NotNull(view.DropDownItems.OfType<ToolStripMenuItem>()
                 .Single(item => item.Text == "Show").Image);
             Assert.NotNull(view.DropDownItems.OfType<ToolStripMenuItem>()
-                .Single(item => item.Text == "Compare panes...").Image);
+                .Single(item => item.Text == "Sync files...").Image);
         });
     }
 

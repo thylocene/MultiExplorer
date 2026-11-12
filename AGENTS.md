@@ -1,15 +1,99 @@
 # Codex working preferences
 
-- Always run PowerShell commands without loading PowerShell profiles. Set the shell tool's `login` option to `false`; when launching `powershell.exe` or `pwsh.exe` explicitly, pass `-NoProfile`.
-- Always disable .NET CLI telemetry. Set `DOTNET_CLI_TELEMETRY_OPTOUT=1` in the command environment before every `dotnet` invocation.
-- Always provide the full absolute path for every output artifact delivered to the user, as plain text on its own line. The full path must be visible in the response; never hide it behind a Markdown link or filename-only label. Apply this in every new session for this workspace.
-- After implementing changes, always build and provide the Debug version first so the user can test it. Do not build an installer package unless the user explicitly requests one after testing.
-- Modern Language Features: Use modern C# features. Prefer primary constructors, collection expressions ([]), switch expressions, and pattern matching over legacy syntax.
-- Asynchronous Programming: Always write asynchronous code using async/await. Avoid blocking calls like .Result or .Wait(). Always propagate CancellationToken parameters where applicable.
-- Null Safety: Enforce strict Nullable Reference Types (NRT). Ensure all parameters are validated for null using ArgumentNullException.ThrowIfNull() where appropriate.
-- Performance Best Practices: Use ReadOnlySpan<T> and Memory<T> for high-performance memory-sensitive tasks. Prefer StringBuilder for complex string concatenations inside loops.
-- Dependency Injection: Design classes to support native .NET dependency injection (DI). Avoid the Service Locator pattern. Always use constructor injection.
-- Error Handling: Avoid empty catch blocks. Throw specific, meaningful exceptions. Use global exception handling middleware for API boundaries instead of wrapping every method in broad try-catch blocks.
-- LINQ Style: Write LINQ queries using method syntax (e.g., .Where().Select()) rather than query syntax, unless the query is exceptionally complex.
-- DPI-aware UI: Every new WinForms form and its child controls must remain readable and fully visible at 100%, 150%, 200%, and 250% scaling and when moved between monitors with different DPI. Set `AutoScaleDimensions` to 96 x 96 and `AutoScaleMode` to `Dpi`, use responsive layouts, and scale sizes held outside the control tree (such as grid row heights) on DPI changes.
-- Rounded buttons: Use the project's `RoundedButton` control for every button on new forms and dialogs. Size buttons so their text remains visible at the supported DPI scales.
+- Always run PowerShell commands without loading PowerShell profiles. Set the shell tool's `login`
+  option to `false`; when launching `powershell.exe` or `pwsh.exe` explicitly, pass `-NoProfile`.
+- Always disable .NET CLI telemetry. Set `DOTNET_CLI_TELEMETRY_OPTOUT=1` in the command environment
+  before every `dotnet` invocation.
+- Use local, uniquely named folders under the system temporary directory for test data, diagnostics
+  and staging. Do not use network shares as scratch space. Network integration tests require a
+  disposable share explicitly designated by the user for the current task; never reuse a share from
+  earlier commands or conversation history.
+- Always provide the full absolute path for every output artifact delivered to the user, as plain
+  text on its own line. The full path must be visible in the response; never hide it behind a
+  Markdown link or filename-only label. Apply this in every new session for this workspace.
+- After implementing a bug fix or feature request, build and provide the Debug version first so the
+  user can test it. When the user asks only for a new MSI, build the Release installer without
+  creating a Debug build. Do not build an installer package unless the user explicitly requests one
+  after testing.
+- Always use the project's standard Debug output under
+  `C:\Projects\MultiExplorer\bin\Debug\net8.0-windows10.0.18362.0\`. Do not override
+  `BaseOutputPath` or `OutputPath` or create named Debug folders. If the running application locks
+  the standard output, ask the user to close it instead of building elsewhere.
+- The application uses a self-signed MultiExplorer code-signing certificate. Reuse the existing
+  certificate when signing an MSI; do not assume a commercially trusted certificate is required.
+- Modern Language Features: Use modern C# features. Prefer primary constructors, collection
+  expressions ([]), switch expressions, and pattern matching over legacy syntax.
+- Asynchronous Programming: Always write asynchronous code using async/await. Avoid blocking calls
+  like .Result or .Wait(). Always propagate CancellationToken parameters where applicable.
+- Null Safety: Enforce strict Nullable Reference Types (NRT). Ensure all parameters are validated
+  for null using ArgumentNullException.ThrowIfNull() where appropriate.
+- Performance Best Practices: Use `ReadOnlySpan<T>` and `Memory<T>` for high-performance
+  memory-sensitive tasks. Prefer StringBuilder for complex string concatenations inside loops.
+- Dependency Injection: Design classes to support native .NET dependency injection (DI). Avoid the
+  Service Locator pattern. Always use constructor injection.
+- Error Handling: Avoid empty catch blocks. Throw specific, meaningful exceptions. Use global
+  exception handling middleware for API boundaries instead of wrapping every method in broad
+  try-catch blocks.
+- LINQ Style: Write LINQ queries using method syntax (e.g., .Where().Select()) rather than query
+  syntax, unless the query is exceptionally complex.
+- DPI-aware UI: Every new WinForms form and its child controls must remain readable and fully
+  visible at 100%, 150%, 200%, and 250% scaling and when moved between monitors with different DPI.
+  Set `AutoScaleDimensions` to 96 x 96 and `AutoScaleMode` to `Dpi`, use responsive layouts, and
+  scale sizes held outside the control tree (such as grid row heights) on DPI changes.
+- Rounded buttons: Use the project's `RoundedButton` control for every button on new forms and
+  dialogs. Size buttons so their text remains visible at the supported DPI scales.
+- Durable decisions and release conventions are recorded in `docs\DECISIONS.md`. Read it before
+  changing versioning, the installer flow, or address-bar behaviour, and append new durable
+  decisions there.
+
+## 1. Architectural & Form Design Rules
+
+- **Designer vs. Code Separation:** Never manually write layout code, control initializations, or
+  sizes inside the `Form.cs` file. All UI layouts must belong inside the autogenerated
+  `Form.Designer.cs` file using standard WinForms syntax.
+- **Property Initialization:** Controls must be initialized in `InitializeComponent()`. Do not call
+  `InitializeComponent()` anywhere except the Form's main constructor.
+- **Naming Conventions:** Use standard WinForms camelCase prefixes for controls:
+  - `btnSubmit` (Button), `txtInput` (TextBox), `lblStatus` (Label), `dgvResults` (DataGridView),
+    `cmbOptions` (ComboBox), `pnlContainer` (Panel).
+- **Disposal & Memory Management:** Always explicitly ensure components implementing `IDisposable`
+  (like `Font`, `Brush`, `Pen`, or `Bitmap`) are cleaned up. Favor `using` blocks inside paint or
+  graphic operations.
+
+## 2. Event Handling & Data Binding
+
+- **Event Wireup:** Wire up control events inside `InitializeComponent()` using the specific event
+  delegate paradigm (e.g.,
+  `this.btnSubmit.Click += new System.EventHandler(this.btnSubmit_Click);`).
+- **Async Event Handlers:** When writing asynchronous logic for button clicks or menu triggers, use
+  `async void` _only_ for the top-level event handler, wrapping the entire inner block in a
+  `try-catch` statement to avoid silent application crashes.
+- **DataGridView Rules:** Never manually manipulate rows in a bound `DataGridView`. Instead, bind
+  elements to a `BindingList<T>` or `DataTable` and mutate the underlying data source. Ensure
+  `AutoGenerateColumns = false` is used when custom column tracking is active.
+
+## 3. UI Threading & Responsiveness
+
+- **Cross-Thread Operations:** Never modify control properties directly from a background thread or
+  Task callback.
+- **Marshalling Invoke:** Use `InvokeRequired` checking before mutating any UI element.
+  - _Pattern:_
+
+    ```csharp
+    if (this.InvokeRequired) {
+        this.Invoke(new Action(() => lblStatus.Text = "Updated..."));
+    } else {
+        lblStatus.Text = "Updated...";
+    }
+    ```
+
+- **Long-Running Operations:** Offload long-running calculations, file I/O, or network requests
+  using `Task.Run()` or the `BackgroundWorker` pattern so the main GUI message loop never freezes.
+
+## 4. Code Quality & Styling Filters
+
+- **No WPF/MAUI Mixing:** Do not attempt to inject XAML, Maui controls, or MVVM toolkits unless
+  specifically instructed. Stick strictly to standard System.Windows.Forms APIs.
+- **High DPI Support:** Ensure layout anchors (`Anchor`) and dockings (`Dock`) are used instead of
+  explicit screen pixel coordinates to prevent broken layouts under modern high-DPI Windows
+  settings.

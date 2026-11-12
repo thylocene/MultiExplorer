@@ -18,7 +18,7 @@ public sealed class ExplorerFolderViewStateTests
     }
 
     [Fact]
-    public void FolderViewSettings_DefaultsToNameAscending()
+    public void FolderViewSettings_DefaultsToDateModifiedDescending()
     {
         var settings = new FolderViewSettingsImpl();
         IntPtr sortColumnPointer = Marshal.AllocHGlobal(
@@ -34,8 +34,8 @@ public sealed class ExplorerFolderViewStateTests
             Assert.Equal(
                 new Guid("B725F130-47EF-101A-A5F1-02608C9EEBAC"),
                 sortColumn.propkey.fmtid);
-            Assert.Equal(10u, sortColumn.propkey.pid);
-            Assert.Equal(1, sortColumn.direction);
+            Assert.Equal(14u, sortColumn.propkey.pid);
+            Assert.Equal(-1, sortColumn.direction);
         }
         finally
         {

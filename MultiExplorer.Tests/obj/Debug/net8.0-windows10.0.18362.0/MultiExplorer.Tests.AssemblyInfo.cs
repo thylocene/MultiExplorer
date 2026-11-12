@@ -12,11 +12,11 @@ using System.Reflection;
 
 [assembly: System.Reflection.AssemblyCompanyAttribute("MultiExplorer.Tests")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
-[assembly: System.Reflection.AssemblyFileVersionAttribute("1.8.1.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.8.1")]
+[assembly: System.Reflection.AssemblyFileVersionAttribute("1.8.127.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.8.127+fd6fe7a0dc0e8c002f3cac7934cced6418054dd5")]
 [assembly: System.Reflection.AssemblyProductAttribute("MultiExplorer.Tests")]
 [assembly: System.Reflection.AssemblyTitleAttribute("MultiExplorer.Tests")]
-[assembly: System.Reflection.AssemblyVersionAttribute("1.8.1.0")]
+[assembly: System.Reflection.AssemblyVersionAttribute("1.8.127.0")]
 [assembly: System.Runtime.Versioning.TargetPlatformAttribute("Windows10.0.18362.0")]
 [assembly: System.Runtime.Versioning.SupportedOSPlatformAttribute("Windows10.0.18362.0")]
 

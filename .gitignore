@@ -480,3 +480,10 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Non build text files
+RELEASE_SOURCE_FILES.txt
+RELEASE_BUILD_TRANSFER.txt
+PERFORMANCE_REPORT.txt
+DEBUG_BUILD_READY.txt
+BUILD_SUMMARY.txt

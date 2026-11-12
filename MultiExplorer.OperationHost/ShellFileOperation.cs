@@ -9,22 +9,33 @@ public static class ShellFileOperation
     internal static FileOperationState Execute(
         FileOperationRequest request,
         bool showNativeProgressDialog = true,
-        IntPtr ownerWindow = default)
+        IntPtr ownerWindow = default,
+        CopyPlan? copyPlan = null,
+        CopyConflictChoice conflictChoice = CopyConflictChoice.Ask,
+        FileOperationState? preparedState = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         using var windowPromoter = new OperationWindowPromoter(
             request.WindowPlacement);
 
-        var state = new FileOperationState
+        // Keep the scan and decision in the terminal record as well as during
+        // preparation, so a repeated operation can be diagnosed afterwards.
+        var state = preparedState ?? new FileOperationState
         {
             Id = request.Id,
             Kind = request.Kind,
             Status = FileOperationStatus.Running,
+            Phase = request.Kind == FileOperationKind.Copy
+                ? FileOperationPhase.Preparing : FileOperationPhase.Transferring,
             TotalItems = request.Sources.Length,
             HostProcessId = Environment.ProcessId,
             CreatedUtc = request.CreatedUtc,
             UpdatedUtc = DateTime.UtcNow,
         };
+        state.Status = FileOperationStatus.Running;
+        state.Phase = request.Kind == FileOperationKind.Copy
+            ? FileOperationPhase.Preparing : FileOperationPhase.Transferring;
+        state.UpdatedUtc = DateTime.UtcNow;
         FileOperationPresentation.ApplyRequestContext(state, request);
 
         var control = new OperationControlProbe(request.Id);
@@ -36,10 +47,11 @@ public static class ShellFileOperation
         string stage = "Write initial operation state";
         try
         {
+            FolderMerge.ValidateRequest(request);
             FileOperationStore.WriteState(state);
 
             stage = "Measure source items";
-            FileOperationSourceMetrics metrics = FileOperationMetrics.Calculate(
+            FileOperationSourceMetrics metrics = copyPlan?.GetMetrics(conflictChoice) ?? FileOperationMetrics.Calculate(
                 request,
                 () => control.IsCancellationRequested());
             state.TotalItems = metrics.ItemCount;
@@ -53,90 +65,177 @@ public static class ShellFileOperation
             if (control.IsCancellationRequested(force: true))
                 throw new OperationCanceledException();
 
-            stage = "Resolve IFileOperation COM class";
-            var operationType = Type.GetTypeFromCLSID(
-                new Guid("3AD05575-8857-4850-9277-11B85BDB8E09"))
-                ?? throw new InvalidOperationException("IFileOperation is unavailable.");
-            stage = "Activate IFileOperation COM object";
-            operation = (IFileOperation)Activator.CreateInstance(operationType)!;
-            sink = new FileOperationProgressSink(state, control);
-            stage = "IFileOperation.Advise";
-            ThrowIfFailed(operation.Advise(sink, out cookie));
-            if (ownerWindow != IntPtr.Zero)
+            if (copyPlan is not null
+                && conflictChoice is CopyConflictChoice.Skip or CopyConflictChoice.ChoosePerFile
+                && !copyPlan.GetItems(request, conflictChoice).Any())
             {
-                stage = "IFileOperation.SetOwnerWindow";
-                ThrowIfFailed(operation.SetOwnerWindow(ownerWindow));
+                state.Status = FileOperationStatus.Completed;
+                return state;
             }
 
-            // MultiExplorer supplies the progress window, but the Shell must keep
-            // its normal error policy. FOF_NOERRORUI causes a failed child action
-            // to be skipped, which can leave a directory only partly copied.
-            uint flags = ShellFileOperationOptions.CreateFlags(
-                request.Kind,
-                showNativeProgressDialog);
-            stage = "IFileOperation.SetOperationFlags";
-            ThrowIfFailed(operation.SetOperationFlags(flags));
-
-            IShellItem? destination = null;
-            if (request.Kind is FileOperationKind.Copy or FileOperationKind.Move)
+            if (request.Kind == FileOperationKind.Copy
+                && request.GetCopyItems().All(static item => WslCopyPolicy.IsWslDestination(item.Destination)))
             {
-                if (string.IsNullOrWhiteSpace(request.Destination))
-                    throw new InvalidDataException("A destination is required for copy and move operations.");
-                stage = "Resolve destination Shell item";
-                destination = CreateShellItem(request.Destination);
-                shellItems.Add(destination);
+                stage = "Copy files to WSL without alternate data streams";
+                sink = new FileOperationProgressSink(state, control);
+                state.Phase = FileOperationPhase.Transferring;
+                WslFileOperation.Copy(request, state, sink, copyPlan, conflictChoice);
+                state.Status = FileOperationStatus.Completed;
+                state.CompletedItems = state.TotalItems;
+                state.BytesCompleted = state.TotalBytes;
+                state.WorkCompleted = state.TotalWork;
+                return state;
             }
 
-            foreach (string sourcePath in request.Sources)
+            IEnumerable<CopyCandidate> allSources = copyPlan?.GetItems(request, conflictChoice)
+                ?? request.GetCopyItems().Select(static item => new CopyCandidate(item.Source, item.Destination));
+            CopyCandidate[][] batches = conflictChoice == CopyConflictChoice.ChoosePerFile
+                ? allSources.GroupBy(item => item.ReplaceExisting).Select(group => group.ToArray()).ToArray()
+                : [allSources.ToArray()];
+            ulong completedBatchWork = 0;
+            ulong reviewWork = metrics.TotalBytes + (ulong)metrics.ItemCount;
+            foreach (CopyCandidate[] sources in batches)
             {
-                stage = "Check cancellation before source item";
+                stage = "Resolve IFileOperation COM class";
+                var operationType = Type.GetTypeFromCLSID(
+                    new Guid("3AD05575-8857-4850-9277-11B85BDB8E09"))
+                    ?? throw new InvalidOperationException("IFileOperation is unavailable.");
+                stage = "Activate IFileOperation COM object";
+                operation = (IFileOperation)Activator.CreateInstance(operationType)!;
+                sink = new FileOperationProgressSink(state, control);
+                ulong batchWork = 0;
+                if (conflictChoice == CopyConflictChoice.ChoosePerFile)
+                {
+                    FileOperationSourceMetrics batchMetrics = copyPlan!.Measure(sources);
+                    batchWork = batchMetrics.TotalBytes + (ulong)batchMetrics.ItemCount;
+                    sink.SetBatchProgress(reviewWork, completedBatchWork, batchWork);
+                }
+                stage = "IFileOperation.Advise";
+                ThrowIfFailed(operation.Advise(sink, out cookie));
+                if (ownerWindow != IntPtr.Zero)
+                {
+                    stage = "IFileOperation.SetOwnerWindow";
+                    ThrowIfFailed(operation.SetOwnerWindow(ownerWindow));
+                }
+
+                // MultiExplorer supplies the progress window, but the Shell must keep
+                // its normal error policy. FOF_NOERRORUI causes a failed child action
+                // to be skipped, which can leave a directory only partly copied.
+                uint flags = ShellFileOperationOptions.CreateFlags(
+                    request.Kind,
+                    showNativeProgressDialog,
+                    replaceExistingFiles: conflictChoice == CopyConflictChoice.Replace
+                        || conflictChoice == CopyConflictChoice.ChoosePerFile && sources[0].ReplaceExisting,
+                    keepBoth: conflictChoice == CopyConflictChoice.ChoosePerFile && !sources[0].ReplaceExisting);
+                stage = "IFileOperation.SetOperationFlags";
+                ThrowIfFailed(operation.SetOperationFlags(flags));
+
+                IShellItem? destination = null;
+                if (request.Kind is FileOperationKind.Copy or FileOperationKind.Move)
+                {
+                    if (string.IsNullOrWhiteSpace(request.Destination))
+                        throw new InvalidDataException("A destination is required for copy and move operations.");
+                    stage = "Resolve destination Shell item";
+                    destination = CreateShellItem(request.Destination);
+                    shellItems.Add(destination);
+                }
+
+                var destinations = new Dictionary<string, IShellItem>(StringComparer.OrdinalIgnoreCase);
+                if (destination is not null) destinations.Add(request.Destination!, destination);
+                stage = "Choose names for copies kept alongside existing files";
+                Dictionary<CopyCandidate, string> copyNames = CopyNameAllocator.Allocate(sources,
+                    () => sink.CheckControlState() == EAbort);
+                foreach (CopyCandidate candidate in sources)
+                {
+                    string sourcePath = candidate.Source;
+                    stage = "Check cancellation before source item";
+                    if (sink.CheckControlState() == EAbort)
+                        throw new OperationCanceledException();
+
+                    stage = "Resolve source Shell item";
+                    IShellItem source = CreateShellItem(sourcePath);
+                    shellItems.Add(source);
+                    if (request.Kind == FileOperationKind.Copy
+                        && !destinations.TryGetValue(candidate.Destination, out destination))
+                    {
+                        destination = CreateShellItem(candidate.Destination);
+                        destinations.Add(candidate.Destination, destination);
+                        shellItems.Add(destination);
+                    }
+                    stage = request.Kind switch
+                    {
+                        FileOperationKind.Copy => "IFileOperation.CopyItem",
+                        FileOperationKind.Move => "IFileOperation.MoveItem",
+                        FileOperationKind.Delete or FileOperationKind.DeletePermanently =>
+                            "IFileOperation.DeleteItem",
+                        _ => "Queue Shell item operation",
+                    };
+                    int result = request.Kind switch
+                    {
+                        FileOperationKind.Copy => operation.CopyItem(source, destination!, copyNames.GetValueOrDefault(candidate), null),
+                        FileOperationKind.Move => operation.MoveItem(source, destination!, null, null),
+                        FileOperationKind.Delete or FileOperationKind.DeletePermanently =>
+                            operation.DeleteItem(source, null),
+                        _ => throw new InvalidOperationException("Unsupported file operation."),
+                    };
+                    ThrowIfFailed(result);
+                }
+
+                stage = "Check cancellation before Shell execution";
                 if (sink.CheckControlState() == EAbort)
                     throw new OperationCanceledException();
 
-                stage = "Resolve source Shell item";
-                IShellItem source = CreateShellItem(sourcePath);
-                shellItems.Add(source);
-                stage = request.Kind switch
+                stage = "IFileOperation.PerformOperations";
+                int performResult = operation.PerformOperations();
+                RecordResult(state, performResult);
+                if (state.Result < 0
+                    && !FileOperationResultClassifier.IsCancellation(state.Result))
+                    state.FailureStage ??= stage;
+                stage = "IFileOperation.GetAnyOperationsAborted";
+                operation.GetAnyOperationsAborted(out bool aborted);
+                bool cancelled = control.IsCancellationRequested(force: true)
+                    || FileOperationResultClassifier.IsCancellation(state.Result);
+                state.Aborted = aborted || cancelled;
+                bool failed = !string.IsNullOrWhiteSpace(state.Error)
+                    || state.Result < 0 && !cancelled;
+                state.Status = failed
+                    ? FileOperationStatus.Failed
+                    : state.Aborted
+                        ? FileOperationStatus.Cancelled
+                        : FileOperationStatus.Running;
+                if (state.Status != FileOperationStatus.Running) break;
+                // Each policy gets a separate native batch: rename-on-collision must
+                // never apply to a file the user explicitly chose to replace.
+                completedBatchWork += batchWork;
+                ThrowIfFailed(operation.Unadvise(cookie));
+                cookie = 0;
+                Marshal.FinalReleaseComObject(operation);
+                operation = null;
+                if (conflictChoice == CopyConflictChoice.ChoosePerFile)
                 {
-                    FileOperationKind.Copy => "IFileOperation.CopyItem",
-                    FileOperationKind.Move => "IFileOperation.MoveItem",
-                    FileOperationKind.Delete or FileOperationKind.DeletePermanently =>
-                        "IFileOperation.DeleteItem",
-                    _ => "Queue Shell item operation",
-                };
-                int result = request.Kind switch
-                {
-                    FileOperationKind.Copy => operation.CopyItem(source, destination!, null, null),
-                    FileOperationKind.Move => operation.MoveItem(source, destination!, null, null),
-                    FileOperationKind.Delete or FileOperationKind.DeletePermanently =>
-                        operation.DeleteItem(source, null),
-                    _ => throw new InvalidOperationException("Unsupported file operation."),
-                };
-                ThrowIfFailed(result);
+                    state.TotalWork = reviewWork;
+                    state.WorkCompleted = completedBatchWork;
+                }
             }
-
-            stage = "Check cancellation before Shell execution";
-            if (sink.CheckControlState() == EAbort)
-                throw new OperationCanceledException();
-
-            stage = "IFileOperation.PerformOperations";
-            int performResult = operation.PerformOperations();
-            RecordResult(state, performResult);
-            if (state.Result < 0
-                && !FileOperationResultClassifier.IsCancellation(state.Result))
-                state.FailureStage ??= stage;
-            stage = "IFileOperation.GetAnyOperationsAborted";
-            operation.GetAnyOperationsAborted(out bool aborted);
-            bool cancelled = control.IsCancellationRequested(force: true)
-                || FileOperationResultClassifier.IsCancellation(state.Result);
-            state.Aborted = aborted || cancelled;
-            bool failed = !string.IsNullOrWhiteSpace(state.Error)
-                || state.Result < 0 && !cancelled;
-            state.Status = failed
-                ? FileOperationStatus.Failed
-                : state.Aborted
-                    ? FileOperationStatus.Cancelled
-                    : FileOperationStatus.Completed;
+            FolderMerge.Finish(request, state);
+            if (state.Status == FileOperationStatus.Running) state.Status = FileOperationStatus.Completed;
+            if (state.Status == FileOperationStatus.Completed
+                && request.Kind is FileOperationKind.Delete
+                    or FileOperationKind.DeletePermanently)
+            {
+                string[] remainingPaths = request.Sources
+                    .Where(Path.Exists)
+                    .ToArray();
+                if (remainingPaths.Length > 0)
+                {
+                    state.Status = FileOperationStatus.Failed;
+                    state.Error = remainingPaths.Length == 1
+                        ? $"Windows reported success, but '{remainingPaths[0]}' still exists."
+                        : $"Windows reported success, but {remainingPaths.Length} selected items still exist.";
+                    state.FailureStage = "Verify deleted items";
+                    state.Result = unchecked((int)0x80004005);
+                }
+            }
             if (state.Status == FileOperationStatus.Completed && state.TotalWork > 0)
                 state.WorkCompleted = state.TotalWork;
             if (state.Status == FileOperationStatus.Completed && state.TotalBytes > 0)
@@ -282,17 +381,39 @@ public static class ShellFileOperation
     {
         private readonly FileOperationState _state;
         private readonly OperationControlProbe _control;
+        private readonly Func<long> _getTimestamp;
+        private readonly Action<FileOperationState> _publishState;
         private long _nextPublishAt;
+        private long _nextItemSampleAt;
         private bool _publishedPaused;
+        private ulong _batchTotalWork;
+        private ulong _batchOffset;
+        private ulong _batchWork;
+        private bool _batchStarted;
 
         private const int StatePublishIntervalMilliseconds = 150;
 
         internal FileOperationProgressSink(
             FileOperationState state,
-            OperationControlProbe control)
+            OperationControlProbe control,
+            Func<long>? getTimestamp = null,
+            Action<FileOperationState>? publishState = null)
         {
+            ArgumentNullException.ThrowIfNull(state);
+            ArgumentNullException.ThrowIfNull(control);
             _state = state;
             _control = control;
+            _getTimestamp = getTimestamp ?? (() => Environment.TickCount64);
+            _publishState = publishState ?? FileOperationStore.WriteState;
+        }
+
+        internal void SetBatchProgress(ulong total, ulong offset, ulong work)
+        {
+            _batchTotalWork = total;
+            _batchOffset = offset;
+            _batchWork = work;
+            if (offset == 0) _state.Phase = FileOperationPhase.Preparing;
+            _state.TotalWork = total;
         }
 
         private int Before(IShellItem item)
@@ -301,13 +422,20 @@ public static class ShellFileOperation
             if (controlResult < 0)
                 return controlResult;
 
-            // Shell name resolution can itself be relatively expensive. Only do
-            // it when the next externally visible state snapshot is due.
-            if (Environment.TickCount64 >= _nextPublishAt)
+            _state.Phase = FileOperationPhase.Transferring;
+            _batchStarted = true;
+
+            // Sample names independently of publishing. UpdateProgress can run
+            // immediately before every PreCopyItem; sharing its deadline would
+            // keep postponing the name lookup while thousands of files copy.
+            long now = _getTimestamp();
+            if (now >= _nextItemSampleAt)
             {
-                item.GetDisplayName(0x80058000, out string name);
-                _state.CurrentItem = name;
-                Save(force: true);
+                _nextItemSampleAt = now + StatePublishIntervalMilliseconds;
+                int result = item.GetDisplayName(0x80058000, out string name);
+                if (result >= 0 && !string.IsNullOrWhiteSpace(name))
+                    _state.CurrentItem = name;
+                Save();
             }
             return 0;
         }
@@ -345,7 +473,7 @@ public static class ShellFileOperation
                 return EAbort;
             }
 
-            while (_control.IsPauseRequested(force: true))
+            while (_control.IsPauseRequested())
             {
                 if (!_publishedPaused)
                 {
@@ -378,11 +506,11 @@ public static class ShellFileOperation
 
         private void Save(bool force = false)
         {
-            long now = Environment.TickCount64;
+            long now = _getTimestamp();
             if (!force && now < _nextPublishAt) return;
             _nextPublishAt = now + StatePublishIntervalMilliseconds;
             _state.UpdatedUtc = DateTime.UtcNow;
-            FileOperationStore.WriteState(_state);
+            _publishState(_state);
         }
 
         public int StartOperations() { Save(force: true); return CheckControlState(); }
@@ -399,8 +527,20 @@ public static class ShellFileOperation
         public int PostNewItem(uint flags, IShellItem destination, string newName, string? templateName, uint attributes, int result, IShellItem? newItem) => After(result, destination);
         public int UpdateProgress(uint totalWork, uint workSoFar)
         {
-            OperationProgressMath.ApplyMonotonicWorkProgress(
-                _state, totalWork, workSoFar);
+            if (_state.Phase == FileOperationPhase.Transferring
+                && (_batchTotalWork == 0 || _batchStarted))
+            {
+                if (_batchTotalWork > 0)
+                {
+                    ulong progress = totalWork == 0 ? 0
+                        : (ulong)((decimal)_batchWork * Math.Min(totalWork, workSoFar) / totalWork);
+                    OperationProgressMath.ApplyMonotonicWorkProgress(
+                        _state, _batchTotalWork, _batchOffset + progress);
+                }
+                else
+                OperationProgressMath.ApplyMonotonicWorkProgress(
+                    _state, totalWork, workSoFar);
+            }
             Save();
             return CheckControlState();
         }
@@ -409,33 +549,50 @@ public static class ShellFileOperation
         public int ResumeTimer() => 0;
     }
 
-    internal sealed class OperationControlProbe(Guid operationId)
+    internal sealed class OperationControlProbe
     {
         internal const int CheckIntervalMilliseconds = 75;
+        private readonly Func<long> _getTimestamp;
+        private readonly Func<bool> _readCancellation;
+        private readonly Func<bool> _readPause;
         private long _nextCancellationCheckAt;
         private long _nextPauseCheckAt;
         private bool _cancellationRequested;
         private bool _pauseRequested;
 
+        internal OperationControlProbe(Guid operationId,
+            Func<long>? getTimestamp = null,
+            Func<bool>? readCancellation = null,
+            Func<bool>? readPause = null)
+        {
+            _getTimestamp = getTimestamp ?? (() => Environment.TickCount64);
+            // Resolve the store directory and format the ID once, rather than
+            // doing shell-folder lookups and allocating paths on every callback.
+            string cancelPath = FileOperationStore.CancelPath(operationId);
+            string pausePath = FileOperationStore.PausePath(operationId);
+            _readCancellation = readCancellation ?? (() => File.Exists(cancelPath));
+            _readPause = readPause ?? (() => File.Exists(pausePath));
+        }
+
         internal bool IsCancellationRequested(bool force = false)
         {
             if (_cancellationRequested) return true;
-            long now = Environment.TickCount64;
+            long now = _getTimestamp();
             if (!force && now < _nextCancellationCheckAt) return false;
 
             _nextCancellationCheckAt = now + CheckIntervalMilliseconds;
-            _cancellationRequested = FileOperationStore.IsCancellationRequested(operationId);
+            _cancellationRequested = _readCancellation();
             return _cancellationRequested;
         }
 
         internal bool IsPauseRequested(bool force = false)
         {
-            long now = Environment.TickCount64;
+            long now = _getTimestamp();
             if (!force && now < _nextPauseCheckAt)
                 return _pauseRequested;
 
             _nextPauseCheckAt = now + CheckIntervalMilliseconds;
-            _pauseRequested = FileOperationStore.IsPauseRequested(operationId);
+            _pauseRequested = _readPause();
             return _pauseRequested;
         }
     }

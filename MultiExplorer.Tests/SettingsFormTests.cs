@@ -1,69 +1,207 @@
 namespace MultiExplorer.Tests;
 
+[Collection("OperationManager")]
 public sealed class SettingsFormTests
 {
-    [Fact]
-    public void SettingsForm_IsDpiAwareAndPreservesInitialValues()
+    [Theory]
+    [InlineData(1f, false)]
+    [InlineData(1.5f, false)]
+    [InlineData(2f, false)]
+    [InlineData(2.5f, false)]
+    [InlineData(1f, true)]
+    [InlineData(1.5f, true)]
+    [InlineData(2f, true)]
+    [InlineData(2.5f, true)]
+    public void SettingsTabs_RemainReadableAtSupportedScales(float scale, bool dark)
     {
         RunOnSta(() =>
         {
-            var state = new SettingsDialogState(
-                ApplicationTheme.Dark,
-                NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT,
-                0x4B,
-                StartWithWindows: true,
-                MinimizeToTray: false,
-                QuickLookEnabled: true,
-                ConfirmFileAndFolderDeletions: false,
-                OpenExplorerWhenTabDroppedOutside: true,
-                SortFoldersWithFilesByName: true);
-            using var form = new SettingsForm(
-                state,
-                () => { });
+            ApplicationTheme previous = ThemeManager.Current;
+            try
+            {
+                ThemeManager.SetCurrent(dark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                int explorerRequests = 0;
+                using var form = new SettingsForm(new SettingsDialogState(ThemeManager.Current,
+                    0, 0, true, true, false, true, false, false, false, 100),
+                    () => explorerRequests++);
+                using var scaledFont = new Font(form.Font.FontFamily, form.Font.Size * scale);
+                form.Font = scaledFont;
+                form.Scale(new SizeF(scale, scale));
+                form.ShowInTaskbar = false;
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-30000, -30000);
+                form.Show();
+                form.FitHeightToContent();
+                var tabs = (TabControl)form.Controls.Find("tabSettings", true).Single();
+                Assert.Equal(new[] { "Explorer Options", "Performance", "Appearance", "Hotkey",
+                    "Startup and window behaviour", "Integration" },
+                    tabs.TabPages.Cast<TabPage>().Select(page => page.Text));
+                Size dialogSize = form.ClientSize;
+                for (int index = 0; index < tabs.TabCount; index++)
+                {
+                    tabs.SelectedIndex = index;
+                    form.PerformLayout();
+                    string? captures = Environment.GetEnvironmentVariable("MULTIEXPLORER_SETTINGS_CAPTURE");
+                    if (!string.IsNullOrWhiteSpace(captures) && scale is 1f or 2.5f)
+                    {
+                        Directory.CreateDirectory(captures);
+                        using var bitmap = new Bitmap(form.Width, form.Height);
+                        form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                        bitmap.Save(Path.Combine(captures, $"settings-{dark}-{scale}-{index}.png"));
+                    }
+                    TabPage page = tabs.TabPages[index];
+                    Assert.True(page.Visible, page.Name + " is hidden.");
+                    Assert.Equal(dialogSize, form.ClientSize);
+                    AssertFullyVisible(form, page);
+                    foreach (Control option in page.Controls[0].Controls)
+                    {
+                        AssertFullyVisible(form, option);
+                        Assert.True(page.ClientRectangle.Contains(
+                            page.RectangleToClient(option.RectangleToScreen(option.ClientRectangle))),
+                            option.Name + " extends beyond its tab.");
+                        if (option is CheckBox or RadioButton or Label)
+                            Assert.True(option.Height >= option.GetPreferredSize(
+                                new Size(option.Width, 0)).Height, option.Name + " clips its text.");
+                    }
+                    for (int header = 0; header < tabs.TabCount; header++)
+                    {
+                        Rectangle bounds = tabs.GetTabRect(header);
+                        Assert.True(tabs.ClientRectangle.Contains(bounds), tabs.TabPages[header].Text);
+                        int textWidth = TextRenderer.MeasureText(tabs.TabPages[header].Text,
+                            tabs.Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+                        Assert.True(bounds.Width >= textWidth,
+                            $"{tabs.TabPages[header].Text}: tab width {bounds.Width}, text width {textWidth}.");
+                    }
+                    foreach (string name in new[] { "btnSave", "btnCancel" })
+                    {
+                        var button = (RoundedButton)form.Controls.Find(name, true).Single();
+                        Assert.True(button.Visible, button.Name + " is hidden.");
+                        AssertFullyVisible(form, button);
+                        Assert.True(button.Width >= TextRenderer.MeasureText(button.Text, button.Font).Width);
+                    }
+                }
+                tabs.SelectedIndex = 0;
+                ((RoundedButton)form.Controls.Find("btnOpenExplorerOptions", true).Single()).PerformClick();
+                Assert.Equal(1, explorerRequests);
+                Assert.Equal(100, form.MaximumTabsPerPane);
+                Assert.False(form.UseFastLocalMove);
+                ((CheckBox)form.Controls.Find("chkFastLocalMove", true).Single()).Checked = true;
+                Assert.True(form.UseFastLocalMove);
+                Assert.True(form.UseFastLocalCopy);
+                ((CheckBox)form.Controls.Find("chkFastLocalCopy", true).Single()).Checked = false;
+                Assert.False(form.UseFastLocalCopy);
+                var maximum = (NumericUpDown)form.Controls.Find("nudMaximumTabsPerPane", true).Single();
+                maximum.Value = 1;
+                Assert.Equal(1, form.MaximumTabsPerPane);
+                maximum.Value = 100;
+                Assert.Equal(100, form.MaximumTabsPerPane);
+            }
+            finally { ThemeManager.SetCurrent(previous); }
+        });
+    }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void CompressedCopySwitchPreservesChoiceWhenMasterIsDisabled(bool fastCopy, bool compressedCopy)
+    {
+        RunOnSta(() =>
+        {
+            var state = new SettingsDialogState(ApplicationTheme.Light, 0, 0, false, false, false,
+                true, false, false, false, UseFastLocalCopy: fastCopy,
+                UseFastCopyForCompressedDestinations: compressedCopy);
+            using var form = new SettingsForm(state, () => { });
+            var tabs = (TabControl)form.Controls.Find("tabSettings", true).Single();
+            var performance = (TabPage)form.Controls.Find("tabPerformance", true).Single();
+            tabs.SelectedTab = performance;
+            var master = (CheckBox)form.Controls.Find("chkFastLocalCopy", true).Single();
+            var option = (CheckBox)form.Controls.Find("chkFastCompressedDestinations", true).Single();
+            Assert.Same(performance, option.Parent!.Parent);
+            Assert.Equal(fastCopy, option.Enabled);
+            Assert.Equal(compressedCopy, option.Checked);
+            Assert.Equal(compressedCopy, form.UseFastCopyForCompressedDestinations);
+            master.Checked = false;
+            Assert.False(option.Enabled);
+            Assert.Equal(compressedCopy, option.Checked);
+            master.Checked = true;
+            Assert.True(option.Enabled);
+            Assert.Equal(compressedCopy, option.Checked);
+            option.Checked = !compressedCopy;
+            Assert.Equal(!compressedCopy, form.UseFastCopyForCompressedDestinations);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void StartupNotification_RequiresAutomaticStartup(bool automaticStartup, bool notification)
+    {
+        RunOnSta(() =>
+        {
+            using var form = new SettingsForm(new SettingsDialogState(ApplicationTheme.Light,
+                0, 0, automaticStartup, true, false, true, false, false, false,
+                ShowStartupNotification: notification), () => { });
+            var automatic = (CheckBox)form.Controls.Find("chkStartWithWindows", true).Single();
+            var greeting = (CheckBox)form.Controls.Find("chkShowStartupNotification", true).Single();
+            Assert.Equal(automaticStartup, greeting.Enabled);
+            Assert.Equal(automaticStartup && notification, greeting.Checked);
+            Assert.Equal(automaticStartup && notification, form.ShowStartupNotification);
+            automatic.Checked = true;
+            Assert.True(greeting.Enabled);
+            greeting.Checked = true;
+            Assert.True(form.ShowStartupNotification);
+            automatic.Checked = false;
+            Assert.False(greeting.Enabled);
+            Assert.False(greeting.Checked);
+            Assert.False(form.ShowStartupNotification);
+            automatic.Checked = true;
+            Assert.True(greeting.Enabled);
+            Assert.False(greeting.Checked);
+            Assert.False(form.ShowStartupNotification);
+        });
+    }
+
+    [Fact]
+    public void SettingsForm_IsDpiAwareAndPreservesValuesAcrossTabs()
+    {
+        RunOnSta(() =>
+        {
+            var state = new SettingsDialogState(ApplicationTheme.Dark,
+                NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT, 0x4B,
+                StartWithWindows: true, MinimizeToTray: false, QuickLookEnabled: true,
+                ConfirmFileAndFolderDeletions: false, OpenExplorerWhenTabDroppedOutside: true,
+                SortFoldersWithFilesByName: true, UseDirect3DRendering: true,
+                MaximumTabsPerPane: 75, BrowseArchivesAsFolders: true, ShowStartupNotification: false,
+                UseFastLocalMove: true, ArchiveAppendDateTime: false);
+            using var form = new SettingsForm(state, () => { });
+            var tabs = (TabControl)form.Controls.Find("tabSettings", true).Single();
+            foreach (TabPage page in tabs.TabPages) tabs.SelectedTab = page;
             Assert.Equal(AutoScaleMode.Dpi, form.AutoScaleMode);
-            Assert.Equal(new SizeF(96F, 96F), form.AutoScaleDimensions);
+            Assert.Equal(new SizeF(form.DeviceDpi, form.DeviceDpi), form.AutoScaleDimensions);
             Assert.Equal(ApplicationTheme.Dark, form.SelectedTheme);
             Assert.Equal(state.HotkeyModifiers, form.SelectedHotkeyModifiers);
             Assert.Equal(state.HotkeyVirtualKey, form.SelectedHotkeyVirtualKey);
             Assert.True(form.StartWithWindows);
+            Assert.False(form.ShowStartupNotification);
             Assert.False(form.MinimizeToTray);
             Assert.True(form.QuickLookEnabled);
             Assert.False(form.ConfirmFileAndFolderDeletions);
             Assert.True(form.OpenExplorerWhenTabDroppedOutside);
             Assert.True(form.SortFoldersWithFilesByName);
-
-            RoundedButton openExplorer = Assert.IsType<RoundedButton>(
-                form.Controls.Find("openExplorerOptions", true).Single());
-            RoundedButton changeHotkey = Assert.IsType<RoundedButton>(
-                form.Controls.Find("changeHotkey", true).Single());
-            RoundedButton save = Assert.IsType<RoundedButton>(
-                form.Controls.Find("saveSettings", true).Single());
-            RoundedButton cancel = Assert.IsType<RoundedButton>(
-                form.Controls.Find("cancelSettings", true).Single());
-            Panel body = Assert.IsType<Panel>(
-                form.Controls.Find("settingsBody", true).Single());
-            TableLayoutPanel content = Assert.IsType<TableLayoutPanel>(
-                form.Controls.Find("settingsContent", true).Single());
-            form.FitHeightToContent();
-
-            Assert.True(content.Height <= body.ClientSize.Height,
-                $"Settings content height {content.Height} exceeds the "
-                + $"available body height {body.ClientSize.Height}.");
-            Assert.InRange(body.ClientSize.Height - content.Height, 0, 1);
-            Size originalButtonSize = openExplorer.Size;
-            form.Scale(new SizeF(1.5F, 1.5F));
-            form.FitHeightToContent();
-
-            Assert.True(openExplorer.Width > originalButtonSize.Width);
-            Assert.True(openExplorer.Height > originalButtonSize.Height);
-            Assert.True(content.Height <= body.ClientSize.Height,
-                $"Scaled settings content height {content.Height} exceeds "
-                + $"the available body height {body.ClientSize.Height}.");
-            Assert.InRange(body.ClientSize.Height - content.Height, 0, 1);
-            AssertFullyVisible(form, save);
-            AssertFullyVisible(form, cancel);
-            Assert.NotNull(changeHotkey);
+            Assert.True(form.UseDirect3DRendering);
+            Assert.True(form.BrowseArchivesAsFolders);
+            Assert.False(form.ArchiveAppendDateTime);
+            var archiveDateTime = (CheckBox)form.Controls.Find("chkArchiveAppendDateTime", true).Single();
+            archiveDateTime.Checked = true;
+            Assert.True(form.ArchiveAppendDateTime);
+            Assert.True(form.UseFastLocalMove);
+            Assert.Equal(75, form.MaximumTabsPerPane);
+            Assert.Same(form.Controls.Find("btnSave", true).Single(), form.AcceptButton);
+            Assert.Same(form.Controls.Find("btnCancel", true).Single(), form.CancelButton);
         });
     }
 
@@ -87,7 +225,7 @@ public sealed class SettingsFormTests
                 [@"C:\Data\A long report filename that exercises the DPI-aware dialog layout.txt"]);
 
             Assert.Equal(AutoScaleMode.Dpi, form.AutoScaleMode);
-            Assert.Equal(new SizeF(96F, 96F), form.AutoScaleDimensions);
+            Assert.Equal(new SizeF(form.DeviceDpi, form.DeviceDpi), form.AutoScaleDimensions);
             Assert.True(form.AutoSize);
             RoundedButton confirm = Assert.IsType<RoundedButton>(
                 form.Controls.Find("confirmDelete", true).Single());
@@ -173,6 +311,7 @@ public sealed class SettingsFormTests
         {
             try
             {
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException, threadScope: true);
                 action();
             }
             catch (Exception ex)
@@ -184,7 +323,7 @@ public sealed class SettingsFormTests
         thread.Start();
         thread.Join();
         if (failure is not null)
-            throw failure;
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     private static void AssertFullyVisible(Control ancestor, Control control)

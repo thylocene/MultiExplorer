@@ -35,7 +35,7 @@ internal static class Program
                 throw new TimeoutException(
                     "The file-operation request expired before an operation host acknowledged it.");
             stage = "Enter ShellFileOperation.Execute";
-            FileOperationState state = ShellFileOperation.Execute(request);
+            FileOperationState state = RunSingleRequest(request);
             if (state.IsTerminal)
                 FileOperationStore.RemoveTransientArtifacts(request.Id);
             return state.Status == FileOperationStatus.Completed ? 0
@@ -71,6 +71,7 @@ internal static class Program
 
         try
         {
+            ThemeManager.SetCurrent(ApplicationTheme.Light);
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -82,6 +83,28 @@ internal static class Program
         {
             mutex.ReleaseMutex();
         }
+    }
+
+    private static FileOperationState RunSingleRequest(FileOperationRequest request)
+    {
+        ThemeManager.SetCurrent(request.Theme);
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using var context = new ApplicationContext();
+        using var dispatcher = new Control();
+        _ = dispatcher.Handle;
+        FileOperationState? result = null;
+        Exception? failure = null;
+        dispatcher.BeginInvoke((MethodInvoker)(async () =>
+        {
+            try { result = await FileOperationRunner.ExecuteAsync(request, true, null); }
+            catch (Exception ex) { failure = ex; }
+            finally { context.ExitThread(); }
+        }));
+        Application.Run(context);
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        return result ?? throw new InvalidOperationException("The file operation did not produce a result.");
     }
 
     private static void TryWriteFailure(

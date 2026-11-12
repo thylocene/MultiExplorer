@@ -7,7 +7,7 @@ namespace MultiExplorer;
 /// band. Besides keeping colours consistent, this ensures Preview and Help are
 /// connected to MultiExplorer instead of non-functional legacy Shell commands.
 /// </summary>
-internal sealed class ExplorerCommandBand : ToolStrip
+internal sealed partial class ExplorerCommandBand : KeyboardToolStrip
 {
     private const char GlyphOpen = (char)0xE8E5;
     private const char GlyphNewFolder = (char)0xE948;
@@ -22,6 +22,8 @@ internal sealed class ExplorerCommandBand : ToolStrip
     private readonly List<Image> _ownedImages = [];
     private readonly List<(ToolStripItem Item, char Glyph)> _glyphItems = [];
     private readonly ToolStripButton _previewPane;
+    private readonly ToolStripButton _open;
+    private readonly Dictionary<ToolStripItem, CommandBar.Cmd> _commands = [];
     private int _glyphDpi = 96;
 
     internal event EventHandler<CommandBar.Cmd>? CommandIssued;
@@ -29,6 +31,7 @@ internal sealed class ExplorerCommandBand : ToolStrip
 
     internal ExplorerCommandBand()
     {
+        AccessibleName = "Folder commands";
         GripStyle = ToolStripGripStyle.Hidden;
         AutoSize = false;
         Dock = DockStyle.None;
@@ -47,30 +50,38 @@ internal sealed class ExplorerCommandBand : ToolStrip
         AddCommand(organize, "Copy as path", CommandBar.Cmd.CopyPaths,
             CommandBar.CopyPathsShortcutText);
         AddCommand(organize, "Paste", CommandBar.Cmd.Paste, "Ctrl+V");
+        AddCommand(organize, "Undo", CommandBar.Cmd.Undo, "Ctrl+Z");
+        AddCommand(organize, "Redo", CommandBar.Cmd.Redo, "Ctrl+Y");
         organize.DropDownItems.Add(new ToolStripSeparator());
         AddCommand(organize, "Rename", CommandBar.Cmd.Rename, "F2");
         AddCommand(organize, "Delete", CommandBar.Cmd.Delete, "Del");
         organize.DropDownItems.Add(new ToolStripSeparator());
         AddCommand(organize, "Select all", CommandBar.Cmd.SelectAll, "Ctrl+A");
+        AddCommand(organize, "Select none", CommandBar.Cmd.SelectNone, "Ctrl+D");
+        AddCommand(organize, "Invert selection", CommandBar.Cmd.InvertSelection,
+            "Ctrl+I");
+        organize.DropDownItems.Add(new ToolStripSeparator());
         AddCommand(organize, "Properties", CommandBar.Cmd.Properties, "Alt+Enter");
 
         ToolStripButton open = CreateButton(GlyphOpen, "Open", "Open selected item");
+        _open = open;
         open.Click += (_, _) => OpenRequested?.Invoke(this, EventArgs.Empty);
 
         ToolStripButton newFolder = CreateButton(
             GlyphNewFolder, "New folder", "Create a new folder");
         newFolder.Click += (_, _) => RaiseCommand(CommandBar.Cmd.NewFolder);
+        _commands.Add(newFolder, CommandBar.Cmd.NewFolder);
 
         ToolStripButton help = CreateButton(
             GlyphHelp, string.Empty, "MultiExplorer help (F1)");
         help.DisplayStyle = ToolStripItemDisplayStyle.Image;
-        help.Alignment = ToolStripItemAlignment.Right;
+        help.Alignment = ToolStripItemAlignment.Left;
         help.Click += (_, _) => RaiseCommand(CommandBar.Cmd.Help);
 
         _previewPane = CreateButton(
             GlyphPreviewPane, string.Empty, "Toggle preview pane");
         _previewPane.DisplayStyle = ToolStripItemDisplayStyle.Image;
-        _previewPane.Alignment = ToolStripItemAlignment.Right;
+        _previewPane.Alignment = ToolStripItemAlignment.Left;
         _previewPane.Click += (_, _) => RaiseCommand(CommandBar.Cmd.TogglePreviewPane);
 
         Items.AddRange([
@@ -79,10 +90,11 @@ internal sealed class ExplorerCommandBand : ToolStrip
             open,
             new ToolStripSeparator(),
             newFolder,
-            help,
             _previewPane,
+            help,
         ]);
 
+        InitializeComponent();
         ApplyTheme();
     }
 
@@ -91,6 +103,22 @@ internal sealed class ExplorerCommandBand : ToolStrip
         if (_previewPane.Checked == visible) return;
         _previewPane.Checked = visible;
         _previewPane.Invalidate();
+    }
+
+    internal void UpdateCommandState(PaneCommandState state)
+    {
+        _open.Enabled = state.CanOpen;
+        foreach (var (item, command) in _commands)
+            item.Enabled = state.IsEnabled(command);
+    }
+
+    internal void SetHistoryText(ShellHistoryState state)
+    {
+        foreach (var (item, command) in _commands)
+        {
+            if (command == CommandBar.Cmd.Undo) item.Text = state.Undo.Text;
+            else if (command == CommandBar.Cmd.Redo) item.Text = state.Redo.Text;
+        }
     }
 
     internal void ApplyTheme()
@@ -104,12 +132,14 @@ internal sealed class ExplorerCommandBand : ToolStrip
         Invalidate(true);
     }
 
-    internal void ApplyDpi(int dpi)
+    internal void ApplyDpi(int dpi, int? bandHeight = null)
     {
         int effectiveDpi = Math.Max(96, dpi);
         if (effectiveDpi != _glyphDpi)
             RecreateGlyphs(effectiveDpi);
-        Height = Math.Max(1, 39 * effectiveDpi / 96);
+        // Positioning supplies the native band height directly so a repeated
+        // layout never briefly shrinks the cover to the default toolbar height.
+        Height = Math.Max(1, bandHeight ?? 39 * effectiveDpi / 96);
         ImageScalingSize = new Size(
             Math.Max(16, 18 * effectiveDpi / 96),
             Math.Max(16, 18 * effectiveDpi / 96));
@@ -131,6 +161,7 @@ internal sealed class ExplorerCommandBand : ToolStrip
     {
         var button = new ToolStripButton
         {
+            AccessibleName = toolTip,
             Image = CreateGlyph(glyph, _glyphDpi),
             Text = text,
             ToolTipText = toolTip,
@@ -153,6 +184,7 @@ internal sealed class ExplorerCommandBand : ToolStrip
             ShortcutKeyDisplayString = shortcut,
         };
         item.Click += (_, _) => RaiseCommand(command);
+        _commands.Add(item, command);
         parent.DropDownItems.Add(item);
     }
 

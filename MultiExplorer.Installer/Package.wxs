@@ -151,6 +151,45 @@
       <Directory Id="LocalProgramsDir" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="MultiExplorer">
           <Directory Id="IDENTITYASSETSFOLDER" Name="Assets" />
+          <Directory Id="THIRDPARTYFOLDER" Name="ThirdParty">
+            <Directory Id="SEVENZIPFOLDER" Name="7-Zip">
+              <Directory Id="SEVENZIPDOCFOLDER" Name="DOC" />
+              <Directory Id="SEVENZIPX64FOLDER" Name="x64" />
+            </Directory>
+          </Directory>
+
+          <!--
+            Version 1.8.20 shipped .NET 9 copies of System.Text.Json and
+            System.Text.Encodings.Web (pulled in transitively by SharpGen.Runtime
+            for Vortice) into this shared folder, which silently broke the
+            .NET 8 operation host at runtime. Windows Installer keeps an
+            existing file whenever its file version is higher than the incoming
+            one, so a plain upgrade preserves those newer, broken assemblies
+            and the fix never reaches an affected machine. Delete the three
+            framework assembly names explicitly before InstallFiles so the
+            fixed runtime pack copies always take their place. Every payload
+            ships all three assemblies, so removal is always followed by a
+            reinstall; the action is transactional and rolls back with the
+            rest of the install.
+          -->
+          <Component Id="RemovePoisonedRuntimeAssemblies"
+                     Guid="{35F8E9C1-EC51-4A95-B1A3-25A5C31F9BA5}">
+            <RemoveFile Id="RemoveStaleSystemTextJson"
+                        Name="System.Text.Json.dll"
+                        On="install" />
+            <RemoveFile Id="RemoveStaleEncodingsWeb"
+                        Name="System.Text.Encodings.Web.dll"
+                        On="install" />
+            <RemoveFile Id="RemoveStalePipelines"
+                        Name="System.IO.Pipelines.dll"
+                        On="install" />
+            <RegistryValue Root="HKCU"
+                           Key="Software\MultiExplorer"
+                           Name="RuntimeAssemblyCleanup"
+                           Type="integer"
+                           Value="1"
+                           KeyPath="yes" />
+          </Component>
 
           <Component Id="MainExe" Guid="{802E9B3B-9AAA-41A8-AF21-CB895645D4C1}">
             <File Id="MultiExplorerExe"
@@ -179,6 +218,7 @@
             -->
             <util:RemoveFolderEx Id="RemoveInstallFolderEx" On="uninstall" Property="PREVIOUSINSTALLPATH" />
             <RemoveFolder Id="RemoveInstallFolder"    Directory="INSTALLFOLDER"    On="uninstall" />
+            <RemoveFolder Id="RemoveThirdPartyFolder" Directory="THIRDPARTYFOLDER" On="uninstall" />
             <RemoveFolder Id="RemoveLocalProgramsDir" Directory="LocalProgramsDir" On="uninstall" />
             <RegistryValue Root="HKCU"
                            Key="Software\MultiExplorer"
@@ -229,6 +269,7 @@
 
     <Feature Id="Main">
       <ComponentRef Id="MainExe" />
+      <ComponentRef Id="RemovePoisonedRuntimeAssemblies" />
       <ComponentGroupRef Id="PublishedRuntimeFiles" />
       <ComponentRef Id="DesktopShortcut" />
       <ComponentRef Id="StartMenuShortcut" />
@@ -250,6 +291,13 @@
       be unavailable because of the Windows version, service state, or enterprise
       policy, so registration and cleanup failures must not roll back installation
       or prevent uninstallation. WixQuietExec still writes failures to an MSI log.
+
+      The Install action is a clean re-registration: the script removes any
+      existing MultiExplorer.Identity registration before adding, because
+      Add-AppxPackage refuses to reinstall a registered package of the same
+      identity version (0x80073CFB). Without the remove-first step, a repair or
+      same-version upgrade silently left the old registration in place while the
+      binaries were replaced, and Windows kept showing its "select Repair" error.
     -->
     <CustomAction Id="SetRegisterIdentityCommand"
                   Property="RegisterIdentityPackage"
@@ -309,7 +357,7 @@
            2. InstallDirDlg    — destination folder (default per-user path)
            3. VerifyReadyDlg   — ready to install
            4. ProgressDlg      — progress (automatic)
-           5. ExitDialog       — success/failure + optional launch checkbox
+           5. MultiExplorerExitDialog — success + optional launch checkbox
          ════════════════════════════════════════════════════════════════ -->
 
     <!-- RTF file shown in the LicenseAgreementDlg -->
@@ -339,6 +387,24 @@
     <CustomActionRef Id="Wix4ShellExec_X86" />
 
     <UI>
+      <!-- Standard action messages are needed as well as the ActionData
+           subscription on ProgressDlg so Windows Installer can format filenames. -->
+      <ProgressText Action="InstallFiles" Message="Adding files..."
+                    Template="Adding file: [1]   Folder: [9]" />
+      <ProgressText Action="RemoveFiles" Message="Removing files..."
+                    Template="Removing file: [1]   Folder: [9]" />
+      <ProgressText Action="DuplicateFiles" Message="Copying files..."
+                    Template="Copying file: [1]   Folder: [9]" />
+      <ProgressText Action="RemoveExistingProducts" Message="Removing the previous version..." />
+      <ProgressText Action="InstallValidate" Message="Checking the installation..." />
+      <ProgressText Action="InstallInitialize" Message="Preparing installation changes..." />
+      <ProgressText Action="InstallFinalize" Message="Finishing installation changes..." />
+      <ProgressText Action="WriteRegistryValues" Message="Updating Windows registration..." />
+      <ProgressText Action="RemoveRegistryValues" Message="Removing Windows registration..." />
+      <ProgressText Action="CreateShortcuts" Message="Creating shortcuts..." />
+      <ProgressText Action="RemoveShortcuts" Message="Removing shortcuts..." />
+      <ProgressText Action="RegisterProduct" Message="Registering the installed application..." />
+      <ProgressText Action="PublishProduct" Message="Updating installed application information..." />
       <!--
         Windows Installer leaves the previous action description on ProgressDlg
         when a custom action has no ActionText row. Give the actions that can take
@@ -361,6 +427,66 @@
       <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
       <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
       <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <!-- Own the success dialog because WixUI's stock launch checkbox is hidden
+           whenever Installed is set, including repairs after closing the app. -->
+      <Dialog Id="MultiExplorerExitDialog"
+              Width="370"
+              Height="270"
+              Title="[ProductName] Setup">
+        <Control Id="Finish"
+                 Type="PushButton"
+                 X="236" Y="243" Width="56" Height="17"
+                 Default="yes"
+                 Cancel="yes"
+                 Text="&amp;Finish" />
+        <Control Id="Cancel"
+                 Type="PushButton"
+                 X="304" Y="243" Width="56" Height="17"
+                 Disabled="yes"
+                 Text="Cancel" />
+        <Control Id="Bitmap"
+                 Type="Bitmap"
+                 X="0" Y="0" Width="370" Height="234"
+                 Disabled="yes"
+                 Text="WixUI_Bmp_Dialog" />
+        <Control Id="Back"
+                 Type="PushButton"
+                 X="180" Y="243" Width="56" Height="17"
+                 Disabled="yes"
+                 Text="&amp;Back" />
+        <Control Id="OptionalCheckBox"
+                 Type="CheckBox"
+                 X="135" Y="190" Width="220" Height="40"
+                 Hidden="yes"
+                 Property="WIXUI_EXITDIALOGOPTIONALCHECKBOX"
+                 CheckBoxValue="1"
+                 Text="[WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT]"
+                 ShowCondition="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT AND NOT REMOVE~=&quot;ALL&quot;" />
+        <Control Id="Description"
+                 Type="Text"
+                 X="135" Y="70" Width="220" Height="40"
+                 Transparent="yes"
+                 NoPrefix="yes"
+                 Text="Click the Finish button to exit the Setup Wizard." />
+        <Control Id="Title"
+                 Type="Text"
+                 X="135" Y="20" Width="220" Height="60"
+                 Transparent="yes"
+                 NoPrefix="yes"
+                 Text="{\WixUI_Font_Bigger}Completed the [ProductName] Setup Wizard" />
+        <Control Id="BottomLine"
+                 Type="Line"
+                 X="0" Y="234" Width="370" Height="0" />
+        <Control Id="OptionalText"
+                 Type="Text"
+                 X="135" Y="110" Width="220" Height="80"
+                 Hidden="yes"
+                 Transparent="yes"
+                 NoPrefix="yes"
+                 Text="[WIXUI_EXITDIALOGOPTIONALTEXT]"
+                 ShowCondition="WIXUI_EXITDIALOGOPTIONALTEXT AND NOT Installed" />
+      </Dialog>
 
       <Dialog Id="ReleaseNotesDlg"
               Width="370"
@@ -559,8 +685,8 @@
       <!--
         This project owns the WixUI_InstallDir navigation so downgrade and explicit
         maintenance entry points can be routed through ExistingVersionDlg. Normal
-        upgrades proceed through the standard setup flow. The dialog definitions
-        themselves still come from WixToolset.UI.
+        upgrades proceed through the standard setup flow. The remaining standard
+        dialog definitions come from WixToolset.UI.
       -->
       <DialogRef Id="BrowseDlg" />
       <DialogRef Id="DiskCostDlg" />
@@ -573,7 +699,7 @@
       <DialogRef Id="ResumeDlg" />
       <DialogRef Id="UserExit" />
 
-      <Publish Dialog="ExitDialog"
+      <Publish Dialog="MultiExplorerExitDialog"
                Control="Finish"
                Event="EndDialog"
                Value="Return"
@@ -703,14 +829,15 @@
       <!--
         Wire Finish button → native ShellExecute action when the checkbox is ticked.
         Condition attribute replaces WiX v3 inner text on <Publish>.
-        "NOT Installed" confines the launch to fresh installs.
+        Offer the same choice after installs, upgrades and repairs, including
+        when setup closed the running application. Never launch after removal.
       -->
-      <Publish Dialog="ExitDialog"
+      <Publish Dialog="MultiExplorerExitDialog"
                Control="Finish"
                Event="DoAction"
                Value="Wix4ShellExec_X86"
                Order="1"
-               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT REMOVE~=&quot;ALL&quot;" />
     </UI>
 
     <!-- CloseApplication normally runs only immediately before InstallFiles,
@@ -718,6 +845,7 @@
          pass after AppSearch and show the purpose-built choice before costing and
          the regular welcome/maintenance dialogs. -->
     <InstallUISequence>
+      <Show Dialog="MultiExplorerExitDialog" OnExit="success" />
       <Custom Action="Wix4CloseApplications_X86"
               After="AppSearch"
               Condition="VersionNT &gt; 400" />
@@ -725,6 +853,10 @@
             After="Wix4CloseApplications_X86"
             Condition="MULTIEXPLORER_RUNNING" />
     </InstallUISequence>
+
+    <AdminUISequence>
+      <Show Dialog="MultiExplorerExitDialog" OnExit="success" />
+    </AdminUISequence>
 
     <UIRef Id="WixUI_Common" />
 

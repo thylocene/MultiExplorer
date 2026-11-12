@@ -3,241 +3,41 @@ using System.Text;
 
 namespace MultiExplorer;
 
-internal sealed class FolderCompareDialog : Form
+internal sealed partial class FolderCompareDialog : Form
 {
-    private const int MaximumDisplayedMatches = 1000;
     private const int RelativePathColumnIndex = 0;
-    private const int SuggestedActionColumnIndex = 4;
-    private const int ChosenActionColumnIndex = 5;
-    private readonly string _leftRoot;
-    private readonly string _rightRoot;
-    private readonly Func<FileOperationKind, IEnumerable<string>, string?, Guid?>
+    private const int ActionColumnIndex = 4;
+    private const int LeftChecksumColumnIndex = 5;
+    private const int RightChecksumColumnIndex = 6;
+    private readonly Func<FileOperationKind, IEnumerable<string>, string?, Task<Guid?>>
         _startOperation;
-    private readonly DataGridView _grid;
-    private readonly Label _status;
-    private readonly RoundedButton _suggested;
-    private readonly RoundedButton _skipAll;
-    private readonly RoundedButton _rescan;
-    private readonly RoundedButton _apply;
+    private readonly Func<IReadOnlyList<FileOperationCopyItem>, Task<Guid?>> _startCopyBatch;
+    private readonly Font _warningStatusFont;
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private FolderComparisonResult? _comparison;
     private CancellationTokenSource? _scanCancellation;
     private bool _updatingRows;
 
     internal FolderCompareDialog(string leftRoot, string rightRoot,
-        Func<FileOperationKind, IEnumerable<string>, string?, Guid?>
-            startOperation)
+        Func<FileOperationKind, IEnumerable<string>, string?, Task<Guid?>>
+            startOperation,
+        Func<IReadOnlyList<FileOperationCopyItem>, Task<Guid?>> startCopyBatch)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leftRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(rightRoot);
         ArgumentNullException.ThrowIfNull(startOperation);
-        _leftRoot = leftRoot;
-        _rightRoot = rightRoot;
+        ArgumentNullException.ThrowIfNull(startCopyBatch);
         _startOperation = startOperation;
+        _startCopyBatch = startCopyBatch;
 
-        SuspendLayout();
-        Text = "Compare panes";
-        StartPosition = FormStartPosition.CenterParent;
-        ShowInTaskbar = false;
-        MinimumSize = new Size(850, 480);
-        ClientSize = new Size(1100, 650);
-        Font = SystemFonts.MessageBoxFont;
-
-        var layout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(18),
-            ColumnCount = 1,
-            RowCount = 5,
-        };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var paths = new Label
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            Text = $"Left:  {_leftRoot}{Environment.NewLine}Right: {_rightRoot}",
-            Margin = new Padding(0, 0, 0, 10),
-        };
-        var explanation = new Label
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            Text = "Suggestions copy missing items or files newer by over 2 seconds, even when sizes differ. Chosen actions start with suggestions. Includes subfolders; contents are not hashed; links cannot sync.",
-            Margin = new Padding(0, 0, 0, 12),
-        };
-
-        var actions = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Margin = new Padding(0, 0, 0, 10),
-        };
-        _suggested = new RoundedButton
-        {
-            Name = "compareSelectSuggested",
-            Text = "Restore suggestions",
-            AutoSize = true,
-            MinimumSize = new Size(190, 38),
-        };
-        _skipAll = new RoundedButton
-        {
-            Name = "compareSkipAll",
-            Text = "Skip all",
-            AutoSize = true,
-            MinimumSize = new Size(110, 38),
-        };
-        _rescan = new RoundedButton
-        {
-            Name = "compareAgain",
-            Text = "Compare again",
-            AutoSize = true,
-            MinimumSize = new Size(135, 38),
-        };
-        _suggested.Click += (_, _) => SelectSuggested();
-        _skipAll.Click += (_, _) => SetAllActions(FolderSyncAction.Skip);
-        _rescan.Click += async (_, _) => await ScanAsync();
-        actions.Controls.AddRange([_suggested, _skipAll, _rescan]);
-
-        _grid = new DataGridView
-        {
-            Name = "comparisonGrid",
-            Dock = DockStyle.Fill,
-            AllowUserToAddRows = false,
-            AllowUserToDeleteRows = false,
-            AllowUserToResizeRows = false,
-            MultiSelect = false,
-            RowHeadersVisible = false,
-            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None,
-            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
-            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            EditMode = DataGridViewEditMode.EditOnEnter,
-            Margin = new Padding(0, 0, 0, 12),
-        };
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            HeaderText = "Relative path", ReadOnly = true,
-            SortMode = DataGridViewColumnSortMode.Automatic,
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-            FillWeight = 26,
-        });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            HeaderText = "Difference", ReadOnly = true,
-            SortMode = DataGridViewColumnSortMode.Automatic,
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, FillWeight = 14,
-        });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            HeaderText = "Left", ReadOnly = true,
-            SortMode = DataGridViewColumnSortMode.Automatic,
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, FillWeight = 15,
-        });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            HeaderText = "Right", ReadOnly = true,
-            SortMode = DataGridViewColumnSortMode.Automatic,
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, FillWeight = 15,
-        });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            HeaderText = "Suggested action", ReadOnly = true,
-            SortMode = DataGridViewColumnSortMode.Automatic,
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, FillWeight = 15,
-        });
-        _grid.Columns.Add(new DataGridViewComboBoxColumn
-        {
-            HeaderText = "Chosen action",
-            SortMode = DataGridViewColumnSortMode.Automatic,
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, FillWeight = 15,
-            FlatStyle = FlatStyle.Flat,
-        });
-        _grid.CellPainting += OnGridCellPainting;
-        _grid.Sorted += (_, _) => _grid.Invalidate();
-        _grid.CurrentCellDirtyStateChanged += (_, _) =>
-        {
-            if (_grid.IsCurrentCellDirty)
-                _grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
-        };
-        _grid.CellValueChanged += (_, e) =>
-        {
-            if (e.ColumnIndex == ChosenActionColumnIndex && !_updatingRows)
-                UpdateStatus();
-        };
-
-        var footer = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            ColumnCount = 3,
-        };
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        _status = new Label
-        {
-            Name = "comparisonStatus",
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            TextAlign = ContentAlignment.MiddleLeft,
-            Text = "Waiting to compare...",
-            Margin = new Padding(0, 0, 10, 0),
-        };
-        _apply = new RoundedButton
-        {
-            Name = "compareReviewActions",
-            Text = "Review actions...",
-            AutoSize = true,
-            MinimumSize = new Size(150, 38),
-            Anchor = AnchorStyles.Right,
-            Margin = new Padding(0, 3, 0, 3),
-        };
-        var close = new RoundedButton
-        {
-            Name = "compareClose",
-            Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel,
-            MinimumSize = new Size(110, 38),
-            Anchor = AnchorStyles.Right,
-            Margin = new Padding(8, 3, 0, 3),
-        };
-        _apply.Click += async (_, _) => await ApplyAsync();
-        footer.Controls.Add(_status, 0, 0);
-        footer.Controls.Add(_apply, 1, 0);
-        footer.Controls.Add(close, 2, 0);
-
-        layout.Controls.Add(paths, 0, 0);
-        layout.Controls.Add(explanation, 0, 1);
-        layout.Controls.Add(actions, 0, 2);
-        layout.Controls.Add(_grid, 0, 3);
-        layout.Controls.Add(footer, 0, 4);
-        Controls.Add(layout);
-        CancelButton = close;
-        AutoScaleDimensions = new SizeF(96f, 96f);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        InitializeComponent();
+        _warningStatusFont = new Font(_status.Font, _status.Font.Style | FontStyle.Bold);
+        _leftPath.Text = leftRoot;
+        _rightPath.Text = rightRoot;
         ThemeManager.ApplyTo(this);
         ApplyGridTheme();
         UpdateGridMetrics();
         SetBusy(true);
-        Shown += async (_, _) =>
-        {
-            UpdateGridMetrics();
-            ThemeManager.ApplyNativeWindow(Handle);
-            await ScanAsync();
-        };
-        FormClosing += (_, _) =>
-        {
-            _scanCancellation?.Cancel();
-            _lifetimeCancellation.Cancel();
-        };
-        Disposed += (_, _) => _lifetimeCancellation.Dispose();
-        ResumeLayout(performLayout: true);
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -258,19 +58,76 @@ internal sealed class FolderCompareDialog : Form
             row.Height = rowHeight;
     }
 
+    private void SetChecksumColumnsVisible(bool visible)
+    {
+        _grid.Columns[LeftChecksumColumnIndex].Visible = visible;
+        _grid.Columns[RightChecksumColumnIndex].Visible = visible;
+    }
+
+    private void BrowseForFolder(TextBox pathBox, string description)
+    {
+        ArgumentNullException.ThrowIfNull(pathBox);
+        string currentPath = pathBox.Text.Trim();
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = description,
+            UseDescriptionForTitle = true,
+            InitialDirectory = currentPath,
+            SelectedPath = currentPath,
+        };
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            pathBox.Text = dialog.SelectedPath;
+    }
+
+    private void InvalidateComparison(string message = "Folders changed. Select Compare again to see the results.")
+    {
+        _comparison = null;
+        _differenceCounts.Clear();
+        _grid.Rows.Clear();
+        SetChecksumColumnsVisible(_compareChecksums.Checked);
+        if (FolderComparisonService.AreRootsOverlapping(
+                _leftPath.Text, _rightPath.Text))
+            ShowComparisonWarning(FolderComparisonService.OverlappingRootsMessage);
+        else
+        {
+            _status.ForeColor = ThemeManager.Text;
+            _status.ResetFont();
+            _status.Text = message;
+        }
+        SetBusy(false);
+    }
+
+    private void ShowComparisonWarning(string message)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        _status.ForeColor = ThemeManager.IsDark
+            ? Color.FromArgb(255, 198, 198)
+            : Color.FromArgb(140, 24, 36);
+        _status.Font = _warningStatusFont;
+        _status.Text = $"⚠️ {message}";
+    }
+
     private async Task ScanAsync()
     {
         if (_scanCancellation is not null) return;
+        string leftRoot = _leftPath.Text.Trim();
+        string rightRoot = _rightPath.Text.Trim();
         using var cancellation = new CancellationTokenSource();
         _scanCancellation = cancellation;
         _comparison = null;
         _grid.Rows.Clear();
         SetBusy(true);
-        _status.Text = "Comparing folders...";
+        _status.ForeColor = ThemeManager.Text;
+        _status.ResetFont();
+        _status.Text = _compareChecksums.Checked
+            ? "Comparing folders and SHA-256 file checksums..."
+            : "Comparing folders...";
         try
         {
+            if (leftRoot.Length == 0 || rightRoot.Length == 0)
+                throw new ArgumentException("Choose a folder for both left and right.");
             FolderComparisonResult result = await FolderComparisonService.CompareAsync(
-                _leftRoot, _rightRoot, cancellation.Token);
+                leftRoot, rightRoot, cancellation.Token, compareChecksums: _compareChecksums.Checked);
             if (IsDisposed || cancellation.IsCancellationRequested) return;
             ShowComparisonResult(result);
         }
@@ -284,7 +141,7 @@ internal sealed class FolderCompareDialog : Form
             AppLog.Debug(ex, nameof(FolderCompareDialog),
                 "Could not compare both folders completely.");
             if (!IsDisposed)
-                _status.Text = $"Comparison stopped: {ex.Message}";
+                ShowComparisonWarning(ex.Message);
         }
         finally
         {
@@ -297,17 +154,16 @@ internal sealed class FolderCompareDialog : Form
     {
         ArgumentNullException.ThrowIfNull(result);
         _comparison = result;
+        _status.ForeColor = ThemeManager.Text;
+        _status.ResetFont();
         _grid.Rows.Clear();
         _grid.SuspendLayout();
         _updatingRows = true;
         try
         {
-            foreach (FolderDifference difference in result.Differences)
+            SetChecksumColumnsVisible(result.ComparedChecksums);
+            foreach (FolderDifference difference in FolderComparisonService.GetItemsForActions(result))
                 AddDifferenceRow(difference);
-            foreach ((FolderItemSnapshot left, FolderItemSnapshot right)
-                     in FolderComparisonService.GetMatchingFiles(result,
-                         MaximumDisplayedMatches))
-                AddMatchingRow(left, right);
             if (_grid.Rows.Count > 1)
                 _grid.Sort(_grid.Columns[RelativePathColumnIndex],
                     ListSortDirection.Ascending);
@@ -317,7 +173,8 @@ internal sealed class FolderCompareDialog : Form
             _updatingRows = false;
             _grid.ResumeLayout();
         }
-        UpdateStatus();
+        UpdateDifferenceCounts();
+        ApplyDifferenceFilter();
         SetBusy(false);
     }
 
@@ -325,62 +182,68 @@ internal sealed class FolderCompareDialog : Form
     {
         int index = _grid.Rows.Add(
             difference.RelativePath,
-            DifferenceLabel(difference.Kind),
+            difference.Kind == FolderDifferenceKind.Same
+                ? _comparison?.ComparedChecksums == true ? "Same contents" : "Same size/time"
+                : DifferenceLabel(difference.Kind),
             ItemLabel(difference.Left),
             ItemLabel(difference.Right));
         DataGridViewRow row = _grid.Rows[index];
         row.Tag = difference;
-        FolderSyncAction suggestedAction = difference.SuggestedAction;
-        row.Cells[SuggestedActionColumnIndex].Value =
-            ActionLabel(suggestedAction);
-        var actionCell = (DataGridViewComboBoxCell)row.Cells[ChosenActionColumnIndex];
+        SetChecksumCell(row.Cells[LeftChecksumColumnIndex], difference.Left);
+        SetChecksumCell(row.Cells[RightChecksumColumnIndex], difference.Right);
+        var actionCell = (DataGridViewComboBoxCell)row.Cells[ActionColumnIndex];
+        if (difference.Left?.IsDirectory == true || difference.Right?.IsDirectory == true)
+            actionCell.ToolTipText = "Skip also skips every file and subfolder below this folder.";
         foreach (FolderSyncAction action in Enum.GetValues<FolderSyncAction>())
         {
             if (difference.Allows(action))
                 actionCell.Items.Add(ActionLabel(action));
         }
-        actionCell.Value = ActionLabel(suggestedAction);
+        actionCell.Value = ActionLabel(difference.SuggestedAction);
     }
 
-    private void AddMatchingRow(FolderItemSnapshot left,
-        FolderItemSnapshot right)
+    private static void SetChecksumCell(DataGridViewCell cell, FolderItemSnapshot? item)
     {
-        int index = _grid.Rows.Add(left.RelativePath, "Same size/time",
-            ItemLabel(left), ItemLabel(right));
-        DataGridViewRow row = _grid.Rows[index];
-        row.ReadOnly = true;
-        row.DefaultCellStyle.ForeColor = ThemeManager.MutedText;
-    }
-
-    private void SelectSuggested()
-    {
-        _updatingRows = true;
-        try
-        {
-            foreach (DataGridViewRow row in _grid.Rows)
-            {
-                if (row.Tag is FolderDifference difference)
-                    row.Cells[ChosenActionColumnIndex].Value =
-                        ActionLabel(difference.SuggestedAction);
-            }
-        }
-        finally { _updatingRows = false; }
-        UpdateStatus();
+        string checksum = item is { IsDirectory: false, IsReparsePoint: false, Checksum: { } value }
+            ? value : "—";
+        cell.Value = checksum;
+        cell.ToolTipText = checksum;
     }
 
     private void SetAllActions(FolderSyncAction action)
     {
+        _grid.EndEdit();
         _updatingRows = true;
         try
         {
             foreach (DataGridViewRow row in _grid.Rows)
             {
-                if (row.Tag is FolderDifference)
-                    row.Cells[ChosenActionColumnIndex].Value = ActionLabel(action);
+                if (row.Visible && row.Tag is FolderDifference difference)
+                    row.Cells[ActionColumnIndex].Value = ActionLabel(
+                        difference.Allows(action) ? action : FolderSyncAction.Skip);
             }
         }
         finally { _updatingRows = false; }
+        ApplyFolderSkipsToRows();
         UpdateStatus();
+    }
+
+    private void ApplyFolderSkipsToRows()
+    {
+        DataGridViewRow[] rows = _grid.Rows.Cast<DataGridViewRow>()
+            .Where(static row => row.Tag is FolderDifference).ToArray();
+        FolderSyncSelection[] selections = rows.Select(row => new FolderSyncSelection(
+            (FolderDifference)row.Tag!, ParseAction(Convert.ToString(row.Cells[ActionColumnIndex].Value))))
+            .ToArray();
+        IReadOnlyList<FolderSyncSelection> effective = FolderComparisonService.ApplyFolderSkips(selections);
+        _updatingRows = true;
+        try
+        {
+            for (int index = 0; index < rows.Length; index++)
+                if (selections[index].Action != effective[index].Action)
+                    rows[index].Cells[ActionColumnIndex].Value = ActionLabel(effective[index].Action);
+        }
+        finally { _updatingRows = false; }
     }
 
     private void UpdateStatus()
@@ -389,9 +252,11 @@ internal sealed class FolderCompareDialog : Form
             selection.Action != FolderSyncAction.Skip);
         _status.Text = _comparison is { } comparison
             ? FormatComparisonStatus(comparison, selected,
-                _grid.Rows.Count - comparison.Differences.Count)
+                _grid.Rows.Cast<DataGridViewRow>().Count(static row => row.Visible
+                    && row.Tag is FolderDifference { Kind: FolderDifferenceKind.Same }))
             : "Comparison has not completed.";
-        _apply.Enabled = _comparison is not null && selected > 0;
+        UpdateDifferenceFilterControls();
+        UpdateActionAvailability();
     }
 
     internal static string FormatComparisonStatus(
@@ -409,9 +274,12 @@ internal sealed class FolderCompareDialog : Form
             ? $"{displayedMatches:N0} matches shown; "
             : string.Empty;
         if (comparison.Differences.Count == 0)
+        {
+            string selection = selectedActions > 0 ? $"; {selectedActions:N0} selected." : ".";
             return leftFiles == rightFiles
-                ? $"Compared {leftFiles:N0} files per pane; {matches}no differences."
-                : $"Compared {leftFiles:N0} left / {rightFiles:N0} right files; {matches}no differences.";
+                ? $"Compared {leftFiles:N0} files per pane; {matches}no differences{selection}"
+                : $"Compared {leftFiles:N0} left / {rightFiles:N0} right files; {matches}no differences{selection}";
+        }
 
         string differenceLabel = comparison.Differences.Count == 1
             ? "difference" : "differences";
@@ -422,11 +290,11 @@ internal sealed class FolderCompareDialog : Form
     private IReadOnlyList<FolderSyncSelection> GetSelections()
     {
         return _grid.Rows.Cast<DataGridViewRow>()
-            .Where(static row => row.Tag is FolderDifference)
+            .Where(static row => row.Visible && row.Tag is FolderDifference)
             .Select(row => new FolderSyncSelection(
                 (FolderDifference)row.Tag!,
                 ParseAction(Convert.ToString(
-                    row.Cells[ChosenActionColumnIndex].Value))))
+                    row.Cells[ActionColumnIndex].Value))))
             .ToArray();
     }
 
@@ -492,30 +360,16 @@ internal sealed class FolderCompareDialog : Form
             .Select(static item => item.SourcePath)
             .ToArray();
         if (deletions.Length > 0
-            && _startOperation(FileOperationKind.Delete, deletions, null) is null)
+            && await _startOperation(FileOperationKind.Delete, deletions, null) is null)
         {
             _status.Text = "Delete operation was not started; no copy operations were started.";
             SetBusy(false);
             return;
         }
 
-        int started = deletions.Length > 0 ? 1 : 0;
-        int failed = 0;
-        foreach (IGrouping<string, FolderSyncPlanItem> group in plan
-                     .Where(static item => item.DestinationDirectory is not null)
-                     .GroupBy(static item => item.DestinationDirectory!,
-                         StringComparer.OrdinalIgnoreCase))
+        if (!await StartCopiesAsync(plan))
         {
-            if (_startOperation(FileOperationKind.Copy,
-                    group.Select(static item => item.SourcePath), group.Key) is null)
-                failed++;
-            else
-                started++;
-        }
-
-        if (failed > 0)
-        {
-            _status.Text = $"Started {started} operation groups; {failed} could not start. Check the log, then compare again.";
+            _status.Text = "The copy operation could not start. Check the log, then compare again.";
             SetBusy(false);
             return;
         }
@@ -523,19 +377,34 @@ internal sealed class FolderCompareDialog : Form
         Close();
     }
 
+    internal async Task<bool> StartCopiesAsync(IReadOnlyList<FolderSyncPlanItem> plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        FileOperationCopyItem[] copies = plan
+            .Where(static item => item.DestinationDirectory is not null)
+            .Select(static item => new FileOperationCopyItem(item.SourcePath, item.DestinationDirectory!))
+            .ToArray();
+        return copies.Length == 0 || await _startCopyBatch(copies) is not null;
+    }
+
     private void SetBusy(bool busy)
     {
-        _suggested.Enabled = !busy && _comparison?.Differences.Count > 0;
-        _skipAll.Enabled = !busy && _comparison?.Differences.Count > 0;
+        _busy = busy;
+        _leftPath.Enabled = !busy;
+        _rightPath.Enabled = !busy;
+        _browseLeft.Enabled = !busy;
+        _browseRight.Enabled = !busy;
+        _compareChecksums.Enabled = !busy;
         _rescan.Enabled = !busy;
         _grid.Enabled = !busy;
-        _apply.Enabled = !busy && _comparison is not null
-            && GetSelections().Any(static selection =>
-                selection.Action != FolderSyncAction.Skip);
+        UpdateTextCompareAvailability();
+        UpdateDifferenceFilterControls();
+        UpdateActionAvailability();
     }
 
     private void ApplyGridTheme()
     {
+        lblComparisonHint.ForeColor = ThemeManager.MutedText;
         _grid.BackgroundColor = ThemeManager.Window;
         _grid.GridColor = ThemeManager.Border;
         _grid.EnableHeadersVisualStyles = false;
@@ -608,6 +477,7 @@ internal sealed class FolderCompareDialog : Form
         FolderDifferenceKind.LeftNewer => "Left newer",
         FolderDifferenceKind.RightNewer => "Right newer",
         FolderDifferenceKind.DifferentSize => "Different size",
+        FolderDifferenceKind.DifferentContent => "Different contents",
         FolderDifferenceKind.TypeConflict => "File/folder conflict",
         FolderDifferenceKind.ReparsePoint => "Link (skipped)",
         _ => "Different",
@@ -639,6 +509,58 @@ internal sealed class FolderCompareDialog : Form
         "Delete right" => FolderSyncAction.DeleteRight,
         _ => FolderSyncAction.Skip,
     };
+
+    private sealed class ComparisonGrid : DataGridView
+    {
+        private readonly DarkGridScrollBar[] _scrollBarThemes;
+
+        internal ComparisonGrid()
+        {
+            DoubleBuffered = true;
+            _scrollBarThemes = [new(VerticalScrollBar), new(HorizontalScrollBar)];
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (ThemeManager.IsDark && !SystemInformation.HighContrast
+                && VerticalScrollBar.Visible && HorizontalScrollBar.Visible)
+            {
+                // DataGridView otherwise leaves a light square where its two
+                // scrollbars meet, even after their controls are themed.
+                using var background = new SolidBrush(ThemeManager.Surface);
+                e.Graphics.FillRectangle(background, new Rectangle(
+                    VerticalScrollBar.Left, HorizontalScrollBar.Top,
+                    VerticalScrollBar.Width, HorizontalScrollBar.Height));
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                foreach (DarkGridScrollBar theme in _scrollBarThemes)
+                    theme.Dispose();
+            base.Dispose(disposing);
+        }
+
+        protected override void ScaleControl(SizeF factor, BoundsSpecified specified)
+        {
+            var widths = Columns.Cast<DataGridViewColumn>()
+                .Select(static column => (column.Width, column.MinimumWidth)).ToArray();
+            base.ScaleControl(factor, specified);
+
+            // Column widths are outside the control tree. Scale the current
+            // user-adjusted widths instead of restoring the initial defaults.
+            for (int i = 0; i < widths.Length; i++)
+            {
+                DataGridViewColumn column = Columns[i];
+                column.MinimumWidth = Math.Max(2,
+                    (int)Math.Round(widths[i].MinimumWidth * factor.Width));
+                column.Width = Math.Max(column.MinimumWidth,
+                    (int)Math.Round(widths[i].Width * factor.Width));
+            }
+        }
+    }
 }
 
 internal sealed class FolderSyncReviewDialog : Form

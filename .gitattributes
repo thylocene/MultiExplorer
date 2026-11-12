@@ -1,0 +1,2 @@
+ThirdParty/LibreOffice/Runtime/program/mergedlo.dll filter=lfs diff=lfs merge=lfs -text
+ThirdParty/LibreOffice/Source/*.tar.xz filter=lfs diff=lfs merge=lfs -text

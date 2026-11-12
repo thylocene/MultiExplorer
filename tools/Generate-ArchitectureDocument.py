@@ -1,499 +1,619 @@
-"""Generate the printable MultiExplorer runtime architecture reference.
+"""Build both architecture PDFs from the canonical Markdown.
 
-Run after Graphviz has rendered the PNG inputs in docs/images. The Markdown file in
-docs is the canonical editable narrative; this script lays out its corresponding
-printable PDF.
+Run from the repository root:
+    python tools/Generate-ArchitectureDocument.py
+
+Dependencies: reportlab, pymupdf, and Graphviz dot on PATH.
+The supported Markdown and Mermaid subset is deliberately strict: unsupported
+diagram statements fail instead of silently producing an incomplete diagram.
 """
-
 from __future__ import annotations
 
-from datetime import date
+from dataclasses import dataclass
+from html import escape
 from pathlib import Path
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
 
+import pymupdf
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_LEFT
+from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.pdfbase.pdfmetrics import stringWidth
-from reportlab.platypus import Paragraph, Table, TableStyle
-from reportlab.pdfgen import canvas
-from reportlab.lib.utils import ImageReader
-
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (
+    BaseDocTemplate, CondPageBreak, Flowable, Frame, KeepTogether,
+    NextPageTemplate, PageBreak, PageTemplate, Paragraph, Spacer,
+    Table, TableStyle,
+)
+from reportlab.platypus.tableofcontents import TableOfContents
 
 ROOT = Path(__file__).resolve().parents[1]
-IMAGES = ROOT / "docs" / "images"
-OUTPUT = ROOT / "docs" / "MultiExplorer-Application-Architecture.pdf"
+SOURCE = ROOT / "docs" / "MultiExplorer-Application-Architecture.md"
+OUTPUT = SOURCE.with_suffix(".pdf")
+ROOT_COPY = ROOT / OUTPUT.name
 TITLE = "MultiExplorer Application Architecture"
-VERSION = "1.6.8"
-
+TICK = chr(96)
 NAVY = colors.HexColor("#17253D")
 BLUE = colors.HexColor("#2563EB")
 TEAL = colors.HexColor("#007589")
 MUTED = colors.HexColor("#52657D")
-BORDER = colors.HexColor("#CBD5E1")
+BORDER = colors.HexColor("#D7E0EC")
 PALE = colors.HexColor("#F4F7FB")
+MARGIN = 18 * mm
+BODY_WIDTH = A4[0] - 2 * MARGIN
+LANDSCAPE_WIDTH = landscape(A4)[0] - 2 * MARGIN
 
-
-def paragraph_style(size: float = 9.2, leading: float = 13.2, color: colors.Color = NAVY) -> ParagraphStyle:
-    return ParagraphStyle(
-        "architecture",
-        fontName="Helvetica",
-        fontSize=size,
-        leading=leading,
-        textColor=color,
-        alignment=TA_LEFT,
-        spaceAfter=0,
+FONT = "Helvetica"
+BOLD = "Helvetica-Bold"
+ITALIC = "Helvetica-Oblique"
+font_dir = Path("C:/Windows/Fonts")
+if (font_dir / "calibri.ttf").exists():
+    for name, filename in (
+        ("Architecture", "calibri.ttf"),
+        ("Architecture-Bold", "calibrib.ttf"),
+        ("Architecture-Italic", "calibrii.ttf"),
+        ("Architecture-BoldItalic", "calibriz.ttf"),
+    ):
+        pdfmetrics.registerFont(TTFont(name, str(font_dir / filename)))
+    FONT, BOLD, ITALIC = "Architecture", "Architecture-Bold", "Architecture-Italic"
+    pdfmetrics.registerFontFamily(
+        FONT, normal=FONT, bold=BOLD, italic=ITALIC,
+        boldItalic="Architecture-BoldItalic",
     )
 
-
-BODY = paragraph_style()
-SMALL = paragraph_style(8.1, 10.4, MUTED)
-TABLE_BODY = paragraph_style(7.6, 9.3)
-TABLE_HEAD = ParagraphStyle("table-head", parent=TABLE_BODY, textColor=colors.white, fontName="Helvetica-Bold")
-
-
-def draw_footer(pdf: canvas.Canvas, page_number: int, width: float) -> None:
-    pdf.setStrokeColor(BORDER)
-    pdf.setLineWidth(0.5)
-    pdf.line(16 * mm, 13 * mm, width - 16 * mm, 13 * mm)
-    pdf.setFont("Helvetica", 7.5)
-    pdf.setFillColor(MUTED)
-    pdf.drawString(16 * mm, 8.5 * mm, TITLE)
-    right = f"Page {page_number}  |  {date.today():%d %B %Y}"
-    pdf.drawRightString(width - 16 * mm, 8.5 * mm, right)
-
-
-def draw_header(pdf: canvas.Canvas, page_number: int, heading: str, subtitle: str = "") -> float:
-    width, height = pdf._pagesize
-    pdf.setFillColor(NAVY)
-    pdf.setFont("Helvetica-Bold", 21)
-    pdf.drawString(16 * mm, height - 20 * mm, heading)
-    if subtitle:
-        pdf.setFillColor(MUTED)
-        pdf.setFont("Helvetica", 9.2)
-        pdf.drawString(16 * mm, height - 27 * mm, subtitle)
-    draw_footer(pdf, page_number, width)
-    return height - 34 * mm
-
-
-def draw_paragraph(pdf: canvas.Canvas, text: str, x: float, y: float, width: float, style: ParagraphStyle = BODY) -> float:
-    paragraph = Paragraph(text, style)
-    _, height = paragraph.wrap(width, y)
-    paragraph.drawOn(pdf, x, y - height)
-    return y - height
-
-
-def draw_section(pdf: canvas.Canvas, heading: str, body: str, x: float, y: float, width: float) -> float:
-    pdf.setFillColor(BLUE)
-    pdf.setFont("Helvetica-Bold", 13)
-    pdf.drawString(x, y, heading)
-    return draw_paragraph(pdf, body, x, y - 6 * mm, width)
-
-
-def draw_image_fit(pdf: canvas.Canvas, path: Path, x: float, y_top: float, max_width: float, max_height: float) -> float:
-    image = ImageReader(str(path))
-    source_width, source_height = image.getSize()
-    scale = min(max_width / source_width, max_height / source_height)
-    width = source_width * scale
-    height = source_height * scale
-    pdf.drawImage(image, x + (max_width - width) / 2, y_top - height, width=width, height=height, mask="auto")
-    return y_top - height
+BODY = ParagraphStyle(
+    "Body", fontName=FONT, fontSize=10.2, leading=14.2,
+    textColor=NAVY, spaceAfter=7, splitLongWords=True,
+    allowWidows=0, allowOrphans=0,
+)
+SMALL = ParagraphStyle("Small", parent=BODY, fontSize=9, leading=12, textColor=MUTED)
+H1 = ParagraphStyle(
+    "Section", parent=BODY, fontName=BOLD, fontSize=17, leading=21,
+    spaceBefore=16, spaceAfter=10, keepWithNext=True,
+)
+H2 = ParagraphStyle(
+    "Subsection", parent=BODY, fontName=BOLD, fontSize=12.4, leading=16,
+    textColor=TEAL, spaceBefore=11, spaceAfter=7, keepWithNext=True,
+)
+CELL = ParagraphStyle("Cell", parent=BODY, fontSize=9.1, leading=12, spaceAfter=0)
+CELL_HEAD = ParagraphStyle("CellHead", parent=CELL, fontName=BOLD, textColor=colors.white)
+CODE = ParagraphStyle(
+    "Code", parent=BODY, fontName="Courier", fontSize=8.2, leading=12,
+    backColor=PALE, borderPadding=9, spaceBefore=4, spaceAfter=12,
+)
+BULLET = ParagraphStyle(
+    "Bullet", parent=BODY, leftIndent=14, firstLineIndent=0,
+    bulletIndent=1, spaceAfter=5,
+)
+FIGURE_NOTE = ParagraphStyle(
+    "FigureNote", parent=SMALL, textColor=TEAL, spaceBefore=4, spaceAfter=12,
+)
+CAPTION = ParagraphStyle(
+    "Caption", parent=SMALL, spaceBefore=12, spaceAfter=0,
+)
+TITLE_STYLE = ParagraphStyle(
+    "Title", parent=BODY, fontName=BOLD, fontSize=34, leading=39, spaceAfter=24,
+)
+TOC_STYLE = ParagraphStyle(
+    "ContentsEntry", parent=BODY, fontSize=11, leading=15, spaceBefore=7,
+)
+DIAGRAM_TITLES = (
+    "Runtime components and process boundaries",
+    "Shell hosting and apartment communication",
+    "Context-aware toolbar state",
+    "File-operation broker and durable IPC",
+)
 
 
-def draw_card(
-    pdf: canvas.Canvas,
-    x: float,
-    y: float,
-    width: float,
-    height: float,
-    title: str,
-    body_lines: list[str],
-    border: colors.Color,
-    fill: colors.Color,
-    title_color: colors.Color | None = None,
-) -> None:
-    pdf.setFillColor(fill)
-    pdf.setStrokeColor(border)
-    pdf.setLineWidth(1.1)
-    pdf.roundRect(x, y, width, height, 2.4 * mm, fill=1, stroke=1)
-    pdf.setFillColor(title_color or border)
-    pdf.setFont("Helvetica-Bold", 9.8)
-    pdf.drawCentredString(x + width / 2, y + height - 6.0 * mm, title)
-    pdf.setFillColor(MUTED)
-    pdf.setFont("Helvetica", 6.8)
-    line_y = y + height - 10.0 * mm
-    for line in body_lines:
-        pdf.drawCentredString(x + width / 2, line_y, line)
-        line_y -= 3.25 * mm
+def inline(text: str) -> str:
+    """Translate the document's inline Markdown without losing source labels."""
+    pattern = re.compile(
+        r"(" + TICK + r"[^" + TICK + r"]+" + TICK
+        + r"|\[[^\]]+\]\([^)]+\)|\*\*.+?\*\*)"
+    )
+    result = []
+    position = 0
+    for match in pattern.finditer(text):
+        result.append(escape(text[position:match.start()]))
+        token = match.group()
+        if token.startswith(TICK):
+            result.append('<font name="Courier" size="8.6">' + escape(token[1:-1]) + "</font>")
+        elif token.startswith("**"):
+            result.append("<b>" + escape(token[2:-2]) + "</b>")
+        else:
+            link = re.fullmatch(r"\[([^\]]+)\]\(([^)]+)\)", token)
+            label, target = link.groups()
+            if not re.match(r"^[a-z]+://", target):
+                target = (SOURCE.parent / target).resolve().as_uri()
+            result.append(
+                '<link href="' + escape(target, quote=True) + '" color="#2563EB">'
+                + escape(label) + "</link>"
+            )
+        position = match.end()
+    result.append(escape(text[position:]))
+    return "".join(result)
 
 
-def draw_container(pdf: canvas.Canvas, x: float, y: float, width: float, height: float, title: str, border: colors.Color, fill: colors.Color) -> None:
-    pdf.setFillColor(fill)
-    pdf.setStrokeColor(border)
-    pdf.setLineWidth(1.25)
-    pdf.roundRect(x, y, width, height, 3.2 * mm, fill=1, stroke=1)
-    pdf.setFillColor(border)
-    pdf.setFont("Helvetica-Bold", 8.3)
-    pdf.drawString(x + 4 * mm, y + height - 5.0 * mm, title)
+def para(text: str, style: ParagraphStyle = BODY) -> Paragraph:
+    return Paragraph(inline(text), style)
 
 
-def draw_arrow(
-    pdf: canvas.Canvas,
-    start_x: float,
-    start_y: float,
-    end_x: float,
-    end_y: float,
-    color: colors.Color,
-    label: str = "",
-    dashed: bool = False,
-) -> None:
-    from math import atan2, cos, sin
-
-    pdf.setStrokeColor(color)
-    pdf.setFillColor(color)
-    pdf.setLineWidth(1.0)
-    if dashed:
-        pdf.setDash(3, 2)
-    pdf.line(start_x, start_y, end_x, end_y)
-    pdf.setDash()
-    angle = atan2(end_y - start_y, end_x - start_x)
-    arrow_size = 2.25 * mm
-    left = angle + 2.65
-    right = angle - 2.65
-    path = pdf.beginPath()
-    path.moveTo(end_x, end_y)
-    path.lineTo(end_x + arrow_size * cos(left), end_y + arrow_size * sin(left))
-    path.lineTo(end_x + arrow_size * cos(right), end_y + arrow_size * sin(right))
-    path.close()
-    pdf.drawPath(path, fill=1, stroke=0)
-    if label:
-        mid_x = (start_x + end_x) / 2
-        mid_y = (start_y + end_y) / 2
-        pdf.setFillColor(color)
-        pdf.setFont("Helvetica", 6.4)
-        pdf.drawCentredString(mid_x, mid_y + 1.6 * mm, label)
+@dataclass
+class Diagram:
+    number: int
+    title: str
+    source: str
+    pdf: Path | None = None
+    native_size: tuple[float, float] | None = None
 
 
-def draw_runtime_overview(pdf: canvas.Canvas) -> None:
-    """Draw a readable, purpose-built component overview for the landscape cover page."""
-    width, height = pdf._pagesize
-    blue_fill = colors.HexColor("#E8F0FF")
-    teal_fill = colors.HexColor("#E4F7F8")
-    purple_fill = colors.HexColor("#F0ECFF")
-    green_fill = colors.HexColor("#E7F6ED")
-    amber_fill = colors.HexColor("#FFF4D9")
+def dot_quoted(value: str) -> str:
+    return json.dumps(value)
 
-    ui_x, ui_y, ui_w, ui_h = 17 * mm, 70 * mm, 177 * mm, 93 * mm
-    worker_x, worker_y, worker_w, worker_h = 202 * mm, 92 * mm, 76 * mm, 66 * mm
-    draw_container(pdf, ui_x, ui_y, ui_w, ui_h, "PROCESS 1 - MultiExplorer.exe     WinForms UI process", NAVY, PALE)
-    draw_container(pdf, worker_x, worker_y, worker_w, worker_h, "PROCESS 2 - one OperationHost per operation", colors.HexColor("#17834D"), colors.HexColor("#EEF9F2"))
 
-    draw_card(pdf, 111 * mm, 170 * mm, 55 * mm, 11 * mm, "User", ["mouse, keyboard, tray, global hotkey"], BLUE, blue_fill)
-    draw_card(pdf, 29 * mm, 141 * mm, 37 * mm, 15 * mm, "Program / lifecycle", ["single-instance mutex", "settings + theme bootstrap", "PerMonitorV2 DPI"], BLUE, blue_fill)
-    draw_card(pdf, 75 * mm, 137 * mm, 56 * mm, 21 * mm, "MainForm", ["dual-pane layout and splitter", "tray, hotkey, status and exit policy", "application-wide coordination"], TEAL, teal_fill)
-    draw_card(pdf, 140 * mm, 141 * mm, 43 * mm, 15 * mm, "Cross-cutting services", ["ThemeManager | SettingsManager", "StartupManager | AppLog | HotkeyDialog"], colors.HexColor("#7654CC"), purple_fill)
-    draw_card(pdf, 27 * mm, 91 * mm, 46 * mm, 35 * mm, "Left PanelView", ["TabBar | PathBar | CommandBar", "ExplorerHost per tab (STA)", "filter overlay | details | preview"], TEAL, colors.white)
-    draw_card(pdf, 79 * mm, 91 * mm, 46 * mm, 35 * mm, "Right PanelView", ["TabBar | PathBar | CommandBar", "ExplorerHost per tab (STA)", "filter overlay | details | preview"], TEAL, colors.white)
-    draw_card(pdf, 132 * mm, 96 * mm, 49 * mm, 25 * mm, "OperationManager", ["writes requests and launches workers", "polls state, cancels, reports status"], colors.HexColor("#17834D"), green_fill)
-    draw_card(pdf, 212 * mm, 128 * mm, 56 * mm, 16 * mm, "OperationHost", ["reads one request; initializes OLE", "reports progress"], colors.HexColor("#17834D"), colors.white)
-    draw_card(pdf, 212 * mm, 101 * mm, 56 * mm, 19 * mm, "ShellFileOperation", ["Windows IFileOperation COM", "copy, move, recycle/permanent delete", "progress and cancellation probe"], colors.HexColor("#17834D"), green_fill)
+def make_graphviz(diagram: Diagram, scratch: Path) -> None:
+    lines = [line.strip() for line in diagram.source.splitlines() if line.strip()]
+    direction = lines[0].split()[1]
+    nodes: dict[str, str] = {}
+    owners: dict[str, str | None] = {}
+    groups: dict[str, str] = {}
+    edges: list[tuple[str, str, bool]] = []
+    current = None
+    for line in lines[1:]:
+        if line.startswith("subgraph "):
+            match = re.fullmatch(r'subgraph\s+(\w+)\["(.*)"\]', line)
+            if not match or current is not None:
+                raise ValueError(f"Unsupported subgraph: {line}")
+            current, label = match.groups()
+            groups[current] = label
+            continue
+        if line == "end":
+            if current is None:
+                raise ValueError("Unmatched subgraph end")
+            current = None
+            continue
+        definitions = list(re.finditer(r'(\w+)\["([^"]+)"\]', line))
+        for match in definitions:
+            name, label = match.groups()
+            nodes[name] = label
+            owners[name] = current
+        remainder = re.sub(r'(\w+)\["([^"]+)"\]', r"\1", line)
+        edge = re.fullmatch(r"(\w+)\s*(-->|-\.->)\s*(\w+)", remainder)
+        if edge:
+            start, arrow, end = edge.groups()
+            edges.append((start, end, arrow == "-.->"))
+        elif not (len(definitions) == 1 and remainder == definitions[0].group(1)):
+            raise ValueError(f"Unsupported flowchart statement: {line}")
+    if current is not None:
+        raise ValueError("Unclosed subgraph")
+    missing = {node for start, end, _ in edges for node in (start, end)} - nodes.keys()
+    if missing:
+        raise ValueError(f"Undefined diagram nodes: {missing}")
 
-    external_x, external_y, external_w, external_h = 17 * mm, 24 * mm, 261 * mm, 36 * mm
-    draw_container(pdf, external_x, external_y, external_w, external_h, "WINDOWS PLATFORM AND USER DATA", NAVY, NAVY)
-    external_cards = [
-        (23, "Windows Shell", ["ExplorerBrowser, Shell views", "context menus, previews"]),
-        (74, "File system", ["folders, files", "and Recycle Bin"]),
-        (125, "Scheduler / Registry", ["logon task, Explorer preferences", "preview-handler registrations"]),
-        (176, "Per-user data", ["settings.json, app.log", "operation request/state/cancel"]),
-        (227, "QuickLook (optional)", ["separate running process", "SID-scoped named pipe"]),
+    graph = [
+        "digraph Architecture {",
+        f"graph [rankdir={direction}, bgcolor=white, pad=0.2, nodesep=0.32, "
+        'ranksep=0.58, fontname="Calibri", fontsize=16, compound=true];',
+        'node [shape=box, style="rounded,filled", fillcolor="#F4F7FB", '
+        'color="#9DB2CB", penwidth=1.1, margin="0.15,0.12", '
+        'fontname="Calibri", fontsize=14, fontcolor="#17253D"];',
+        'edge [color="#52657D", penwidth=1.2, arrowsize=0.75];',
     ]
-    for x_mm, title, body in external_cards:
-        draw_card(pdf, x_mm * mm, 29 * mm, 45 * mm, 19 * mm, title, body, BORDER, colors.white, NAVY)
 
-    draw_arrow(pdf, 138.5 * mm, 170 * mm, 103 * mm, 158 * mm, BLUE, "interacts")
-    draw_arrow(pdf, 66 * mm, 148.5 * mm, 75 * mm, 148.5 * mm, BLUE, "creates")
-    draw_arrow(pdf, 103 * mm, 137 * mm, 50 * mm, 126 * mm, TEAL, "owns")
-    draw_arrow(pdf, 103 * mm, 137 * mm, 102 * mm, 126 * mm, TEAL, "owns")
-    draw_arrow(pdf, 131 * mm, 147 * mm, 140 * mm, 147 * mm, colors.HexColor("#7654CC"), "uses")
-    draw_arrow(pdf, 128 * mm, 137 * mm, 156 * mm, 121 * mm, colors.HexColor("#17834D"), "coordinates")
-    draw_arrow(pdf, 181 * mm, 109 * mm, 212 * mm, 136 * mm, colors.HexColor("#17834D"), "launch")
-    draw_arrow(pdf, 240 * mm, 128 * mm, 240 * mm, 120 * mm, colors.HexColor("#17834D"), "executes")
-    draw_arrow(pdf, 50 * mm, 91 * mm, 45 * mm, 48 * mm, BLUE, "Shell COM")
-    draw_arrow(pdf, 102 * mm, 91 * mm, 96 * mm, 48 * mm, TEAL, "navigate")
-    draw_arrow(pdf, 161 * mm, 96 * mm, 198 * mm, 48 * mm, colors.HexColor("#17834D"), "request/state", dashed=True)
-    draw_arrow(pdf, 240 * mm, 101 * mm, 96 * mm, 48 * mm, colors.HexColor("#17834D"), "file operations")
-    draw_arrow(pdf, 161 * mm, 141 * mm, 147 * mm, 48 * mm, colors.HexColor("#7654CC"), "registry")
-    draw_arrow(pdf, 170 * mm, 141 * mm, 198 * mm, 48 * mm, colors.HexColor("#7654CC"), "settings/log")
-    draw_arrow(pdf, 102 * mm, 91 * mm, 249 * mm, 48 * mm, colors.HexColor("#C26A00"), "named pipe", dashed=True)
+    def node_statement(name: str) -> str:
+        label = "\n".join(textwrap.wrap(nodes[name], width=29, break_long_words=False))
+        return f"{name} [label={dot_quoted(label)}];"
 
-    pdf.setFillColor(MUTED)
-    pdf.setFont("Helvetica", 6.5)
-    pdf.drawString(17 * mm, 17.5 * mm, "Solid arrows: direct calls / ownership     Dashed arrows: asynchronous file or pipe exchange")
-
-
-def draw_explorer_hosting_overview(pdf: canvas.Canvas) -> None:
-    """Draw the thread-affinity diagram at print-readable type sizes."""
-    teal_fill = colors.HexColor("#E4F7F8")
-    blue_fill = colors.HexColor("#EDF4FF")
-    purple_fill = colors.HexColor("#F0ECFF")
-    amber_fill = colors.HexColor("#FFF4D9")
-    teal = colors.HexColor("#00869A")
-    purple = colors.HexColor("#7654CC")
-    amber = colors.HexColor("#C26A00")
-
-    draw_container(pdf, 16 * mm, 177 * mm, 178 * mm, 75 * mm, "WinForms UI thread - MultiExplorer.exe", teal, colors.HexColor("#F1FAFA"))
-    draw_card(pdf, 59 * mm, 226 * mm, 92 * mm, 17 * mm, "PanelView", ["TabBar | PathBar | CommandBar", "filter overlay | details | preview"], teal, teal_fill)
-    draw_card(pdf, 45 * mm, 197 * mm, 120 * mm, 22 * mm, "ExplorerHost", ["one instance per tab; cached path and selection snapshots", "command, keyboard, drag/drop, navigation and view routing"], BLUE, blue_fill)
-    draw_card(pdf, 25 * mm, 181 * mm, 76 * mm, 11 * mm, "PreviewPane", ["registered IPreviewHandler in a child HWND"], amber, amber_fill)
-    draw_card(pdf, 109 * mm, 181 * mm, 76 * mm, 11 * mm, "DetailsPanel", ["Shell icon and file metadata"], amber, amber_fill)
-
-    draw_container(pdf, 16 * mm, 43 * mm, 178 * mm, 124 * mm, "Dedicated BrowserThread - STA + OLE message pump", purple, colors.HexColor("#F5F2FF"))
-    draw_card(pdf, 48 * mm, 137 * mm, 114 * mm, 19 * mm, "Work queue and MessageHook", ["Invoke for COM work; Post for non-blocking layout", "input classification before normal Shell dispatch"], purple, purple_fill)
-    draw_card(pdf, 48 * mm, 101 * mm, 114 * mm, 21 * mm, "IExplorerBrowser", ["in-process COM object created in the browser-thread apartment", "native child HWND under ExplorerHost"], BLUE, blue_fill)
-    draw_card(pdf, 48 * mm, 65 * mm, 114 * mm, 21 * mm, "Windows Shell view", ["SHELLDLL_DefView / DirectUI", "context menus, thumbnails, drag/drop and Shell accelerators"], BLUE, colors.white)
-
-    draw_arrow(pdf, 105 * mm, 226 * mm, 105 * mm, 219 * mm, teal, "active tab host")
-    draw_arrow(pdf, 70 * mm, 197 * mm, 63 * mm, 192 * mm, amber, "selection")
-    draw_arrow(pdf, 140 * mm, 197 * mm, 147 * mm, 192 * mm, amber, "selection")
-    draw_arrow(pdf, 105 * mm, 197 * mm, 105 * mm, 156 * mm, purple, "Invoke / Post")
-    draw_arrow(pdf, 105 * mm, 137 * mm, 105 * mm, 122 * mm, purple, "marshalled commands")
-    draw_arrow(pdf, 105 * mm, 101 * mm, 105 * mm, 86 * mm, BLUE, "creates / hosts")
-    draw_arrow(pdf, 162 * mm, 75 * mm, 165 * mm, 207 * mm, BLUE, "navigation callbacks")
+    for group, label in groups.items():
+        graph += [
+            f"subgraph cluster_{group} {{",
+            f"label={dot_quoted(label)};",
+            'style="rounded,filled"; fillcolor="#EBF2FB"; color="#9DB2CB"; margin=18;',
+        ]
+        graph.extend(node_statement(name) for name in nodes if owners[name] == group)
+        graph.append("}")
+    graph.extend(node_statement(name) for name in nodes if owners[name] is None)
+    for start, end, dashed in edges:
+        graph.append(f'{start} -> {end} [style={"dashed" if dashed else "solid"}];')
+    graph.append("}")
+    dot_file = scratch / f"figure-{diagram.number}.dot"
+    dot_file.write_text("\n".join(graph), encoding="utf-8")
+    diagram.pdf = scratch / f"figure-{diagram.number}.pdf"
+    subprocess.run(
+        [shutil.which("dot") or "dot", "-Tpdf", str(dot_file), "-o", str(diagram.pdf)],
+        check=True, capture_output=True, text=True,
+    )
+    with pymupdf.open(diagram.pdf) as graph_pdf:
+        diagram.native_size = (graph_pdf[0].rect.width, graph_pdf[0].rect.height)
 
 
-def draw_file_operation_ipc_overview(pdf: canvas.Canvas) -> None:
-    """Draw the durable UI-to-worker handoff at print-readable type sizes."""
-    teal = colors.HexColor("#00869A")
-    teal_fill = colors.HexColor("#E4F7F8")
-    green = colors.HexColor("#17834D")
-    green_fill = colors.HexColor("#E7F6ED")
-    amber = colors.HexColor("#C26A00")
-    amber_fill = colors.HexColor("#FFF4D9")
+class GraphDiagram(Flowable):
+    """Reserve a rectangle that receives the vector Graphviz PDF after layout."""
+    def __init__(self, diagram: Diagram, placements: list, max_height: float):
+        super().__init__()
+        self.diagram = diagram
+        self.placements = placements
+        native_width, native_height = diagram.native_size
+        self.scale = min(LANDSCAPE_WIDTH / native_width, max_height / native_height, 1)
+        self.width, self.height = native_width * self.scale, native_height * self.scale
+        self.hAlign = "CENTER"
 
-    draw_container(pdf, 17 * mm, 91 * mm, 53 * mm, 60 * mm, "MultiExplorer.exe", teal, colors.HexColor("#F1FAFA"))
-    draw_card(pdf, 22 * mm, 112 * mm, 43 * mm, 26 * mm, "OperationManager", ["validates requested paths", "writes request; launches host", "polls every 500 ms; cancel/status"], teal, teal_fill)
-
-    draw_container(pdf, 81 * mm, 82 * mm, 47 * mm, 73 * mm, "Per-user operation files", green, colors.HexColor("#F4FBF6"))
-    draw_card(pdf, 86 * mm, 132 * mm, 37 * mm, 14 * mm, "<id>.request.json", ["atomic write", "kind, sources, destination"], green, green_fill)
-    draw_card(pdf, 86 * mm, 108 * mm, 37 * mm, 14 * mm, "<id>.state.json", ["atomic snapshots", "status, counts, item, HRESULT"], green, green_fill)
-    draw_card(pdf, 86 * mm, 87 * mm, 37 * mm, 12 * mm, "<id>.cancel", ["cancellation sentinel"], amber, amber_fill)
-
-    draw_container(pdf, 139 * mm, 82 * mm, 91 * mm, 73 * mm, "MultiExplorer.OperationHost.exe - one process per operation", green, colors.HexColor("#EEF9F2"))
-    draw_card(pdf, 156 * mm, 132 * mm, 57 * mm, 14 * mm, "OperationHost", ["reads one request; initializes OLE"], green, colors.white)
-    draw_card(pdf, 150 * mm, 99 * mm, 69 * mm, 22 * mm, "ShellFileOperation", ["Windows IFileOperation and progress sink", "check cancel at most every 75 ms", "publish progress at most every 150 ms"], green, green_fill)
-
-    draw_card(pdf, 241 * mm, 107 * mm, 41 * mm, 28 * mm, "Windows Shell / file system", ["copy, move, recycle delete", "permanent delete"], BLUE, colors.HexColor("#EDF4FF"))
-
-    draw_arrow(pdf, 65 * mm, 130 * mm, 86 * mm, 139 * mm, green, "1. write")
-    draw_arrow(pdf, 123 * mm, 139 * mm, 156 * mm, 139 * mm, green, "2. launch --request")
-    draw_arrow(pdf, 156 * mm, 132 * mm, 150 * mm, 121 * mm, green, "execute")
-    draw_arrow(pdf, 150 * mm, 111 * mm, 123 * mm, 115 * mm, green, "3. progress / terminal state")
-    draw_arrow(pdf, 86 * mm, 115 * mm, 65 * mm, 120 * mm, green, "4. poll")
-    draw_arrow(pdf, 65 * mm, 115 * mm, 86 * mm, 93 * mm, amber, "cancel")
-    draw_arrow(pdf, 123 * mm, 93 * mm, 150 * mm, 105 * mm, amber, "probe")
-    draw_arrow(pdf, 219 * mm, 110 * mm, 241 * mm, 121 * mm, BLUE, "IFileOperation COM")
-
-    pdf.setFillColor(MUTED)
-    pdf.setFont("Helvetica", 7.2)
-    pdf.drawString(17 * mm, 63 * mm, "Atomic replacement ensures readers see complete JSON documents. The worker writes the authoritative terminal state.")
+    def draw(self) -> None:
+        x, y = self.canv.absolutePosition(0, 0)
+        self.placements.append({
+            "figure": self.diagram.number,
+            "page": self.canv.getPageNumber() - 1,
+            "rect": (x, y, x + self.width, y + self.height),
+        })
 
 
-def page_two(pdf: canvas.Canvas) -> None:
-    pdf.setPageSize(A4)
-    width, _ = A4
-    draw_header(pdf, 2, "Explorer hosting and thread model", "One dedicated OLE STA and native Shell view per ExplorerHost")
-    draw_explorer_hosting_overview(pdf)
-    pdf.showPage()
+class SequenceDiagram(Flowable):
+    def __init__(self, diagram: Diagram, max_height: float):
+        super().__init__()
+        self.diagram = diagram
+        self.participants: dict[str, str] = {}
+        self.messages = []
+        for line in diagram.source.splitlines()[1:]:
+            line = line.strip()
+            if not line:
+                continue
+            participant = re.fullmatch(r"participant (\w+) as (.+)", line)
+            if participant:
+                self.participants[participant[1]] = participant[2]
+                continue
+            message = re.fullmatch(r"(\w+)(->>|-->>)(\w+): (.+)", line)
+            if not message:
+                raise ValueError(f"Unsupported sequence statement: {line}")
+            start, arrow, end, label = message.groups()
+            if start not in self.participants or end not in self.participants:
+                raise ValueError(f"Undefined sequence participant: {line}")
+            self.messages.append((start, end, arrow == "-->>", label))
+        self.width = LANDSCAPE_WIDTH
+        self.spacing = self.width / len(self.participants)
+        self.centres = {
+            name: (index + .5) * self.spacing
+            for index, name in enumerate(self.participants)
+        }
+        self.label_style = ParagraphStyle(
+            "SequenceMessage", parent=BODY, fontSize=10, leading=12,
+            alignment=TA_CENTER, spaceAfter=0, backColor=colors.white,
+        )
+        self.rows = []
+        for start, end, dashed, label in self.messages:
+            distance = abs(self.centres[end] - self.centres[start])
+            width = max(158, distance - 14) if start != end else 210
+            width = min(width, self.width - 12)
+            paragraph = Paragraph(escape(label), self.label_style)
+            _, height = paragraph.wrap(width, 100)
+            self.rows.append((start, end, dashed, paragraph, width, height, height + 22))
+        self.natural_height = 68 + sum(row[-1] for row in self.rows)
+        self.scale = min(1, max_height / self.natural_height)
+        self.height = self.natural_height * self.scale
+        self.hAlign = "CENTER"
+
+    def draw(self) -> None:
+        canvas = self.canv
+        canvas.saveState()
+        canvas.translate((self.width - self.width * self.scale) / 2, 0)
+        canvas.scale(self.scale, self.scale)
+        top = self.natural_height
+        header_style = ParagraphStyle(
+            "Participant", parent=CELL_HEAD, textColor=NAVY,
+            alignment=TA_CENTER, fontSize=10, leading=12,
+        )
+        box_width = self.spacing - 12
+        for name, label in self.participants.items():
+            x = self.centres[name]
+            canvas.setStrokeColor(BORDER)
+            canvas.setFillColor(PALE)
+            canvas.roundRect(x - box_width / 2, top - 42, box_width, 40, 5, fill=1)
+            heading = Paragraph(escape(label), header_style)
+            _, h = heading.wrap(box_width - 12, 100)
+            heading.drawOn(canvas, x - box_width / 2 + 6, top - 22 - h / 2)
+            canvas.setDash(2, 3)
+            canvas.line(x, top - 42, x, 6)
+            canvas.setDash()
+
+        y = top - 52
+        for index, (start, end, dashed, label, width, height, row_height) in enumerate(self.rows):
+            start_x, end_x = self.centres[start], self.centres[end]
+            label_x = (start_x + end_x - width) / 2
+            if start == end:
+                label_x = end_x - width + 28
+            label_x = min(max(6, label_x), self.width - width - 6)
+            label.drawOn(canvas, label_x, y - height)
+            arrow_y = y - height - 7
+            canvas.setStrokeColor(BLUE if not dashed else TEAL)
+            canvas.setFillColor(BLUE if not dashed else TEAL)
+            canvas.setLineWidth(1.15)
+            if dashed:
+                canvas.setDash(4, 2)
+            if start != end:
+                canvas.line(start_x, arrow_y, end_x, arrow_y)
+                direction = 1 if end_x > start_x else -1
+            else:
+                canvas.line(start_x, arrow_y + 3, start_x + 23, arrow_y + 3)
+                canvas.line(start_x + 23, arrow_y + 3, start_x + 23, arrow_y - 4)
+                canvas.line(start_x + 23, arrow_y - 4, start_x, arrow_y - 4)
+                arrow_y -= 4
+                direction = -1
+            canvas.setDash()
+            arrow = canvas.beginPath()
+            arrow.moveTo(end_x, arrow_y)
+            arrow.lineTo(end_x - direction * 5, arrow_y + 2.5)
+            arrow.lineTo(end_x - direction * 5, arrow_y - 2.5)
+            arrow.close()
+            canvas.drawPath(arrow, stroke=0, fill=1)
+            y -= row_height
+        canvas.restoreState()
 
 
-def page_six(pdf: canvas.Canvas) -> None:
-    width, height = landscape(A4)
-    pdf.setPageSize((width, height))
-    draw_header(pdf, 6, "File-operation IPC", "Durable file handoff between the UI and one isolated worker process")
-    draw_file_operation_ipc_overview(pdf)
-    pdf.showPage()
+class ArchitectureDocument(BaseDocTemplate):
+    def __init__(self, path: Path, version: str, updated: str, placements: list):
+        super().__init__(
+            str(path), pagesize=A4, leftMargin=MARGIN, rightMargin=MARGIN,
+            topMargin=25 * mm, bottomMargin=20 * mm,
+            title=TITLE, author="MultiExplorer", subject=f"Application architecture, version {version}",
+        )
+        self.version = version
+        self.updated = updated
+        self.placements = placements
+        self.current_heading = ""
+        templates = []
+        for name, size in (("Portrait", A4), ("Landscape", landscape(A4))):
+            frame = Frame(
+                MARGIN, 20 * mm, size[0] - 2 * MARGIN, size[1] - 45 * mm,
+                leftPadding=0, bottomPadding=0, rightPadding=0, topPadding=0,
+            )
+            templates.append(PageTemplate(
+                id=name, frames=[frame], pagesize=size, onPage=self.decorate,
+            ))
+        self.addPageTemplates(templates)
+
+    def beforeDocument(self) -> None:
+        self.placements.clear()
+        self.current_heading = ""
+
+    def decorate(self, canvas, doc) -> None:
+        width, height = canvas._pagesize
+        canvas.saveState()
+        canvas.setStrokeColor(BORDER)
+        canvas.setLineWidth(.5)
+        canvas.line(MARGIN, 14 * mm, width - MARGIN, 14 * mm)
+        canvas.setFont(FONT, 8.2)
+        canvas.setFillColor(MUTED)
+        canvas.drawString(MARGIN, 9 * mm, f"MultiExplorer  |  v{self.version}  |  {self.updated}")
+        canvas.drawRightString(width - MARGIN, 9 * mm, f"Page {doc.page}")
+        if doc.page > 1:
+            canvas.setFont(BOLD, 8)
+            canvas.drawString(MARGIN, height - 14 * mm, TITLE)
+            canvas.setStrokeColor(BORDER)
+            canvas.line(MARGIN, height - 18 * mm, width - MARGIN, height - 18 * mm)
+        canvas.restoreState()
+
+    def afterFlowable(self, flowable) -> None:
+        key = getattr(flowable, "bookmark_key", None)
+        if key:
+            label = flowable.getPlainText()
+            self.canv.bookmarkPage(key)
+            self.canv.addOutlineEntry(label, key, 0)
+            self.notify("TOCEntry", (0, label, self.page, key))
 
 
-def add_table(pdf: canvas.Canvas, data: list[list[str]], widths: list[float], x: float, y_top: float, font_size: float = 7.6) -> float:
-    head_style = TABLE_HEAD
-    body_style = paragraph_style(font_size, font_size + 1.8)
-    rows = []
-    for row_index, row in enumerate(data):
-        style = head_style if row_index == 0 else body_style
-        rows.append([Paragraph(cell, style) for cell in row])
-    table = Table(rows, colWidths=widths, repeatRows=1)
+def heading(text: str, key: str | None = None, style: ParagraphStyle = H1) -> Paragraph:
+    item = para(text, style)
+    if key:
+        item.bookmark_key = key
+    return item
+
+
+def markdown_table(lines: list[str]) -> Table:
+    rows = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in lines]
+    rows.pop(1)
+    count = len(rows[0])
+    if any(len(row) != count for row in rows):
+        raise ValueError("Inconsistent Markdown table")
+    if count == 2:
+        widths = [BODY_WIDTH * .38, BODY_WIDTH * .62]
+    elif count == 3:
+        widths = [BODY_WIDTH * .29, BODY_WIDTH * .355, BODY_WIDTH * .355]
+    else:
+        widths = [BODY_WIDTH / count] * count
+    cells = [[para(cell, CELL_HEAD if i == 0 else CELL) for cell in row] for i, row in enumerate(rows)]
+    table = Table(cells, colWidths=widths, repeatRows=1, hAlign="LEFT", spaceBefore=3, spaceAfter=12)
     table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), NAVY),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("GRID", (0, 0), (-1, -1), 0.35, BORDER),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PALE]),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-        ("TOPPADDING", (0, 0), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-        ("BACKGROUND", (0, 1), (-1, -1), colors.white),
-        ("BACKGROUND", (0, 1), (0, -1), PALE),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ("LINEBELOW", (0, 0), (-1, 0), .6, NAVY),
+        ("LINEBELOW", (0, 1), (-1, -1), .35, BORDER),
     ]))
-    _, height = table.wrap(sum(widths), y_top)
-    table.drawOn(pdf, x, y_top - height)
-    return y_top - height
+    return table
 
 
-def page_one(pdf: canvas.Canvas) -> None:
-    width, height = landscape(A4)
-    pdf.setPageSize((width, height))
-    pdf.setFillColor(NAVY)
-    pdf.setFont("Helvetica-Bold", 25)
-    title_width = stringWidth(TITLE, "Helvetica-Bold", 25)
-    pdf.drawString((width - title_width) / 2, height - 25 * mm, TITLE)
-    pdf.setFillColor(MUTED)
-    pdf.setFont("Helvetica", 10)
-    pdf.drawString(16 * mm, height - 36 * mm, f"Runtime component view - v{VERSION}")
-    draw_runtime_overview(pdf)
-    draw_footer(pdf, 1, width)
-    pdf.showPage()
-
-
-def diagram_page(
-    pdf: canvas.Canvas,
-    page_number: int,
-    heading: str,
-    subtitle: str,
-    image_path: Path,
-    page_size: tuple[float, float] = A4,
-) -> None:
-    pdf.setPageSize(page_size)
-    width, height = page_size
-    y = draw_header(pdf, page_number, heading, subtitle)
-    draw_image_fit(pdf, image_path, 16 * mm, y, width - 32 * mm, y - 21 * mm)
-    pdf.showPage()
-
-
-def page_three(pdf: canvas.Canvas) -> None:
-    pdf.setPageSize(A4)
-    width, _ = A4
-    y = draw_header(pdf, 3, "Runtime composition and Explorer hosting", "Process boundaries, UI ownership, and Shell thread affinity")
-    x = 16 * mm
-    content_width = width - 32 * mm
-    y = draw_section(pdf, "1. Application bootstrap and lifetime", "<b>Program</b> acquires a named single-instance mutex before any UI exists. A later interactive launch broadcasts a registered Windows message so the existing application restores and activates itself; duplicate Windows-startup launches remain silent. StartupManager registers a zero-delay, current-user Task Scheduler logon trigger and removes the obsolete Run entry. A logon launch exposes the tray icon first and defers native Explorer panes until the user opens the window. Settings and theme load before WinForms creates <b>MainForm</b> on the UI STA.", x, y, content_width) - 5 * mm
-    y = draw_section(pdf, "2. Dual-pane ownership", "<b>MainForm</b> owns the two independent <b>PanelView</b> controls, custom splitter, tray icon, status bar, global hotkey, persistence, and file-operation exit policy. A panel owns its tabs, breadcrumb, command bar, filter overlay, details pane, preview pane, and one <b>ExplorerHost</b> per tab. Only the active host is visible. The Open in other pane action passes the current folder to the opposite panel; it does not copy anything.", x, y, content_width) - 5 * mm
-    y = draw_section(pdf, "3. Dedicated Shell STA", "Each ExplorerHost owns a BrowserThread with an OLE-initialized STA and message pump. IExplorerBrowser and its native Shell child window live there, not on the WinForms UI thread. Invoke marshals COM work when a result is needed; Post performs non-blocking work such as bounds changes. This isolates Shell modal loops during drag/drop or a Shell operation and preserves responsiveness of the managed UI.", x, y, content_width) - 5 * mm
-    draw_section(pdf, "4. Native functionality", "ExplorerHost routes Shell accelerators, context menus, drag/drop, view options, navigation-pane synchronization, selection changes, and QuickLook requests. Navigation callbacks refresh cached paths so the UI does not need repeated synchronous cross-thread COM reads. DetailsPanel uses Shell icons and metadata; PreviewPane discovers a registered IPreviewHandler and hosts it in a child window.", x, y, content_width)
-    pdf.showPage()
-
-
-def page_five(pdf: canvas.Canvas) -> None:
-    pdf.setPageSize(A4)
-    width, _ = A4
-    y = draw_header(pdf, 5, "Input, navigation, filtering, and selection", "Managed behavior layered over the active native Shell view")
-    x = 16 * mm
-    content_width = width - 32 * mm
-    y = draw_section(pdf, "1. Input ownership", "BrowserThread's MessageHook classifies input before normal message dispatch. Application commands are raised to the managed command layer. Space can target a running QuickLook instance only when that option is enabled. Other printable characters begin the contains filter, while standard Explorer keys are forwarded through IShellView::TranslateAccelerator.", x, y, content_width) - 5 * mm
-    y = draw_section(pdf, "2. Type-to-filter", "PanelView waits 180 ms after the latest character, cancels earlier work, and asynchronously enumerates the current directory. Folder matches precede file matches and both are alphabetical. The FilterResultsListView overlay is double-buffered and owner-drawn, so hover feedback redraws only the affected rows instead of repainting the full list.", x, y, content_width) - 5 * mm
-    y = draw_section(pdf, "3. Preserving selection", "Opening a matched folder navigates and clears the overlay. Opening a matched file first selects that path in the underlying ExplorerHost, then clears the overlay and invokes the default file handler. Navigation callbacks update cached path information, and MainForm polls paths every 300 ms so tab labels, path bars, persistence, and optional selection panes remain current.", x, y, content_width) - 5 * mm
-    draw_section(pdf, "4. Stable presentation", "The result list overlays the native Shell content but the yellow filter bar is kept outside the host container. Native child windows therefore cannot paint over the text entry controls. Hover handling invalidates only the old and new rows, preserving the expected Explorer-style rollover without flickering the entire filtered list.", x, y, content_width)
-    pdf.showPage()
-
-
-def page_seven(pdf: canvas.Canvas) -> None:
-    pdf.setPageSize(A4)
-    width, _ = A4
-    y = draw_header(pdf, 7, "Isolated file operations and IPC", "One worker process per copy, move, recycle-delete, or permanent-delete request")
-    x = 16 * mm
-    content_width = width - 32 * mm
-    y = draw_section(pdf, "1. Durable process handoff", "OperationManager validates the requested paths, allocates a GUID, atomically writes a request JSON file, starts MultiExplorer.OperationHost.exe with that request path, and records a queued state. The worker initializes OLE, creates Windows IFileOperation, and reports its own process ID and progress through atomic state snapshots.", x, y, content_width) - 5 * mm
-    y = draw_section(pdf, "2. Progress, cancellation, and failure detection", "The worker's progress sink publishes state no more often than every 150 ms except for terminal or failure updates. OperationManager polls every 500 ms, updates the status and tray UI, and marks an operation failed if a worker disappears without the required terminal state. Cancellation creates an id-specific sentinel file; a worker checks it at most every 75 ms and asks IFileOperation to abort safely.", x, y, content_width) - 5 * mm
-    y = draw_section(pdf, "3. Shell fidelity and containment", "The worker delegates copy, move, recycle delete, and permanent delete to native IFileOperation. This retains Windows conflict handling and file-operation semantics while preventing worker lifetime or a native modal loop from taking down the interactive explorer window.", x, y, content_width) - 5 * mm
-    draw_section(pdf, "4. Terminal states", "The shared contract distinguishes Queued, Running, Cancelling, Completed, Failed, and Cancelled states. The terminal state is the authoritative worker outcome and includes any Shell HRESULT and message needed for diagnostics. The file-based exchange permits the UI and worker processes to be restarted or observed independently.", x, y, content_width)
-    pdf.showPage()
-
-
-def page_eight(pdf: canvas.Canvas) -> None:
-    pdf.setPageSize(A4)
-    width, _ = A4
-    y = draw_header(pdf, 8, "Persistence, integrations, and design decisions", "Local per-user state and feature-detected Windows integrations")
-    x = 16 * mm
-    content_width = width - 32 * mm
-    integrations = [
-        ["Integration", "Purpose"],
-        ["%APPDATA%\\MultiExplorer\\settings.json", "Persisted window, panel, tab, path history, tray, theme, hotkey, startup, and QuickLook state."],
-        ["%LOCALAPPDATA%\\MultiExplorer\\app.log", "Rolling diagnostic log. Warnings and errors also reach the status bar."],
-        ["%LOCALAPPDATA%\\MultiExplorer\\Operations", "Atomic request, state, and cancellation files shared with operation-host processes."],
-        ["Windows Task Scheduler", "Current-user, zero-delay logon task used for prompt sign-in launch."],
-        ["Current-user registry", "Explorer display preferences plus deletion of the obsolete Run entry during startup migration."],
-        ["Classes-root registry", "Preview-handler discovery by file extension or ProgID."],
-        ["Windows Shell COM", "Explorer views, thumbnails, context menus, drag/drop, preview handlers, and file operations."],
-        ["QuickLook named pipe", "Optional outbound message carrying the selected path to a running QuickLook process."],
-    ]
-    y = add_table(pdf, integrations, [59 * mm, content_width - 59 * mm], x, y, 7.8) - 7 * mm
-    concerns = [
-        ["Concern", "Implementation consequence"],
-        ["Responsiveness", "The UI STA coordinates managed controls; each native Explorer view has a dedicated STA. Filtering is asynchronous, debounced, and cancellable."],
-        ["Fault containment", "Shell file operations run in a separate executable. Stale state and an unexpectedly exited worker become an explicit failure."],
-        ["Windows fidelity", "Navigation, icons, menus, drag/drop, previews, and file operations intentionally delegate to Windows Shell interfaces and installed extensions."],
-        ["Theme and DPI", "ThemeManager combines a managed palette with native theme treatment. Shell views are recreated after live theme changes; PerMonitorV2 keeps host and child rendering aligned."],
-        ["Optional dependency", "QuickLook is feature-detected. A missing process or pipe produces a targeted message without affecting the core explorer."],
-    ]
-    pdf.setFillColor(BLUE)
-    pdf.setFont("Helvetica-Bold", 13)
-    pdf.drawString(x, y, "Architecture considerations")
-    add_table(pdf, concerns, [43 * mm, content_width - 43 * mm], x, y - 6 * mm, 7.4)
-    pdf.showPage()
-
-
-def page_nine(pdf: canvas.Canvas) -> None:
-    pdf.setPageSize(A4)
-    width, _ = A4
-    y = draw_header(pdf, 9, "Component reference and maintenance", "Source-level responsibility map")
-    x = 16 * mm
-    content_width = width - 32 * mm
-    components = [
-        ["Component", "Source", "Runtime responsibility"],
-        ["Program", "Program.cs", "Bootstrap, single instance, settings/theme loading, DPI mode, and message loop."],
-        ["MainForm", "MainForm.cs", "Top-level window, dual panes, splitter, tray, hotkey, status, exit policy, and operation coordination."],
-        ["PanelView", "PanelView.cs", "Per-pane composition, tab ownership, filtering, optional panes, and command dispatch."],
-        ["ExplorerHost / BrowserThread", "ExplorerHost.cs / BrowserThread.cs", "Per-tab native Shell hosting, input routing, navigation, selection, and dedicated STA/OLE message pump."],
-        ["PathBar / TabBar / CommandBar", "PathBar.cs / TabBar.cs / CommandBar.cs", "Managed navigation, tab UI, Shell/application commands, and custom layered popups."],
-        ["DetailsPanel / PreviewPane", "DetailsPanel.cs / PreviewPane.cs", "Metadata and preview-handler hosting for the selected item."],
-        ["OperationManager / contracts", "OperationManager.cs / OperationContracts.cs", "Worker launch, state polling, cancellation, JSON models, and atomic store."],
-        ["OperationHost / ShellFileOperation", "MultiExplorer.OperationHost/", "Per-operation OLE worker and IFileOperation execution."],
-        ["ThemeManager", "ThemeManager.cs", "Palette, managed menu renderer, and native dark-mode application."],
-        ["SettingsManager / StartupManager / AppLog", "SettingsManager.cs / StartupManager.cs / AppLog.cs", "Per-user persistence, logon-task registration, and rolling diagnostic logging."],
-        ["NativeMethods", "NativeMethods.cs", "P/Invoke and COM interop declarations."],
-    ]
-    y = add_table(pdf, components, [43 * mm, 43 * mm, content_width - 86 * mm], x, y, 7.1) - 8 * mm
-    draw_section(pdf, "Maintenance rule", "Update this document, the Markdown reference, and the four Graphviz DOT diagrams whenever a process boundary, IPC contract, storage location, Windows Shell integration point, thread ownership rule, or major UI responsibility changes. Routine visual changes normally require only a note update unless they alter one of these boundaries.", x, y, content_width)
-    pdf.showPage()
+def parse_body(text: str) -> tuple[list, list[Diagram]]:
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("## "))
+    story = []
+    diagrams = []
+    maintenance_start = None
+    i = start
+    while i < len(lines):
+        line = lines[i].strip()
+        if not line:
+            i += 1
+            continue
+        if line.startswith("### "):
+            story.extend([CondPageBreak(80), heading(line[4:], style=H2)])
+            i += 1
+        elif line.startswith("## "):
+            section = re.match(r"## (\d+)\.", line)
+            if section[1] == "12":
+                maintenance_start = len(story)
+            story.extend([CondPageBreak(115), heading(line[3:], f"section-{section[1]}")])
+            i += 1
+        elif line.startswith(TICK * 3):
+            language = line[3:]
+            i += 1
+            block = []
+            while i < len(lines) and lines[i].strip() != TICK * 3:
+                block.append(lines[i])
+                i += 1
+            if i == len(lines):
+                raise ValueError("Unclosed Markdown code block")
+            i += 1
+            if language == "mermaid":
+                number = len(diagrams) + 1
+                diagram = Diagram(number, DIAGRAM_TITLES[number - 1], "\n".join(block).strip())
+                diagrams.append(diagram)
+                story.append(Paragraph(
+                    f'<link href="#figure-{number}" color="#007589">'
+                    f"Figure {number}. {escape(diagram.title)} - see the diagram pages.</link>",
+                    FIGURE_NOTE,
+                ))
+            else:
+                story.append(Paragraph("<br/>".join(escape(row) for row in block), CODE))
+        elif line.startswith("|"):
+            table_lines = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                table_lines.append(lines[i])
+                i += 1
+            story.append(markdown_table(table_lines))
+        elif re.match(r"^(- |\d+\. )", line):
+            match = re.match(r"^(-|\d+\.) (.*)", line)
+            marker, value = match.groups()
+            i += 1
+            continuation = [value]
+            while i < len(lines) and lines[i].startswith("  ") and lines[i].strip():
+                continuation.append(lines[i].strip())
+                i += 1
+            item = para(" ".join(continuation), BULLET)
+            item.bulletText = "\u2022" if marker == "-" else marker
+            story.append(item)
+        else:
+            paragraph = [line]
+            i += 1
+            while i < len(lines) and lines[i].strip() and not re.match(r"^(#|\||- |\d+\. )", lines[i]) and not lines[i].startswith(TICK * 3):
+                paragraph.append(lines[i].strip())
+                i += 1
+            story.append(para(" ".join(paragraph)))
+    if len(diagrams) != 4:
+        raise ValueError(f"Expected four architecture diagrams, found {len(diagrams)}")
+    if maintenance_start is not None:
+        story[maintenance_start:] = [KeepTogether(story[maintenance_start:])]
+    return story, diagrams
 
 
 def main() -> None:
-    required_images = [
-        IMAGES / "application-architecture.png",
-        IMAGES / "explorer-hosting.png",
-        IMAGES / "filter-and-input-flow.png",
-        IMAGES / "file-operation-ipc.png",
-    ]
-    missing = [str(path) for path in required_images if not path.exists()]
-    if missing:
-        raise FileNotFoundError("Render the Graphviz diagrams first: " + ", ".join(missing))
+    markdown = SOURCE.read_text(encoding="utf-8")
+    version = re.search(r"\*\*Application version:\*\* ([^\n]+)", markdown)[1].strip()
+    updated = re.search(r"\*\*Updated:\*\* ([^\n]+)", markdown)[1].strip()
+    platform = re.search(r"\*\*Target:\*\* ([^\n]+)", markdown)[1].strip()
+    implementation = re.search(r"\*\*Implementation:\*\* ([^\n]+)", markdown)[1].strip()
+    framework = re.search(r"\*\*Main application framework:\*\* ([^\n]+)", markdown)[1].strip()
+    body, diagrams = parse_body(markdown)
+    scratch_root = ROOT / "tmp" / "pdfs"
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="architecture-", dir=scratch_root) as temporary:
+        scratch = Path(temporary)
+        for diagram in diagrams:
+            if diagram.source.startswith("flowchart"):
+                make_graphviz(diagram, scratch)
+            elif not diagram.source.startswith("sequenceDiagram"):
+                raise ValueError("Unsupported Mermaid diagram type")
 
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    pdf = canvas.Canvas(str(OUTPUT), pagesize=landscape(A4), pageCompression=1)
-    pdf.setTitle(TITLE)
-    pdf.setAuthor("Architecture documentation generated from the MultiExplorer source repository")
-    pdf.setSubject("Runtime application architecture diagrams and notes")
-    pdf.setKeywords("MultiExplorer, architecture, Windows Shell, WinForms, IExplorerBrowser")
-    page_one(pdf)
-    page_two(pdf)
-    page_three(pdf)
-    diagram_page(pdf, 4, "Input and type-to-filter flow", "Managed filtering and application shortcuts layered over the active Shell view", IMAGES / "filter-and-input-flow.png")
-    page_five(pdf)
-    page_six(pdf)
-    page_seven(pdf)
-    page_eight(pdf)
-    page_nine(pdf)
-    pdf.save()
+        story = [
+            Spacer(1, 26 * mm),
+            para("APPLICATION ARCHITECTURE", ParagraphStyle(
+                "Eyebrow", parent=BODY, fontName=BOLD, fontSize=11, textColor=TEAL, spaceAfter=18,
+            )),
+            Paragraph("MultiExplorer<br/>Application Architecture", TITLE_STYLE),
+            para(f"Version {version}  |  {updated}", ParagraphStyle(
+                "Version", parent=BODY, fontSize=15, leading=20, textColor=BLUE, spaceAfter=28,
+            )),
+            Paragraph("<br/>".join(inline(value) for value in (platform, implementation, framework)), ParagraphStyle(
+                "Platform", parent=BODY, fontSize=12, leading=18, spaceAfter=24,
+            )),
+        ]
+        preface = markdown[markdown.index("This document describes"):markdown.index("## 1.")]
+        for paragraph in re.split(r"\n\s*\n", preface.strip()):
+            story.append(para(" ".join(paragraph.splitlines())))
+        story += [
+            Spacer(1, 18 * mm),
+            para(
+                "A source-linked reference covering runtime ownership, Windows Shell apartments, "
+                "accessible keyboard navigation, command availability, managed views, "
+                "file-operation IPC and release packaging.", SMALL,
+            ),
+            PageBreak(),
+            heading("Contents"),
+        ]
+        toc = TableOfContents()
+        toc.levelStyles = [TOC_STYLE]
+        story += [toc, Spacer(1, 12 * mm), para(
+            "The four diagrams are reproduced as vector figures at the end of this document. "
+            "Contents entries, figure references and source links are clickable.", SMALL,
+        ), PageBreak()]
+        story.extend(body)
+
+        placements = []
+        diagram_info = []
+        max_diagram_height = 137 * mm
+        for diagram in diagrams:
+            story += [NextPageTemplate("Landscape"), PageBreak()]
+            story.append(heading(f"Figure {diagram.number}. {diagram.title}", f"figure-{diagram.number}"))
+            if diagram.pdf:
+                figure = GraphDiagram(diagram, placements, max_diagram_height)
+                size = 14 * figure.scale
+                note = "Solid arrows show calls or ownership; dashed arrows show asynchronous file exchanges."
+            else:
+                figure = SequenceDiagram(diagram, max_diagram_height)
+                size = 10 * figure.scale
+                note = "Time runs down the page. Each vertical lifeline identifies an owning component or apartment."
+            story.append(figure)
+            story.append(para(note, CAPTION))
+            diagram_info.append({"figure": diagram.number, "minimum_label_size_pt": round(size, 2)})
+
+        temporary_pdf = scratch / "architecture-layout.pdf"
+        document = ArchitectureDocument(temporary_pdf, version, updated, placements)
+        document.multiBuild(story)
+        with pymupdf.open(temporary_pdf) as pdf:
+            for placement in placements:
+                diagram = diagrams[placement["figure"] - 1]
+                page = pdf[placement["page"]]
+                x0, y0, x1, y1 = placement["rect"]
+                rectangle = pymupdf.Rect(x0, page.rect.height - y1, x1, page.rect.height - y0)
+                with pymupdf.open(diagram.pdf) as vector:
+                    page.show_pdf_page(rectangle, vector, 0)
+            pdf.set_metadata({
+                "title": TITLE,
+                "author": "MultiExplorer",
+                "subject": f"Application architecture, version {version}; updated {updated}",
+                "keywords": "MultiExplorer, architecture, WinForms, accessibility, Windows Shell, MSI",
+                "creator": "Generate-ArchitectureDocument.py",
+            })
+            final_pdf = scratch / OUTPUT.name
+            pdf.save(final_pdf, garbage=4, deflate=True)
+        shutil.copyfile(final_pdf, OUTPUT)
+        shutil.copyfile(final_pdf, ROOT_COPY)
+        with pymupdf.open(OUTPUT) as pdf:
+            print(json.dumps({
+                "version": version, "pages": len(pdf),
+                "outputs": [str(OUTPUT), str(ROOT_COPY)],
+                "diagrams": diagram_info,
+                "outline_entries": len(pdf.get_toc()),
+            }, indent=2))
 
 
 if __name__ == "__main__":

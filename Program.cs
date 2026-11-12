@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -7,17 +8,26 @@ namespace MultiExplorer;
 
 static class Program
 {
-    // Registered once at startup; shared with MainForm so it can handle the message in WndProc.
-    internal static readonly uint WM_SHOW_INSTANCE =
-#if DEBUG
-        NativeMethods.RegisterWindowMessage("MultiExplorer.ShowInstance.Debug.v1");
-#else
-        NativeMethods.RegisterWindowMessage("MultiExplorer.ShowInstance.v1");
-#endif
+    // An identity-only launch does not need user32 or a registered window message.
+    // The holder registers it once when a UI instance or its notification needs it.
+    internal static uint WM_SHOW_INSTANCE => ShowInstanceMessage.Value;
 
     [STAThread]
     static void Main(string[] args)
     {
+        Bootstrap(args);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Bootstrap(string[] args)
+    {
+        // The explicit Settings action runs once with administrator permission,
+        // without package activation, a second window or the instance mutex.
+        if (WindowsLongPathSupport.TryGetConfigurationCommand(args, out bool longPathsEnabled))
+        {
+            Environment.ExitCode = WindowsLongPathSupport.SetEnabledForThisMachine(longPathsEnabled);
+            return;
+        }
         if (ShouldRelaunchWithIdentity(args)
             && PackageIdentityLauncher.TryRelaunchWithIdentity(args))
             return;
@@ -31,10 +41,7 @@ static class Program
         {
             try
             {
-                Process.Start(new ProcessStartInfo(activationPath)
-                {
-                    UseShellExecute = true,
-                });
+                using Process? process = Process.Start(FileLaunch.CreateStartInfo(activationPath));
             }
             catch (Exception ex) when (
                 ex is InvalidOperationException or
@@ -62,6 +69,15 @@ static class Program
             return;
         }
 
+        RunUi(startedWithWindows, activationPath);
+    }
+
+    // The preliminary installed process normally exits after package activation.
+    // Keeping WinForms in a separate non-inline method avoids loading its UI
+    // dependency graph in that process and on other early-exit launch paths.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RunUi(bool startedWithWindows, string? activationPath)
+    {
         // Must be called before any window is created.
         // ApplicationHighDpiMode in the csproj generates a manifest entry but
         // does NOT call this method unless ApplicationConfiguration.Initialize()
@@ -73,9 +89,10 @@ static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new MainForm(settings, startedWithWindows,
+        using var form = new MainForm(settings, startedWithWindows,
             activationPath);
-        Application.Run(form);
+        using var context = new ViewerApplicationContext(form);
+        Application.Run(context);
     }
 
     internal static bool IsStartupLaunch(IEnumerable<string> args) =>
@@ -101,4 +118,21 @@ static class Program
 #else
         "MultiExplorer.SingleInstance.v1";
 #endif
+
+    private static class ShowInstanceMessage
+    {
+        internal static readonly uint Value;
+
+        // An explicit constructor prevents beforefieldinit from moving the
+        // user32 call ahead of the first request for the registered message.
+        static ShowInstanceMessage()
+        {
+            Value =
+#if DEBUG
+                NativeMethods.RegisterWindowMessage("MultiExplorer.ShowInstance.Debug.v1");
+#else
+                NativeMethods.RegisterWindowMessage("MultiExplorer.ShowInstance.v1");
+#endif
+        }
+    }
 }

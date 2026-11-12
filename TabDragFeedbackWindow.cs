@@ -6,10 +6,12 @@ namespace MultiExplorer;
 internal enum TabDragFeedbackState
 {
     Hidden,
+    ReorderInCurrentPane,
     DuplicateInCurrentPane,
     MoveToOtherPane,
     CopyToOtherPane,
     OpenInFileExplorer,
+    TabLimitReached,
 }
 
 /// <summary>A click-through preview of the tab and the action at the cursor.</summary>
@@ -126,7 +128,8 @@ internal sealed class TabDragFeedbackWindow : Form
             e.Graphics.DrawRectangle(duplicate,
                 iconX + Scale(5), iconY + Scale(6), Scale(20), Scale(17));
         }
-        else if (_state == TabDragFeedbackState.MoveToOtherPane)
+        else if (_state is TabDragFeedbackState.MoveToOtherPane
+            or TabDragFeedbackState.ReorderInCurrentPane)
         {
             using var move = new Pen(actionColor, Math.Max(1, Scale(2)));
             e.Graphics.DrawRectangle(move,
@@ -169,10 +172,12 @@ internal sealed class TabDragFeedbackWindow : Form
 
     internal static string GetActionText(TabDragFeedbackState state) => state switch
     {
+        TabDragFeedbackState.ReorderInCurrentPane => "Reorder tabs in current pane",
         TabDragFeedbackState.DuplicateInCurrentPane => "Duplicate in current pane",
         TabDragFeedbackState.MoveToOtherPane => "Move tab to other pane",
         TabDragFeedbackState.CopyToOtherPane => "Copy tab to other pane",
         TabDragFeedbackState.OpenInFileExplorer => "Open in File Explorer",
+        TabDragFeedbackState.TabLimitReached => "Tab limit reached — close tabs or change Settings",
         _ => string.Empty,
     };
 

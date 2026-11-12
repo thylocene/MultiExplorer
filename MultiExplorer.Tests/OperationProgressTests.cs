@@ -2,6 +2,36 @@ namespace MultiExplorer.Tests;
 
 public sealed class OperationProgressTests
 {
+    [Theory]
+    [InlineData((int)FileOperationPhase.Scanning)]
+    [InlineData((int)FileOperationPhase.Preparing)]
+    public void Preparation_DoesNotShowShellWorkAsCopyPercentage(int phase)
+    {
+        var state = new FileOperationState
+        {
+            Phase = (FileOperationPhase)phase, TotalWork = 100, WorkCompleted = 90,
+            TotalItems = 100, CompletedItems = 90, ItemCountIsComplete = true,
+        };
+        Assert.Equal(0, OperationProgressMath.CalculatePercentage(state));
+    }
+
+    [Theory]
+    [InlineData(false, 0u)]
+    [InlineData(true, 0x10u)]
+    public void CopyFlags_OnlyConfirmReplacementAfterUserChoice(bool replace, uint expected)
+    {
+        Assert.Equal(expected, ShellFileOperationOptions.CreateFlags(
+            FileOperationKind.Copy, false, replace) & 0x10u);
+    }
+
+    [Fact]
+    public void ApplicationDataPaths_AreAbsolute()
+    {
+        Assert.True(Path.IsPathFullyQualified(
+            ApplicationDataPath.MultiExplorerDirectory));
+        Assert.True(Path.IsPathFullyQualified(AppLog.LogFilePath));
+    }
+
     [Fact]
     public void SmoothSamples_ReducesAnIsolatedPeak()
     {
@@ -276,6 +306,61 @@ public sealed class OperationProgressTests
         Assert.Equal(fofAllowUndo, flags & fofAllowUndo);
         Assert.Equal(fofNoConfirmMkdir, flags & fofNoConfirmMkdir);
         Assert.Equal(0u, flags & fofNoErrorUi);
+    }
+
+    [Theory]
+    [InlineData((int)FileOperationKind.Delete)]
+    [InlineData((int)FileOperationKind.DeletePermanently)]
+    public void ShellFlags_DoNotAskForASecondDeletionConfirmation(
+        int kind)
+    {
+        const uint fofNoConfirmation = 0x0010;
+
+        uint flags = ShellFileOperationOptions.CreateFlags((FileOperationKind)kind,
+            showNativeProgressDialog: false);
+
+        Assert.Equal(fofNoConfirmation, flags & fofNoConfirmation);
+    }
+
+    [Theory]
+    [InlineData(@"\\wsl$\Ubuntu\home\user", true)]
+    [InlineData(@"\\wsl.localhost\Ubuntu\home\user", true)]
+    [InlineData(@"\\?\UNC\wsl.localhost\Ubuntu\home\user", true)]
+    [InlineData(@"\\wsl$", true)]
+    [InlineData(@"\\wsl.localhost", true)]
+    [InlineData(@"\\server\share\folder", false)]
+    [InlineData(@"C:\files", false)]
+    public void WslCopyPolicy_RecognizesOnlyWslShares(string path, bool expected)
+    {
+        Assert.Equal(expected, WslCopyPolicy.IsWslDestination(path));
+    }
+
+    [Fact]
+    public void StreamlessCopy_OmitsEndpointDlpAlternateDataStream()
+    {
+        string root = Path.Combine(Path.GetTempPath(),
+            "MultiExplorer.StreamlessCopy.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string source = Path.Combine(root, "source.txt");
+            string target = Path.Combine(root, "target.txt");
+            File.WriteAllText(source, "test data");
+            File.WriteAllText(source + ":sec.endpointdlp", "DLP metadata");
+            Assert.Equal("DLP metadata",
+                File.ReadAllText(source + ":sec.endpointdlp"));
+
+            StreamlessFileCopy.Copy(source, target, overwrite: false,
+                _ => { }, () => false);
+
+            Assert.Equal("test data", File.ReadAllText(target));
+            Assert.ThrowsAny<IOException>(() =>
+                File.ReadAllText(target + ":sec.endpointdlp"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]

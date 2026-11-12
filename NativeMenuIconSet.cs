@@ -21,6 +21,7 @@ internal enum CompactMenuGlyph
     CopyToOtherPane,
     MoveToOtherPane,
     Favorite,
+    Archive,
 }
 
 /// <summary>
@@ -340,6 +341,13 @@ internal sealed class NativeMenuIconSet(int dpi) : IDisposable
                 break;
             case CompactMenuGlyph.Properties:
                 DrawProperties(graphics, pen, bounds);
+                break;
+            case CompactMenuGlyph.Archive:
+                graphics.DrawRectangle(pen, Rectangle.Round(R(bounds, 3, 3, 14, 14)));
+                graphics.DrawLine(pen, P(bounds, 11, 3), P(bounds, 11, 11));
+                for (int y = 4; y <= 10; y += 2)
+                    graphics.DrawLine(pen, P(bounds, 9, y), P(bounds, 13, y));
+                graphics.DrawRectangle(pen, Rectangle.Round(R(bounds, 10, 12, 2, 3)));
                 break;
             case CompactMenuGlyph.ShowMore:
                 DrawShowMore(graphics, pen, bounds);

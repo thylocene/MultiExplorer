@@ -6,10 +6,10 @@ namespace MultiExplorer;
 
 internal sealed class OperationBrokerContext : ApplicationContext
 {
+    private static readonly TimeSpan ProgressDisplayDelay = TimeSpan.FromSeconds(1);
     private readonly Dictionary<Guid, OperationWorker> _activeOperations = [];
     private readonly HashSet<Guid> _reportedFailures = [];
     private readonly OperationProgressForm _progressForm;
-    private readonly IntPtr _progressWindowHandle;
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private readonly bool _exitWhenIdle;
     private bool _hasScanned;
@@ -27,7 +27,7 @@ internal sealed class OperationBrokerContext : ApplicationContext
         // Create a hidden top-level HWND immediately. WiX CloseApplication can
         // then deliver its session-shutdown messages even while the broker is idle
         // and the progress window has never been shown.
-        _progressWindowHandle = _progressForm.Handle;
+        _ = _progressForm.Handle;
         _refreshTimer = new System.Windows.Forms.Timer { Interval = 125 };
         _refreshTimer.Tick += OnRefreshTimerTick;
         _refreshTimer.Start();
@@ -105,15 +105,13 @@ internal sealed class OperationBrokerContext : ApplicationContext
                 if (!FileOperationStore.TryWriteInitialState(queuedState))
                     continue;
 
-                var thread = new Thread(() => ExecuteOperation(
-                    request, _progressWindowHandle))
+                if (ThemeManager.Current != request.Theme)
                 {
-                    IsBackground = false,
-                    Name = $"MultiExplorer.Operation.{request.Id:N}",
-                };
-                thread.SetApartmentState(ApartmentState.STA);
-                _activeOperations.Add(request.Id, new OperationWorker(request, thread));
-                thread.Start();
+                    ThemeManager.SetCurrent(request.Theme);
+                    _progressForm.ApplyTheme();
+                }
+                _activeOperations.Add(request.Id, new OperationWorker(
+                    request, ExecuteOperationAsync(request, _progressForm), Stopwatch.GetTimestamp()));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -122,20 +120,18 @@ internal sealed class OperationBrokerContext : ApplicationContext
         }
     }
 
-    private static void ExecuteOperation(
+    private static async Task ExecuteOperationAsync(
         FileOperationRequest request,
-        IntPtr ownerWindow)
+        IWin32Window ownerWindow)
     {
-        int oleResult = -1;
-        string stage = "OleInitialize";
+        // Register the worker before any cached/fast preparation can open a
+        // modal dialog and re-enter the request timer. Otherwise that timer
+        // can mistake this live operation for an abandoned request.
+        await Task.Yield();
+        string stage = "Prepare and execute file operation";
         try
         {
-            oleResult = OleInitialize(IntPtr.Zero);
-            if (oleResult < 0)
-                Marshal.ThrowExceptionForHR(oleResult);
-
-            stage = "Enter ShellFileOperation.Execute";
-            FileOperationState state = ShellFileOperation.Execute(
+            FileOperationState state = await FileOperationRunner.ExecuteAsync(
                 request,
                 showNativeProgressDialog: false,
                 ownerWindow);
@@ -145,11 +141,6 @@ internal sealed class OperationBrokerContext : ApplicationContext
         catch (Exception ex)
         {
             TryWriteFailure(request, ex, stage);
-        }
-        finally
-        {
-            if (oleResult >= 0)
-                OleUninitialize();
         }
     }
 
@@ -161,17 +152,21 @@ internal sealed class OperationBrokerContext : ApplicationContext
         {
             FileOperationState? state = FileOperationStore.TryReadState(
                 FileOperationStore.StatePath(id));
-            if (state is { IsTerminal: false })
+            // Time each worker independently, excluding broker startup. Quick
+            // operations finish without creating progress rows or showing a
+            // window; the file work itself is never delayed.
+            bool showProgress = !worker.Task.IsCompleted
+                && Stopwatch.GetElapsedTime(worker.StartTimestamp) >= ProgressDisplayDelay;
+            if (state is { IsTerminal: false } && showProgress)
                 visibleStates.Add(state);
             else if (state?.Status == FileOperationStatus.Failed
                      && _reportedFailures.Add(id))
                 failures.Add((worker.Request, state));
-            else if (state is null && worker.Thread.IsAlive)
+            else if (state is null && showProgress)
                 visibleStates.Add(CreateQueuedState(worker.Request));
 
-            if (!worker.Thread.IsAlive)
+            if (worker.Task.IsCompleted)
             {
-                worker.Thread.Join();
                 _activeOperations.Remove(id);
             }
         }
@@ -324,11 +319,5 @@ internal sealed class OperationBrokerContext : ApplicationContext
     }
 
     private sealed record OperationWorker(
-        FileOperationRequest Request, Thread Thread);
-
-    [DllImport("ole32.dll")]
-    private static extern int OleInitialize(IntPtr reserved);
-
-    [DllImport("ole32.dll")]
-    private static extern void OleUninitialize();
+        FileOperationRequest Request, Task Task, long StartTimestamp);
 }

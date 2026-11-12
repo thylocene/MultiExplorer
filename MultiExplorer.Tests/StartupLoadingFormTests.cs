@@ -1,4 +1,4 @@
-namespace MultiExplorer.Tests;
+﻿namespace MultiExplorer.Tests;
 
 public sealed class StartupLoadingFormTests
 {
@@ -19,9 +19,10 @@ public sealed class StartupLoadingFormTests
             Size originalFormSize = form.Size;
 
             Assert.Equal(AutoScaleMode.Dpi, form.AutoScaleMode);
-            Assert.Equal(new SizeF(96F, 96F), form.AutoScaleDimensions);
+            // WinForms updates the design baseline to the monitor DPI during construction.
+            Assert.Equal(new SizeF(form.DeviceDpi, form.DeviceDpi), form.AutoScaleDimensions);
             Assert.Equal(ProgressBarStyle.Marquee, progress.Style);
-            Assert.Equal(4, progress.Height);
+            Assert.Equal((int)Math.Round(4f * form.DeviceDpi / 96f), progress.Height);
 
             form.Scale(new SizeF(1.5F, 1.5F));
             form.PerformLayout();

@@ -750,6 +750,148 @@ public sealed class ShellContextCommandBarTests
         }
     }
 
+    [Theory]
+    [InlineData(96)]
+    [InlineData(144)]
+    [InlineData(192)]
+    [InlineData(240)]
+    public void DarkMenuMeasure_AlignsShellAndApplicationRowsAfterExtensionMeasurement(int dpi)
+    {
+        IntPtr menu = NativeMethods.CreatePopupMenu();
+        IntPtr pointer = Marshal.AllocHGlobal(Marshal.SizeOf<TestMeasureItemStruct>());
+        try
+        {
+            Assert.True(NativeMethods.AppendMenu(menu, 0, 41, "Application command"));
+            Assert.True(NativeMethods.AppendMenu(menu, 0x0100, 42, null));
+            var data = new TestMenuItemInfo
+            {
+                cbSize = (uint)Marshal.SizeOf<TestMenuItemInfo>(), fMask = 0x0020,
+                dwItemData = 0x123456,
+            };
+            Assert.True(SetMenuItemInfo(menu, 1, true, ref data));
+            using var renderer = new DarkShellMenuRenderer(dpi);
+            renderer.Apply(menu);
+            renderer.Apply(menu); // Reapplying must preserve native ownership.
+            var measure = new TestMeasureItemStruct { CtlType = 1, itemID = 41 };
+            Marshal.StructureToPtr(measure, pointer, false);
+            Message message = Message.Create(IntPtr.Zero, 0x002C, IntPtr.Zero, pointer);
+            Assert.True(renderer.TryHandleMessage(ref message));
+            uint applicationHeight = Marshal.PtrToStructure<TestMeasureItemStruct>(pointer).itemHeight;
+
+            measure = new TestMeasureItemStruct
+            {
+                CtlType = 1, itemID = 42, itemData = data.dwItemData,
+                itemWidth = 347, itemHeight = (uint)(18 * dpi / 96),
+            };
+            Marshal.StructureToPtr(measure, pointer, false);
+            Assert.False(renderer.TryHandleMessage(ref message)); // Shell must measure/draw its own row.
+            message.Result = (IntPtr)123;
+            renderer.FinishShellOwnerDrawMessage(ref message);
+            var result = Marshal.PtrToStructure<TestMeasureItemStruct>(pointer);
+            Assert.Equal(applicationHeight, result.itemHeight);
+            Assert.Equal(measure.itemWidth, result.itemWidth);
+            Assert.Equal(measure.itemData, result.itemData);
+            Assert.Equal(measure.itemID, result.itemID);
+            Assert.Equal((IntPtr)123, message.Result);
+
+            // Large extension controls must keep the space requested by their handler.
+            measure.itemHeight = applicationHeight * 2;
+            Marshal.StructureToPtr(measure, pointer, false);
+            renderer.FinishShellOwnerDrawMessage(ref message);
+            Assert.Equal(measure.itemHeight, Marshal.PtrToStructure<TestMeasureItemStruct>(pointer).itemHeight);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(pointer);
+            NativeMethods.DestroyMenu(menu);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DarkMenuMeasure_PreservesSeparatorsAndUnregisteredSubmenuRows(bool separator)
+    {
+        IntPtr menu = NativeMethods.CreatePopupMenu();
+        IntPtr pointer = Marshal.AllocHGlobal(Marshal.SizeOf<TestMeasureItemStruct>());
+        try
+        {
+            Assert.True(NativeMethods.AppendMenu(menu, separator ? 0x0900u : 0x0100u, 42, null));
+            using var renderer = new DarkShellMenuRenderer(96);
+            if (separator) renderer.Apply(menu);
+            var info = new TestMenuItemInfo
+            {
+                cbSize = (uint)Marshal.SizeOf<TestMenuItemInfo>(), fMask = 0x0022,
+            };
+            Assert.True(GetMenuItemInfo(menu, 0, true, ref info));
+            var measure = new TestMeasureItemStruct
+            {
+                CtlType = 1, itemID = info.wID, itemData = info.dwItemData,
+                itemWidth = 180, itemHeight = 7,
+            };
+            Marshal.StructureToPtr(measure, pointer, false);
+            Message message = Message.Create(IntPtr.Zero, 0x002C, IntPtr.Zero, pointer);
+            renderer.FinishShellOwnerDrawMessage(ref message);
+            var result = Marshal.PtrToStructure<TestMeasureItemStruct>(pointer);
+            Assert.Equal(measure.itemHeight, result.itemHeight);
+            Assert.Equal(measure.itemWidth, result.itemWidth);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(pointer);
+            NativeMethods.DestroyMenu(menu);
+        }
+    }
+
+    [Fact]
+    public void DarkMenuDraw_RendersBeforeMenuItemRectangleIsAvailable()
+    {
+        IntPtr menu = NativeMethods.CreatePopupMenu();
+        Assert.NotEqual(IntPtr.Zero, menu);
+        IntPtr drawPointer = IntPtr.Zero;
+        try
+        {
+            Assert.True(NativeMethods.AppendMenu(menu,
+                NativeMethods.MF_STRING, 42, "Open"));
+            using var renderer = new DarkShellMenuRenderer(96);
+            renderer.Apply(menu);
+            using var bitmap = new Bitmap(300, 40);
+            using Graphics graphics = Graphics.FromImage(bitmap);
+            IntPtr dc = graphics.GetHdc();
+            try
+            {
+                var draw = new TestDrawItemStruct
+                {
+                    CtlType = 1,
+                    itemID = 42,
+                    hwndItem = menu,
+                    hDC = dc,
+                    rcItem = new NativeMethods.RECT
+                    {
+                        Left = 0, Top = 0, Right = 300, Bottom = 40,
+                    },
+                };
+                drawPointer = Marshal.AllocHGlobal(
+                    Marshal.SizeOf<TestDrawItemStruct>());
+                Marshal.StructureToPtr(draw, drawPointer, false);
+                Message message = Message.Create(IntPtr.Zero, 0x002B,
+                    IntPtr.Zero, drawPointer);
+
+                Assert.True(renderer.TryHandleMessage(ref message));
+            }
+            finally
+            {
+                graphics.ReleaseHdc(dc);
+            }
+        }
+        finally
+        {
+            if (drawPointer != IntPtr.Zero)
+                Marshal.FreeHGlobal(drawPointer);
+            NativeMethods.DestroyMenu(menu);
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct TestMenuItemInfo
     {
@@ -775,6 +917,20 @@ public sealed class ShellContextCommandBarTests
         internal uint itemID;
         internal uint itemWidth;
         internal uint itemHeight;
+        internal nuint itemData;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TestDrawItemStruct
+    {
+        internal uint CtlType;
+        internal uint CtlID;
+        internal uint itemID;
+        internal uint itemAction;
+        internal uint itemState;
+        internal IntPtr hwndItem;
+        internal IntPtr hDC;
+        internal NativeMethods.RECT rcItem;
         internal nuint itemData;
     }
 

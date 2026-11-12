@@ -3,6 +3,129 @@ namespace MultiExplorer.Tests;
 public sealed class NetworkPathAvailabilityTests
 {
     [Fact]
+    public async Task TimedOutRequestsReuseTheSameOutstandingProviderCall()
+    {
+        var scheduler = new NetworkProbeScheduler(2);
+        using var release = new ManualResetEventSlim();
+        int calls = 0;
+        bool Probe(string _) { Interlocked.Increment(ref calls); return release.Wait(TimeSpan.FromSeconds(5)); }
+        const string path = @"\\availability-fixture\same";
+        Task<bool> work = scheduler.TryStart(path, Probe)!;
+        try
+        {
+            for (int index = 0; index < 8; index++)
+                Assert.False(await NetworkPathAvailability.CheckAsync(path, directoryExists: Probe,
+                    timeout: TimeSpan.FromMilliseconds(25), scheduler: scheduler));
+            Assert.Equal(1, Volatile.Read(ref calls));
+        }
+        finally { release.Set(); await work.WaitAsync(TimeSpan.FromSeconds(2)); }
+    }
+
+    [Fact]
+    public async Task BlockedProvidersHaveABoundedCountAndNoWaitingQueue()
+    {
+        var scheduler = new NetworkProbeScheduler(2);
+        using var release = new ManualResetEventSlim();
+        int calls = 0;
+        bool Probe(string _) { Interlocked.Increment(ref calls); return release.Wait(TimeSpan.FromSeconds(5)); }
+        Task<bool>[] work = [scheduler.TryStart(@"\\availability-fixture\one", Probe)!,
+            scheduler.TryStart(@"\\availability-fixture\two", Probe)!];
+        try
+        {
+            for (int index = 0; index < 20; index++)
+                Assert.False(await NetworkPathAvailability.CheckAsync($@"\\availability-fixture\extra-{index}",
+                    directoryExists: Probe, scheduler: scheduler));
+        }
+        finally { release.Set(); await Task.WhenAll(work).WaitAsync(TimeSpan.FromSeconds(2)); }
+        Assert.Equal(2, calls);
+        Assert.True(await NetworkPathAvailability.CheckAsync(@"\\availability-fixture\after", directoryExists: _ => true,
+            scheduler: scheduler));
+    }
+
+    [Fact]
+    public async Task CancellingOneWaiterDoesNotCancelTheSharedProbe()
+    {
+        var scheduler = new NetworkProbeScheduler(1);
+        using var release = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource();
+        int calls = 0;
+        bool Probe(string _) { Interlocked.Increment(ref calls); return release.Wait(TimeSpan.FromSeconds(5)); }
+        const string path = @"\\availability-fixture\shared";
+        Task<bool> work = scheduler.TryStart(path, Probe)!;
+        try
+        {
+            Task<bool> cancelled = NetworkPathAvailability.CheckAsync(path, cancellation.Token, Probe, scheduler: scheduler);
+            Task<bool> surviving = NetworkPathAvailability.CheckAsync(path.ToUpperInvariant() + "\\", directoryExists: Probe,
+                scheduler: scheduler);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+            release.Set();
+            Assert.True(await surviving);
+            Assert.Equal(1, calls);
+        }
+        finally { release.Set(); await work.WaitAsync(TimeSpan.FromSeconds(2)); }
+    }
+
+    [Fact]
+    public async Task FailedProviderReleasesItsCapacity()
+    {
+        var scheduler = new NetworkProbeScheduler(1);
+        Assert.False(await NetworkPathAvailability.CheckAsync(@"\\availability-fixture\failed",
+            directoryExists: _ => throw new IOException("Simulated provider failure."), scheduler: scheduler));
+        Assert.True(await NetworkPathAvailability.CheckAsync(@"\\availability-fixture\healthy",
+            directoryExists: _ => true, scheduler: scheduler));
+    }
+
+    [Theory]
+    [InlineData(@"\\192.0.2.116", true)]
+    [InlineData(@"\\192.0.2.116\", true)]
+    [InlineData(@"\\server", true)]
+    [InlineData(@"\\?\UNC\server", true)]
+    [InlineData(@"\\?\unc\server\", true)]
+    [InlineData(@"\\192.0.2.116\sample-share", false)]
+    [InlineData(@"\\server\share\folder", false)]
+    [InlineData(@"\\?\UNC\server\share", false)]
+    [InlineData(@"\\?\C:\", false)]
+    [InlineData(@"\\.\pipe", false)]
+    [InlineData(@"\\.\", false)]
+    [InlineData(@"\\?\", false)]
+    [InlineData(@"\\?\UNC\", false)]
+    [InlineData(@"\\", false)]
+    [InlineData(@"C:\", false)]
+    [InlineData("", false)]
+    public void IsUncServerRoot_DistinguishesShareContainersFromDirectories(string path, bool expected)
+    {
+        Assert.Equal(expected, NetworkPathAvailability.IsUncServerRoot(path));
+    }
+
+    [Theory]
+    [InlineData(@"\\192.0.2.116")]
+    [InlineData(@"\\server\")]
+    [InlineData(@"\\?\UNC\server")]
+    public async Task CheckAsync_ServerRootDefersToShellWithoutProbingFileSystem(string path)
+    {
+        int directoryChecks = 0;
+        // Exercise initial navigation and later background checks: neither may
+        // reject a share container because Directory.Exists returns false.
+        for (int observation = 0; observation < 3; observation++)
+            Assert.True(await NetworkPathAvailability.CheckAsync(path, directoryExists: _ =>
+            {
+                directoryChecks++;
+                return false;
+            }));
+        Assert.Equal(0, directoryChecks);
+    }
+
+    [Fact]
+    public async Task CheckAsync_ServerRootHonorsCancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            NetworkPathAvailability.CheckAsync(@"\\server", cancellation.Token));
+    }
+
+    [Fact]
     public void ExplorerHost_PreservesUnavailableNetworkPath()
     {
         const string path = @"\\127.0.0.1\missing-share\folder";
@@ -10,6 +133,21 @@ public sealed class NetworkPathAvailabilityTests
 
         Assert.Equal(path, host.GetCurrentPath());
         Assert.Equal(NetworkPathStatus.NotNetwork, host.NetworkStatus);
+    }
+
+    [Theory]
+    [InlineData(@"\\wsl$\Ubuntu\home\user")]
+    [InlineData(@"\\wsl.localhost\Ubuntu\home\user")]
+    public void WslPath_ShowsUnsupportedMessageWithoutProbing(string path)
+    {
+        using var host = new ExplorerHost(path);
+        var observed = new List<NetworkPathStatus>();
+        host.NetworkPathStatusChanged += (_, _) => observed.Add(host.NetworkStatus);
+        host.NavigateTo(path);
+
+        Assert.Equal(path, host.GetCurrentPath());
+        Assert.Equal(NetworkPathStatus.Unavailable, host.NetworkStatus);
+        Assert.Equal([NetworkPathStatus.Unavailable], observed);
     }
 
     [Fact]
