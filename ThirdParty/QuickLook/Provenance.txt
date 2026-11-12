@@ -1,0 +1,46 @@
+Bundled QuickLook rendering engine and MultiExplorer.ViewerHost
+Licence: GPL-3.0-or-later; see LICENSE-GPL.txt.
+Copyright (C) 2017-2026 QL-Win Contributors.
+Project: https://github.com/QL-Win/QuickLook
+
+Managed engine and 25 renderer projects:
+Commit 8170d955d4a7ac0fabbc86df6bddd8bf79b41c68
+https://github.com/QL-Win/QuickLook/archive/8170d955d4a7ac0fabbc86df6bddd8bf79b41c68.zip
+Source\QuickLook-8170d955-source.zip
+SHA-256: F1824FDA18D3E4277D996F35AC425D105451F48DA346C6E711D4E1F8763D38F6
+
+Native bridges and Windows contracts from unmodified QuickLook 4.5.0 x64:
+https://github.com/QL-Win/QuickLook/releases/tag/4.5.0
+Downloaded QuickLook-4.5.0.7z SHA-256:
+D1D578DEB75B83EA09255B89382B088D35D38125C0C2B309825B1E20AC962B91
+QuickLook.Native64.dll SHA-256:
+FE00028EC98CDC8F088DA8D8A05CACB6F1B658FC7F40BABD22C2D95717EABD4F
+Matching source: Source\QuickLook-4.5.0-native-source.zip
+Source archive SHA-256:
+34C6640DCC21452CCA42E99108F100647DAF212D948CD47BB5A7A35774F2A92E
+
+Managed source is unchanged. Build-only compatibility inputs are included in
+Source\BuildCompatibility.props and .targets, with GitVersion.cs.txt and
+RebuildRenderer.ps1. They support SDK resource generation and unify shared
+System.Memory/Buffers/Numerics/Unsafe dependency versions across all plug-ins.
+Built using .NET SDK 10.0.402 for .NET Framework 4.6.2; application is x64.
+
+The separate GPL host's complete source is in Source\MultiExplorer.ViewerHost
+and Source\ViewerHostMessage.cs. It loads IViewer plug-ins directly and embeds
+only their content in MultiExplorer's own WinForms preview window. It supplies
+private IPC, separate per-session settings/cache, per-monitor DPI awareness and
+Space/Esc dismissal.
+It never instantiates QuickLook.App or QuickLook.ViewerWindow and does not start
+the upstream tray, updater, public IPC, shortcut registration or selection bridge.
+The installer plug-in is not initialised; its packages are previewed as archives.
+The host is GPL-3.0-or-later; the main application's original licence is unchanged.
+
+SUPPORTED_FORMATS.md is from the pinned commit. The host requires .NET Framework
+4.6.2 or later. HTML, Markdown and other web-based previews require Microsoft Edge
+WebView2 Runtime. Audio/video decoding uses the bundled LAV Filters 0.81.0;
+separate Windows codec extensions or codec packs are not normally required.
+MultiExplorer's private LibreOffice engine replaces the upstream Office-handler
+dependency for supported Office documents. Microsoft Office, installed Office
+preview handlers, and separate LibreOffice or Python installations are not needed.
+Third-party components retain their own licences; the complete source archive
+retains upstream notices and individual component attributions.

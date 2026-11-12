@@ -1,0 +1,97 @@
+namespace MultiExplorer;
+
+internal sealed partial class ArchivePasswordDialog
+{
+    private TextBox txtArchive = null!;
+    private TextBox txtPassword = null!;
+    private CheckBox chkShowPassword = null!;
+    private Label lblMessage = null!;
+
+    private void InitializeComponent()
+    {
+        var pnlLayout = new TableLayoutPanel();
+        txtArchive = new TextBox();
+        lblMessage = new Label();
+        var lblPassword = new Label();
+        txtPassword = new TextBox();
+        chkShowPassword = new CheckBox();
+        var lblPrivacy = new Label();
+        var pnlButtons = new FlowLayoutPanel();
+        var btnUnlock = new RoundedButton();
+        var btnCancel = new RoundedButton();
+        SuspendLayout();
+        pnlLayout.Dock = DockStyle.Fill;
+        pnlLayout.AutoSize = true;
+        pnlLayout.Padding = new Padding(16);
+        pnlLayout.ColumnCount = 1;
+        pnlLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        pnlLayout.RowCount = 7;
+        for (int row = 0; row < 7; row++) pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        txtArchive.Name = "txtArchive";
+        txtArchive.AccessibleName = "Archive";
+        txtArchive.ReadOnly = true;
+        txtArchive.BorderStyle = BorderStyle.None;
+        txtArchive.Dock = DockStyle.Fill;
+        txtArchive.TabStop = false;
+        txtArchive.Margin = new Padding(3, 3, 3, 12);
+        pnlLayout.Controls.Add(txtArchive, 0, 0);
+        lblMessage.Name = "lblMessage";
+        lblMessage.AutoSize = true;
+        lblMessage.Dock = DockStyle.Fill;
+        lblMessage.Margin = new Padding(3, 3, 3, 12);
+        pnlLayout.Controls.Add(lblMessage, 0, 1);
+        lblPassword.Text = "&Password:";
+        lblPassword.AutoSize = true;
+        pnlLayout.Controls.Add(lblPassword, 0, 2);
+        txtPassword.Name = "txtPassword";
+        txtPassword.AccessibleName = "Archive password";
+        txtPassword.UseSystemPasswordChar = true;
+        txtPassword.Dock = DockStyle.Fill;
+        txtPassword.TabIndex = 0;
+        txtPassword.Margin = new Padding(3, 6, 3, 6);
+        pnlLayout.Controls.Add(txtPassword, 0, 3);
+        chkShowPassword.Name = "chkShowPassword";
+        chkShowPassword.Text = "&Show password";
+        chkShowPassword.AutoSize = true;
+        chkShowPassword.TabIndex = 1;
+        chkShowPassword.CheckedChanged += new EventHandler(chkShowPassword_CheckedChanged);
+        pnlLayout.Controls.Add(chkShowPassword, 0, 4);
+        lblPrivacy.Text = "The password is remembered only while this archive is open.";
+        lblPrivacy.AutoSize = true;
+        lblPrivacy.Dock = DockStyle.Fill;
+        lblPrivacy.Margin = new Padding(3, 12, 3, 12);
+        pnlLayout.Controls.Add(lblPrivacy, 0, 5);
+        pnlButtons.AutoSize = true;
+        pnlButtons.Dock = DockStyle.Fill;
+        pnlButtons.FlowDirection = FlowDirection.RightToLeft;
+        pnlButtons.TabIndex = 2;
+        btnCancel.Text = "Cancel";
+        btnCancel.AutoSize = true;
+        btnCancel.Padding = new Padding(16, 7, 16, 7);
+        btnCancel.DialogResult = DialogResult.Cancel;
+        btnUnlock.Text = "Unlock";
+        btnUnlock.AutoSize = true;
+        btnUnlock.Padding = new Padding(16, 7, 16, 7);
+        btnUnlock.DialogResult = DialogResult.OK;
+        pnlButtons.Controls.Add(btnCancel);
+        pnlButtons.Controls.Add(btnUnlock);
+        pnlLayout.Controls.Add(pnlButtons, 0, 6);
+        Controls.Add(pnlLayout);
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        ClientSize = new Size(520, 300);
+        MinimumSize = new Size(460, 0);
+        Text = "Archive password";
+        StartPosition = FormStartPosition.CenterParent;
+        ShowInTaskbar = false;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        AcceptButton = btnUnlock;
+        CancelButton = btnCancel;
+        Shown += new EventHandler(ArchivePasswordDialog_Shown);
+        FormClosed += new FormClosedEventHandler(ArchivePasswordDialog_FormClosed);
+        ResumeLayout(true);
+    }
+}

@@ -1,0 +1,19 @@
+LibreOffice 26.2.6.3 source availability
+
+The complete matching, unmodified LibreOffice source archives are distributed
+separately from the installed renderer to keep the application download smaller.
+Download MultiExplorer-Office-Sources-<MultiExplorer version>.zip from the same
+location as the corresponding MultiExplorer installer. No source download is
+needed to preview documents; document rendering remains local and offline.
+
+Distributors: offer this companion source archive beside the corresponding MSI,
+with the same access and without an additional charge. Include it with offline
+distribution media. Preserve the original licences, notices and Provenance.txt.
+The source is available under MPL-2.0 and the original component licences.
+
+The original source archives are also available directly from The Document Foundation:
+https://download.documentfoundation.org/libreoffice/src/26.2.6/libreoffice-26.2.6.3.tar.xz
+https://download.documentfoundation.org/libreoffice/src/26.2.6/libreoffice-dictionaries-26.2.6.3.tar.xz
+https://download.documentfoundation.org/libreoffice/src/26.2.6/libreoffice-translations-26.2.6.3.tar.xz
+
+Provenance.txt records the pinned versions, download locations and SHA-256 hashes.

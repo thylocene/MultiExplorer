@@ -1,0 +1,12 @@
+{
+  "Disk": "KXG60ZNV1T02 KIOXIA",
+  "Bus": "NVMe",
+  "DiskBytes": 1024209543168,
+  "CPU": "Intel(R) Xeon(R) W-11955M CPU @ 2.60GHz",
+  "Cores": 8,
+  "LogicalProcessors": 16,
+  "OS": "Microsoft Windows 11 Enterprise",
+  "OSVersion": "10.0.26200",
+  "MemoryGiB": 63.7,
+  "FreeMemoryGiB": 36.7
+}

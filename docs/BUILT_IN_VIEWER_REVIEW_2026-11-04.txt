@@ -1,0 +1,302 @@
+﻿MULTIEXPLORER BUILT-IN VIEWER REVIEW
+4 November 2026
+Application reviewed: Debug 1.8.97
+
+UI INVESTIGATION FOLLOW-UP: DEBUG 1.8.99
+The eight startup visibility failures were subsequently traced to a test timer
+running during application-context disposal. Correcting test teardown passes all
+ten startup scenarios; those failures did not establish a startup visibility bug.
+The native close wait was traced to synchronous Windows Explorer folder-change
+notification deregistration. The follow-up exit guard first detaches native
+windows, then bounds native cleanup; viewer/Office cleanup remains awaited.
+A related UI blocking issue when disabling busy native children is also fixed.
+See docs\UI_FAILURE_INVESTIGATION_2026-11-04.txt for evidence and final validation.
+FOLLOW-UP: DEBUG 1.8.98
+Both P1 findings below have been addressed: failed content workers are reaped,
+and exit awaits viewer/Office cleanup. All seven new lifecycle cases passed.
+Broader UI failures were compared with the unchanged 1.8.96 Release assembly;
+the same eight visibility cases and native browser close timeout reproduce there.
+The close diagnostic shows viewer and Office cleanup complete before native
+browser teardown stalls. Full validation and limits are in BUILD_SUMMARY.txt.
+The findings and source references below describe the original 1.8.97 audit.
+
+ORIGINAL AUDIT RESULT
+Two high-priority reliability/lifecycle defects were reproduced. Additional
+confirmed performance and interaction issues affect startup feedback, rapid file
+selection, resizing, cached Office previews and resource use. Search also creates
+a separate Office engine instead of reusing the main window's shared engine.
+
+Application source and binaries were reviewed in place. Diagnostic programs,
+fake IPC endpoints, padded document copies and evidence live in the unique local
+temporary folder listed at the end. The existing executable and the original
+CyberIssue.docx were verified unchanged.
+
+P1: CONTENT-RENDERER FAILURES DO NOT INVALIDATE THE FAILED SESSION
+Confidence: reproduced against the existing compiled viewer session.
+
+A private fake content renderer was made unresponsive after its Ready response.
+The normal request timed out after 30.07 seconds. The
+subsequent preview reused the same live process and failed again. A malformed IPC
+response also terminated the parent's read loop, but the next request reused that
+process/pipe and waited for a response that could no longer be dispatched.
+
+The new LibreOffice recovery handles the Office conversion worker; this is the
+separate content-renderer process used by PDFs, Markdown, images and other types.
+EnsureWorkerAsync checks process/pipe liveness, while request-timeout handling
+only clears preview state and displays an error. ReadMessagesAsync faults the
+current pending requests without marking the session unusable.
+
+Impact: Space can repeatedly fail or wait 30 seconds after a plug-in hangs or
+the response reader fails. The error tells the user to retry, but retry reuses
+the failed session. Closing can itself wait for another Reset timeout.
+
+Recommended fix: track the response-reader task/session health; invalidate and
+tear down the content worker on internal request timeout or reader termination.
+Bound shutdown writes as well as process-exit waits. Start a clean worker for the
+next request. Keep ordinary unsupported-format responses distinct from a broken
+transport or an unresponsive plug-in.
+
+References:
+C:\Projects\MultiExplorer\BundledFileViewerSession.cs:201
+C:\Projects\MultiExplorer\BundledFileViewerSession.cs:254
+C:\Projects\MultiExplorer\BundledFileViewerSession.cs:271
+
+P1: NORMAL-EXIT CLEANUP IS NOT AWAITED
+Confidence: source confirmed; disposal pattern reproduced in private processes.
+
+MainForm.Dispose starts Office disposal without awaiting it. Viewer-session
+Dispose similarly starts asynchronous cleanup and returns. Program exits its UI
+run loop without awaiting those cleanup operations.
+
+Three separate test processes used the same compiled OfficeDocumentRenderer and
+the same fire-and-forget disposal pattern. All three exited with their Office
+workspace and one rendered PDF still present. Each retained PDF was 71,466 bytes.
+The original preview input folders were removed, and the tested Office worker
+processes stopped; cached document output remained. The retained test caches
+were recorded and then removed.
+
+This reproduces the shutdown race rather than closing the user's running main
+window. The actual MainForm call site follows the same non-awaited pattern.
+
+Impact: document PDFs and profile/cache files can remain in the user's temporary
+directory after normal exit. Cleanup can also stop before the content worker is
+reaped. The Office lifetime job correctly stops its native processes, but that
+does not remove files or give the content renderer the same lifetime guarantee.
+
+Recommended fix: implement an awaited application shutdown sequence that cancels
+loads, unloads previews, stops owned workers and removes their temporary data
+before the UI dispatcher/process exits. Consider a lifetime job for the content
+worker and verified cleanup of abandoned application-owned temporary directories.
+
+References:
+C:\Projects\MultiExplorer\MainForm.cs:945
+C:\Projects\MultiExplorer\OfficeDocumentRenderer.cs:323
+C:\Projects\MultiExplorer\BundledFileViewerSession.cs:417
+C:\Projects\MultiExplorer\Program.cs:94
+
+P2: RESIZE EVENTS ACCUMULATE WHILE A DOCUMENT IS LOADING
+Confidence: reproduced.
+
+A delayed Office conversion was held while the preview window was resized 120
+times. On completion, the session sent 120 Resize messages, all containing the
+same final width/height. ResizeAsync queues behind the same command semaphore
+as document loading and reads the current viewport only when it gets the gate.
+
+Impact: redundant IPC, native window moves and layout/render work after loading.
+The queue grows with user resize activity rather than the number of distinct
+sizes that still need to be displayed.
+
+Recommended fix: coalesce queued resizes and send only the latest dimensions,
+with a small throttle during interactive resizing. Drop obsolete resize work
+when a preview closes or changes.
+
+References:
+C:\Projects\MultiExplorer\BundledFileViewerSession.cs:168
+C:\Projects\MultiExplorer\MultiExplorer.ViewerHost\RendererApplication.cs:136
+
+P2: FIRST-VIEW REQUESTS HAVE NO FEEDBACK WHILE WARM-UP HOLDS THE GATE
+Confidence: reproduced.
+
+With a two-second simulated content-worker startup, a preview request issued
+during PrepareAsync had no PreviewWindow after 250 ms. The request completed
+after 2.61 seconds. ToggleAsync creates its loading window
+only after acquiring the semaphore already held by background preparation.
+
+The real warm-up is also triggered after initial pane presentation completes,
+which can occur later than the main window first becoming visible. Initial
+folder loading has a 30-second fallback before that completion path.
+
+Impact: a first Space press can appear to do nothing while background startup is
+still running. The preparation path prevents the preview from showing its own
+loading/cancel UI immediately.
+
+Recommended fix: present loading/cancellation feedback before waiting for the
+shared preparation operation, and share the in-flight initialization task rather
+than placing the entire user request behind an invisible preparation gate.
+
+References:
+C:\Projects\MultiExplorer\BundledFileViewerSession.cs:59
+C:\Projects\MultiExplorer\BundledFileViewerSession.cs:152
+C:\Projects\MultiExplorer\MainForm.cs:569
+
+P2: A DIFFERENT FILE REQUEST IS SILENTLY DROPPED DURING AN ACTIVE PREVIEW LOAD
+Confidence: controller behavior reproduced.
+
+A pending preview of first.docx was followed by a request for different.pdf.
+Only first.docx reached the built-in viewer. The controller's _previewPending
+guard ignores every request while one is in progress, without checking the path.
+
+This also implements the existing decision to ignore repeated Space presses
+during loading. The problem is that distinct selections receive the same
+treatment as duplicate requests.
+
+Impact: users selecting another file during a slow Office conversion can see no
+response to Space and must retry after the previous request finishes or closes.
+
+Recommended fix: continue deduplicating identical requests, while retaining the
+latest distinct selection or explicitly cancelling/replacing the previous load.
+This is an interaction-policy change and should retain keyboard repeat tests.
+
+Reference:
+C:\Projects\MultiExplorer\FilePreviewController.cs:29
+
+P2: SEARCH RESULTS CREATE ANOTHER OFFICE ENGINE AND CACHE
+Confidence: confirmed constructor/call flow; not separately benchmarked.
+
+The main window injects one shared OfficeDocumentRenderer into both panes.
+FileSearchDialog constructs its own FilePreviewController, and MainForm does not
+pass a preview delegate that reuses the shared service. A search-result Office
+preview therefore owns another Office renderer, cache and content-worker session.
+
+Impact: repeated cold startup and conversion for a file already previewed in a
+main pane, plus another native Office process set. The extra Office engine can
+remain alive until the search dialog closes.
+
+Recommended fix: inject the existing shared Office renderer into search preview
+routing, retaining a separate visual session if independent windows are wanted.
+
+References:
+C:\Projects\MultiExplorer\MainForm.cs:1179
+C:\Projects\MultiExplorer\FileSearchDialog.cs:18
+C:\Projects\MultiExplorer\FileSearchDialog.cs:77
+C:\Projects\MultiExplorer\FilePreviewController.cs:10
+
+P2: CACHED PREVIEWS STILL COPY AND HASH THE COMPLETE ORIGINAL FILE
+Confidence: reproduced using a real Office renderer.
+
+Before checking the PDF cache, RenderAsync copies the full source into a
+temporary snapshot and then reads that snapshot again to compute its hash.
+Cache hits avoid LibreOffice conversion but retain this source-size-dependent
+work.
+
+Median repeated-preview timings over three cache hits:
+  Source about 29 KB:   0.021 seconds
+  Source about 64 MiB:  0.757 seconds
+  Source about 128 MiB: 1.473 seconds
+
+The larger DOCX files contained inert, unreferenced ZIP padding around the same
+document. This isolates source-size overhead from document layout complexity.
+The run recorded three conversions and nine cache hits.
+
+For a 128 MiB input, the current snapshot/hash path processes roughly 384 MiB of
+logical file I/O per hit before the small cached PDF copy: read the source,
+write the snapshot, then read the snapshot to hash it. Physical disk traffic
+depends on the operating-system cache.
+
+Recommended fix: first combine snapshot copying and hashing into one streaming
+pass. Further cache acceleration must retain content-change detection; a
+length/timestamp-only shortcut would break the existing changed-content-with-
+restored-timestamp regression protection.
+
+References:
+C:\Projects\MultiExplorer\OfficeDocumentRenderer.cs:88
+C:\Projects\MultiExplorer\OfficeDocumentRenderer.cs:90
+C:\Projects\MultiExplorer\OfficeDocumentRenderer.cs:95
+C:\Projects\MultiExplorer\OfficeDocumentRenderer.cs:247
+
+RESOURCE POLICY: EAGER WARM-UP HAS A MATERIAL MEMORY COST
+Confidence: measured; a steady resource cost rather than a measured growth leak.
+
+Before opening a preview, one warm Office engine and two prepared pane content
+helpers used 314.8 MiB of private committed memory in total. Their
+summed working sets were 407.8 MiB; working-set sums can count shared
+pages more than once. These figures exclude the main application/diagnostic host.
+LibreOffice warm-up itself took 12.35 seconds
+in this run.
+
+The Office engine is prepared whenever Built-in is selected, even if the user
+only previews text/images. Focusing the second pane prepares its separate
+content helper. Switching to Disabled or QuickLook does not explicitly stop the
+already-created background services.
+
+Recommended policy: decide an idle/memory budget; consider preparing Office on
+Office-file selection, sharing its engine with search, and releasing warm
+services when the provider is disabled. Retain the deliberate trade-off between
+first-preview latency and background resource use.
+
+References:
+C:\Projects\MultiExplorer\MainForm.cs:582
+C:\Projects\MultiExplorer\MainForm.cs:1683
+C:\Projects\MultiExplorer\BundledFileViewerSession.cs:152
+
+FAULT-ISOLATION RISK: ONE PLUG-IN INITIALIZATION FAILURE STOPS ALL PREVIEWS
+Confidence: source control flow; no bad plug-in was injected.
+
+LoadPlugins loads every renderer and calls Init without a per-plug-in exception
+boundary. An exception in an optional plug-in reaches the startup catch and
+shuts down the entire content host, including unrelated formats.
+
+Recommended fix: isolate optional plug-in initialization, log unavailable
+renderers and report the affected formats while keeping healthy renderers usable.
+
+Reference:
+C:\Projects\MultiExplorer\MultiExplorer.ViewerHost\RendererApplication.cs:101
+
+BUILD/DEPLOYMENT COST
+The complete viewer runtime and source hierarchy is harvested/copied into
+viewer-host output, main Debug output, test output and Release publish as needed.
+This introduces tens of thousands of file checks and multiple large staged copies.
+The complete runtime/licence/source distribution is intentional; use incremental
+staging/manifests for immutable components rather than dropping required files.
+No build-timing comparison was performed during this audit.
+
+References:
+C:\Projects\MultiExplorer\MultiExplorer.csproj:159
+C:\Projects\MultiExplorer\MultiExplorer.csproj:172
+
+WHAT THE REVIEW ALSO VERIFIED
+- The Office retry introduced in 1.8.97 is separate from the content-host defect.
+  Its earlier 48-case Office/viewer/Help regression result was used as baseline.
+- Main-pane Office work uses a shared semaphore and a bounded PDF cache.
+- Office snapshots protect original documents; macro execution and link updates
+  remain disabled in the private driver.
+- Fixed light colours and explicit light button palettes are present in the
+  viewer; they were not flagged as regressions.
+- Application binary hashes and the original CyberIssue.docx hash were unchanged.
+- Temporary fake renderer processes were reaped. The three intentionally retained
+  shutdown-probe caches were removed after their metadata was recorded.
+
+LIMITS
+The controlled IPC tests used temporary fake endpoints to force otherwise hard-
+to-trigger failures in the real compiled session/controller. Office timings and
+shutdown probes used the real bundled LibreOffice engine. This is not an
+exhaustive compatibility or soak test of every upstream plug-in. Network shares,
+machine suspend/resume and live monitor/DPI changes were not exercised.
+
+RECOMMENDED ORDER
+1. Recover/reap the content host on timeouts and reader failures.
+2. Await shutdown cleanup and verify actual application exit end to end.
+3. Coalesce resize requests and improve queued-preview feedback.
+4. Share Office rendering/cache with search and reduce cache-hit I/O.
+5. Set an explicit warm-up/idle-memory policy and isolate plug-in startup faults.
+
+EVIDENCE
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer-ViewerAudit-55fe20a5f600422fbf5e9abb2eadbe90
+
+  ipc-findings.json           controlled real-session/controller probes
+  office-audit.json           real-engine cache timings
+  resource-processes.json    private process-tree memory counters
+  shutdown-findings.json     three fire-and-forget shutdown reproductions
+  source-references.json     source locations used in this review
+  audit-safety-verification.json
+  binary-baseline.json

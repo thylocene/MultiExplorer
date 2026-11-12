@@ -1,0 +1,20 @@
+<Project>
+  <PropertyGroup>
+    <_EnglishOfficeRuntimeScript>$(MSBuildThisFileDirectory)Set-EnglishRuntime.ps1</_EnglishOfficeRuntimeScript>
+    <_OptimizeOfficeRuntimeScript>$(MSBuildThisFileDirectory)Optimize-OfficeRuntime.ps1</_OptimizeOfficeRuntimeScript>
+    <_OfficeRuntimeOutputSubdirectory>BuiltInViewer\OfficeRenderer\</_OfficeRuntimeOutputSubdirectory>
+    <_OfficeRuntimeOutputSubdirectory Condition="'$(MSBuildProjectName)' == 'MultiExplorer.ViewerHost'">OfficeRenderer\</_OfficeRuntimeOutputSubdirectory>
+  </PropertyGroup>
+  <!-- Copying a reduced runtime does not remove files left by an older build.
+       Apply the same language policy to every output that can be run or packaged. -->
+  <Target Name="KeepEnglishOfficeRuntimeForBuild" AfterTargets="Build"
+          Condition="'$(DesignTimeBuild)' != 'true' and Exists('$(TargetDir)$(_OfficeRuntimeOutputSubdirectory)program\soffice.com')">
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(_EnglishOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(TargetDir)$(_OfficeRuntimeOutputSubdirectory).&quot;" />
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(_OptimizeOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(TargetDir)$(_OfficeRuntimeOutputSubdirectory).&quot;" />
+  </Target>
+  <Target Name="KeepEnglishOfficeRuntimeForPublish" AfterTargets="PublishViewerHost"
+          Condition="Exists('$(PublishDir)BuiltInViewer\OfficeRenderer\program\soffice.com')">
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(_EnglishOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(PublishDir)BuiltInViewer\OfficeRenderer\.&quot;" />
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(_OptimizeOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(PublishDir)BuiltInViewer\OfficeRenderer\.&quot;" />
+  </Target>
+</Project>

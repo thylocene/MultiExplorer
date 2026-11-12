@@ -1,0 +1,15 @@
+{
+  "StartedUtc": "2026-10-22T23:06:39.3388794Z",
+  "Framework": ".NET 8.0.31",
+  "OS": "Microsoft Windows 10.0.26200",
+  "ProcessorCount": 16,
+  "Drive": "C:\\",
+  "FileSystem": "NTFS",
+  "FreeBytesAtStart": 419587047424,
+  "CachePolicy": "Warm Windows caches; no system-wide cache purge. Fresh destination for each run.",
+  "CopyTiming": "Preflight plus complete copy pipeline, including metadata and normal progress-state writes.",
+  "FlushPolicy": "After timing, explicitly flush every destination file to disk before verification and cleanup.",
+  "DirectoryWorkers": 2,
+  "Repetitions": 3,
+  "Configuration": "Release; isolated production pipeline copy; only namespace and concurrency selection changed."
+}

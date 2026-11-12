@@ -1,0 +1,23 @@
+{
+  // Check maintained documentation, excluding generated builds and scratch data.
+  "globs": ["**/*.md", "**/*.markdown"],
+  "ignores": [
+    "**/bin/**",
+    "**/obj/**",
+    "**/node_modules/**",
+    "ThirdParty/QuickLook/SUPPORTED_FORMATS.md",
+    "ThirdParty/LibreOffice/**",
+    "tmp/**",
+    ".git/**",
+    ".codex/**",
+    ".agents/**",
+    ".aws/**"
+  ],
+  "config": {
+    "default": true,
+    // Keep prose readable without breaking source code or Markdown table rows.
+    "MD013": { "line_length": 100, "code_blocks": false, "tables": false },
+    // Repeated subsection titles are valid under different parent sections.
+    "MD024": { "siblings_only": true }
+  }
+}

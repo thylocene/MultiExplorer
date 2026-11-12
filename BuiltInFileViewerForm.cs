@@ -1,0 +1,130 @@
+using System.Diagnostics;
+
+namespace MultiExplorer;
+
+/// <summary>The application's own window; the separate helper supplies only its content.</summary>
+internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
+{
+    private string? _path;
+    private Icon? _previewIcon;
+    private bool _messageFilterRegistered;
+    internal event EventHandler? ViewportChanged;
+    internal event EventHandler? BackRequested;
+    internal event EventHandler? ForwardRequested;
+    internal nint PreviewHandle => pnlPreview.Handle;
+    internal Size ViewportSize => pnlPreview.ClientSize;
+
+    internal BuiltInFileViewerForm(Control owner)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        InitializeComponent();
+        if (owner.FindForm()?.Icon is { } icon)
+        {
+            _previewIcon = (Icon)icon.Clone();
+            Icon = _previewIcon;
+        }
+        ApplyTheme();
+    }
+
+    internal void SetFile(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        _path = path;
+        lblFileName.Text = Path.GetFileName(path);
+        Text = $"MultiExplorer — Built-in viewer — {lblFileName.Text}";
+        SetStatus("Loading preview…");
+        pnlPreview.Focus();
+    }
+
+    internal void SetStatus(string text)
+    {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired) { BeginInvoke(new Action(() => SetStatus(text))); return; }
+        lblStatus.Text = text;
+    }
+
+    internal void SetNavigationState(bool canGoBack, bool canGoForward)
+    {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired) { BeginInvoke(new Action(() => SetNavigationState(canGoBack, canGoForward))); return; }
+        btnBack.Enabled = canGoBack;
+        btnForward.Enabled = canGoForward;
+    }
+
+    internal static Color ViewerBackground => Color.FromArgb(250, 250, 250);
+    internal static Color ViewerForeground => Color.FromArgb(25, 25, 25);
+
+    internal void ApplyTheme()
+    {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired) { BeginInvoke(new Action(ApplyTheme)); return; }
+        ApplyLightPalette(this);
+        if (IsHandleCreated)
+            ThemeManager.ApplyLightViewerWindowTheme(Handle);
+        Invalidate(true);
+    }
+
+    private static void ApplyLightPalette(Control control)
+    {
+        control.BackColor = ViewerBackground;
+        control.ForeColor = ViewerForeground;
+        foreach (Control child in control.Controls) ApplyLightPalette(child);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyTheme();
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // Start on the preview surface without giving a button initial focus.
+        pnlPreview.Focus();
+        if (!_messageFilterRegistered)
+        {
+            Application.AddMessageFilter(this);
+            _messageFilterRegistered = true;
+        }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        RemoveMessageFilter();
+        base.OnFormClosed(e);
+    }
+
+    private void RemoveMessageFilter()
+    {
+        if (!_messageFilterRegistered) return;
+        Application.RemoveMessageFilter(this);
+        _messageFilterRegistered = false;
+    }
+
+    public bool PreFilterMessage(ref Message message)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated
+            || message.Msg != 0x100 || ModifierKeys != Keys.None
+            || message.WParam.ToInt64() != 0x1B
+            || message.HWnd != Handle && !NativeMethods.IsChild(Handle, message.HWnd)) return false;
+        if ((message.LParam.ToInt64() & (1L << 30)) == 0) Close();
+        return true;
+    }
+
+    private void pnlPreview_Resize(object? sender, EventArgs e) => ViewportChanged?.Invoke(this, EventArgs.Empty);
+    private void btnClose_Click(object? sender, EventArgs e) => Close();
+    private void btnBack_Click(object? sender, EventArgs e) => BackRequested?.Invoke(this, EventArgs.Empty);
+    private void btnForward_Click(object? sender, EventArgs e) => ForwardRequested?.Invoke(this, EventArgs.Empty);
+
+    private void btnOpen_Click(object? sender, EventArgs e)
+    {
+        if (_path is null) return;
+        try { using Process? launched = Process.Start(FileLaunch.CreateStartInfo(_path)); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            SetStatus("Could not open the file: " + ex.Message);
+            AppLog.Warn(ex, nameof(BuiltInFileViewerForm), "Could not open the previewed file.");
+        }
+    }
+}

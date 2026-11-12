@@ -1,0 +1,56 @@
+Private Office-document rendering engine: LibreOffice 26.2.6.3 x64
+Copyright (C) 2000-2026 LibreOffice contributors.
+Distributed under MPL-2.0 with additional third-party licences; complete original
+licence texts and notices are in license.txt, LICENSE.html, NOTICE and readmes.
+
+Official binary:
+https://download.documentfoundation.org/libreoffice/stable/26.2.6/win/x86_64/LibreOffice_26.2.6_Win_x86-64.msi
+SHA-256: F9877032FD908BEB9C0DDF06DF4AF5C2E85F419C42E14876C4CCE5AAE5FB2660
+Binary version/build: 26.2.6.3 / 8221e31b3ac356a1623c672912a3d2b492f7e3d1
+Verified against the official Metalink SHA-256 before administrative extraction.
+
+This is an extracted private runtime, not a system installation. Retained payload files
+retain their original contents. Non-English interface packs, dictionaries,
+AutoCorrect/AutoText, translated configuration/help/readmes and localized document
+templates are omitted. English variants, common resources, fonts, Unicode and
+shared locale/number-format data are retained. Reapply the selection using
+MultiExplorer.OfficeRenderer\Set-EnglishRuntime.ps1 after replacing the runtime;
+EnglishRuntime.targets applies it to Debug, test and published output, including
+files left by older builds. Original notices and matching source remain available.
+Optimize-OfficeRuntime.ps1 also omits the suite's own Help, extensions disabled by
+the private renderer, and Fonts files with byte-identical copies in
+share/fonts/truetype. Rendering fonts, common font resources, conversion engines,
+Unicode and shared locale data remain. The same policy cleans stale build outputs.
+The x64 runtime libraries from System64 are placed beside the
+engine in program; the included fonts are also placed in share/fonts/truetype.
+MultiExplorer's CC0 office_preview.py driver uses the bundled Python interpreter
+and a private headless program/soffice.com process. One initialized engine and
+temporary profile are reused for the application session, independently of any
+installed suite. A lifetime job owns the driver and all its native child processes.
+Documents are local snapshots loaded hidden/read-only through UNO, with profile
+macro security set to Very High, NEVER_EXECUTE macros and NO_UPDATE links.
+Bundled dictionary/extensions are disabled for conversion; the profile fixes the
+UI locale to en-US and marks initial setup complete. GPU/OpenCL are disabled in
+the child environment. These private settings do not alter the installed suite.
+It renders locally to PDF for the built-in viewer. Microsoft Office and a
+separate LibreOffice installation are not required. User documents are not edited.
+Up to eight unchanged PDFs / 64 MiB are cached privately until application exit,
+keyed by source path and snapshot contents. Each viewer receives a separate copy.
+
+Complete matching source archives are supplied in the separate companion
+MultiExplorer-Office-Sources-<MultiExplorer version>.zip beside the corresponding
+MSI or on the same offline distribution media. They are not required for previews.
+OfficeRenderer\SOURCE.txt records source availability and original download URLs.
+The build verifies each original archive against the hashes below, then verifies
+every companion ZIP entry against its source. The source archives are retained
+locally under ThirdParty\LibreOffice\Source for reproducible offline releases.
+
+Original source downloads:
+https://download.documentfoundation.org/libreoffice/src/26.2.6/
+libreoffice-26.2.6.3.tar.xz
+SHA-256: 3A2570AA7087BF8E0CBDF49AC5BD0E452C2025274AF99E07882DAA104C5685BD
+libreoffice-dictionaries-26.2.6.3.tar.xz
+SHA-256: 5C0B2ACF3D734D2CEDE32E3B37B5FBDD73DDA9A1FBE6B5A00D98F7E234A40C9B
+libreoffice-translations-26.2.6.3.tar.xz
+SHA-256: ED3575BA14FCD50FD52C61CB8C54ADE2B57567CC916AA5C327B3C631192D345B
+Source archives retain build instructions and original component notices.
