@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <_OptimizeViewerRuntimeScript>$(MSBuildThisFileDirectory)Optimize-ViewerRuntime.ps1</_OptimizeViewerRuntimeScript>
+    <_ViewerRuntimeOutputSubdirectory>BuiltInViewer\</_ViewerRuntimeOutputSubdirectory>
+    <_ViewerRuntimeOutputSubdirectory Condition="'$(MSBuildProjectName)' == 'MultiExplorer.ViewerHost'"></_ViewerRuntimeOutputSubdirectory>
+  </PropertyGroup>
+  <!-- Copying selected files cannot remove the larger payload from an older build. -->
+  <Target Name="KeepX64ViewerRuntimeForBuild" AfterTargets="Build"
+          Condition="'$(DesignTimeBuild)' != 'true' and Exists('$(TargetDir)$(_ViewerRuntimeOutputSubdirectory)MultiExplorer.ViewerHost.exe')">
+    <PropertyGroup>
+      <_ViewerRuntimeSourceArguments></_ViewerRuntimeSourceArguments>
+      <_ViewerRuntimeSourceArguments Condition="'$(_ViewerHostDirectory)' != ''">-SourceDirectory &quot;$(_ViewerHostDirectory).&quot;</_ViewerRuntimeSourceArguments>
+      <_ViewerRuntimeSourceArguments Condition="'$(MSBuildProjectName)' == 'MultiExplorer.Tests' and '$(_ApplicationOutputDirectory)' != ''">-SourceDirectory &quot;$(_ApplicationOutputDirectory)BuiltInViewer\.&quot;</_ViewerRuntimeSourceArguments>
+    </PropertyGroup>
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(_OptimizeViewerRuntimeScript)&quot; -RuntimeDirectory &quot;$(TargetDir)$(_ViewerRuntimeOutputSubdirectory).&quot; $(_ViewerRuntimeSourceArguments)" />
+  </Target>
+  <Target Name="KeepX64ViewerRuntimeForPublish" AfterTargets="PublishViewerHost"
+          Condition="Exists('$(PublishDir)BuiltInViewer\MultiExplorer.ViewerHost.exe')">
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(_OptimizeViewerRuntimeScript)&quot; -RuntimeDirectory &quot;$(PublishDir)BuiltInViewer\.&quot; -SourceDirectory &quot;$(_ViewerHostDirectory).&quot;" />
+  </Target>
+</Project>

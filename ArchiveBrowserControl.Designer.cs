@@ -1,0 +1,124 @@
+namespace MultiExplorer;
+
+internal sealed partial class ArchiveBrowserControl
+{
+    private ArchiveListView lvEntries = null!;
+    private Label lblPath = null!;
+    private Label lblStatus = null!;
+    private RoundedButton btnUp = null!;
+    private RoundedButton btnExtractSelected = null!;
+    private RoundedButton btnExtractAll = null!;
+    private RoundedButton btnCancel = null!;
+    private ContextMenuStrip cmsEntries = null!;
+    private ToolStripMenuItem miOpen = null!;
+    private ToolStripMenuItem miExtractSelected = null!;
+    private ToolStripMenuItem miExtractAll = null!;
+
+    private void InitializeComponent()
+    {
+        var pnlLayout = new TableLayoutPanel();
+        var pnlActions = new FlowLayoutPanel();
+        var pnlList = new Panel();
+        var btnClose = new RoundedButton();
+        btnUp = new RoundedButton();
+        btnExtractSelected = new RoundedButton();
+        btnExtractAll = new RoundedButton();
+        btnCancel = new RoundedButton();
+        lblPath = new Label();
+        lblStatus = new Label();
+        lvEntries = new ArchiveListView();
+        cmsEntries = new ContextMenuStrip();
+        miOpen = new ToolStripMenuItem("Open");
+        miExtractSelected = new ToolStripMenuItem("Extract selected…");
+        miExtractAll = new ToolStripMenuItem("Extract all…");
+        SuspendLayout();
+        pnlLayout.Dock = DockStyle.Fill;
+        pnlLayout.ColumnCount = 1;
+        pnlLayout.RowCount = 4;
+        pnlLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        pnlLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        lblPath.Name = "lblPath";
+        lblPath.Text = "Opening archive…";
+        lblPath.AutoSize = true;
+        lblPath.Dock = DockStyle.Fill;
+        lblPath.AutoEllipsis = true;
+        lblPath.MaximumSize = new Size(0, 52);
+        lblPath.Padding = new Padding(6);
+        pnlLayout.Controls.Add(lblPath, 0, 0);
+        pnlActions.AutoSize = true;
+        pnlActions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        pnlActions.Dock = DockStyle.Fill;
+        btnUp.Name = "btnUp";
+        btnUp.Text = "Up";
+        btnExtractSelected.Name = "btnExtractSelected";
+        btnExtractSelected.Text = "Extract selected…";
+        btnExtractAll.Name = "btnExtractAll";
+        btnExtractAll.Text = "Extract all…";
+        btnClose.Name = "btnClose";
+        btnClose.Text = "Close archive";
+        btnCancel.Name = "btnCancel";
+        btnCancel.Text = "Cancel";
+        btnCancel.Visible = false;
+        foreach (RoundedButton button in new[] { btnUp, btnExtractSelected, btnExtractAll, btnClose, btnCancel })
+        {
+            button.AutoSize = true;
+            button.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            button.Padding = new Padding(10, 6, 10, 6);
+            button.Margin = new Padding(3);
+            pnlActions.Controls.Add(button);
+        }
+        btnUp.Click += new EventHandler(btnUp_Click);
+        btnClose.Click += new EventHandler(btnClose_Click);
+        btnCancel.Click += new EventHandler(btnCancel_Click);
+        btnExtractSelected.Click += new EventHandler(btnExtract_Click);
+        btnExtractAll.Click += new EventHandler(btnExtract_Click);
+        pnlLayout.Controls.Add(pnlActions, 0, 1);
+        lvEntries.Name = "lvEntries";
+        lvEntries.AccessibleName = "Archive files and folders";
+        lvEntries.HandleCreated += new EventHandler(lvEntries_HandleCreated);
+        lvEntries.Dock = DockStyle.Fill;
+        lvEntries.View = View.Details;
+        lvEntries.FullRowSelect = true;
+        lvEntries.HideSelection = false;
+        lvEntries.VirtualMode = true;
+        lvEntries.OwnerDraw = true;
+        lvEntries.Columns.Add("Name", 240);
+        lvEntries.Columns.Add("Size", 100, HorizontalAlignment.Right);
+        lvEntries.Columns.Add("Type", 120);
+        lvEntries.Columns.Add("Date modified", 160);
+        lvEntries.RetrieveVirtualItem += new RetrieveVirtualItemEventHandler(lvEntries_RetrieveVirtualItem);
+        lvEntries.ItemActivate += new EventHandler(lvEntries_ItemActivate);
+        lvEntries.ItemDrag += new ItemDragEventHandler(lvEntries_ItemDrag);
+        lvEntries.BackgroundDoubleClick += new EventHandler(lvEntries_BackgroundDoubleClick);
+        lvEntries.ItemSelectionChanged += new ListViewItemSelectionChangedEventHandler(lvEntries_ItemSelectionChanged);
+        lvEntries.VirtualItemsSelectionRangeChanged += new ListViewVirtualItemsSelectionRangeChangedEventHandler(lvEntries_VirtualItemsSelectionRangeChanged);
+        lvEntries.ColumnClick += new ColumnClickEventHandler(lvEntries_ColumnClick);
+        cmsEntries.Items.AddRange([miOpen, miExtractSelected, miExtractAll]);
+        miOpen.Click += new EventHandler(lvEntries_ItemActivate);
+        miExtractSelected.Click += new EventHandler(btnExtract_Click);
+        miExtractAll.Click += new EventHandler(btnExtract_Click);
+        lvEntries.ContextMenuStrip = cmsEntries;
+        pnlList.Dock = DockStyle.Fill;
+        pnlList.Margin = Padding.Empty;
+        pnlList.Controls.Add(lvEntries);
+        pnlLayout.Controls.Add(pnlList, 0, 2);
+        lblStatus.Name = "lblStatus";
+        lblStatus.Text = "Reading archive…";
+        lblStatus.AutoSize = true;
+        lblStatus.Dock = DockStyle.Fill;
+        lblStatus.MaximumSize = new Size(0, 64);
+        lblStatus.AutoEllipsis = true;
+        lblStatus.Padding = new Padding(6);
+        pnlLayout.Controls.Add(lblStatus, 0, 3);
+        Controls.Add(pnlLayout);
+        Dock = DockStyle.None;
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        DpiChangedAfterParent += new EventHandler(ArchiveBrowserControl_DpiChangedAfterParent);
+        ResumeLayout(true);
+        UpdateActions();
+    }
+}

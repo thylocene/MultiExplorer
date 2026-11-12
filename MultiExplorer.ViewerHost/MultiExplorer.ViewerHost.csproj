@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net462</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>MultiExplorer.ViewerHost</AssemblyName>
+    <RootNamespace>MultiExplorer.ViewerHost</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+    <AppConfig>..\ThirdParty\QuickLook\Runtime\QuickLook.exe.config</AppConfig>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\ViewerHostMessage.cs" Link="ViewerHostMessage.cs" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net462" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="Microsoft.Web.WebView2.Core"><HintPath>..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\QuickLook.Plugin.HtmlViewer\Microsoft.Web.WebView2.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.Web.WebView2.Wpf"><HintPath>..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\QuickLook.Plugin.HtmlViewer\Microsoft.Web.WebView2.Wpf.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="QuickLook.Common"><HintPath>..\ThirdParty\QuickLook\Runtime\QuickLook.Common.dll</HintPath><Private>false</Private></Reference>
+    <None Include="..\ThirdParty\QuickLook\Runtime\**\*"
+          Exclude="..\ThirdParty\QuickLook\Runtime\**\runtimes\win-x86\**;..\ThirdParty\QuickLook\Runtime\**\runtimes\win-arm64\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\x86\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\arm64\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\*-x86.dll;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\*-arm64.dll;..\ThirdParty\QuickLook\Runtime\**\*.pdb"
+          Link="%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\ThirdParty\QuickLook\LICENSE-GPL.txt" Link="LICENSE-GPL.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\ThirdParty\QuickLook\SUPPORTED_FORMATS.md" Link="SUPPORTED_FORMATS.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\ThirdParty\QuickLook\Provenance.txt" Link="Provenance.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\ThirdParty\QuickLook\Source\**\*" Link="Source\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="*.cs;*.csproj;app.manifest" Link="Source\MultiExplorer.ViewerHost\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="ViewerPayload.targets;Optimize-ViewerRuntime.ps1" Link="Source\MultiExplorer.ViewerHost\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\ViewerHostMessage.cs" Link="Source\ViewerHostMessage.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\ThirdParty\LibreOffice\Runtime\**\*" Link="OfficeRenderer\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\ThirdParty\LibreOffice\Provenance.txt" Link="OfficeRenderer\Provenance.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\MultiExplorer.OfficeRenderer\SOURCE.txt" Link="OfficeRenderer\SOURCE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\MultiExplorer.OfficeRenderer\office_preview.py" Link="OfficeRenderer\office_preview.py" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\MultiExplorer.OfficeRenderer\EnglishRuntime.targets;..\MultiExplorer.OfficeRenderer\Set-EnglishRuntime.ps1" Link="Source\MultiExplorer.OfficeRenderer\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\MultiExplorer.OfficeRenderer\Optimize-OfficeRuntime.ps1" Link="Source\MultiExplorer.OfficeRenderer\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Import Project="..\MultiExplorer.OfficeRenderer\EnglishRuntime.targets" />
+  <Import Project="ViewerPayload.targets" />
+</Project>

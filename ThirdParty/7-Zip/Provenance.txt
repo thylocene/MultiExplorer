@@ -1,0 +1,20 @@
+7-Zip Extra 26.04, released 5 October 2026
+Downloaded from the official upstream release on 20 October 2026.
+
+Official download page: https://www.7-zip.org/download.html
+Binary distribution:
+https://github.com/ip7z/7zip/releases/download/26.04/7z2604-extra.7z
+Source distribution:
+https://github.com/ip7z/7zip/releases/download/26.04/7z2604-src.7z
+
+x64\7za.exe is unmodified from the binary distribution.
+SHA-256: 15D4C788C148E3677E2FC1C4A01F191FB6669EBA4F6ACF8A465F0F1A6F1E1260
+
+7z2604-src.7z is the complete unmodified matching source archive.
+SHA-256: 6BCFD2679D178174DF06D09D50147DD7B5980D7BEAC896136689DFC9D51E0FD9
+
+License.txt and readme.txt come from the binary distribution.
+DOC\copying.txt comes from the source distribution.
+These files and the source archive accompany the executable in app builds.
+The source archive can be extracted with 7-Zip; build instructions are under
+DOC in that archive.

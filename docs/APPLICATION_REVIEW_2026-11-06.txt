@@ -1,0 +1,124 @@
+FOLLOW-UP: DEBUG 1.8.109
+The user requested Esc-only dismissal as the response to the HTML Space issue.
+That shortcut change, quoted search-folder parsing and shared search Office
+rendering are implemented. 219 final combined regression cases passed.
+The live HTML check verifies dismissal; injected browser text entry remains
+unverified. Search reuse measured 20.5 ms for the generated cached document.
+See DEBUG_BUILD_READY.txt and BUILD_SUMMARY.txt for evidence and limits.
+
+ORIGINAL REVIEW (1.8.108)
+MULTIEXPLORER APPLICATION REVIEW
+6 November 2026
+Source and existing Debug application reviewed: 1.8.108
+
+RESULT
+Two reproduced functional bugs and one confirmed performance issue are listed
+below. No application implementation, version or installer package was changed.
+The Office engine duplication remains from the earlier viewer review. These
+findings cover the reviewed paths; they do not establish that other paths are
+free of defects.
+
+P2: SPACE CLOSES AN HTML PREVIEW WHILE AN EDITABLE FIELD HAS FOCUS
+Evidence: reproduced on the interactive Windows desktop with a disposable HTML
+file containing a textarea. The actual HtmlViewer loaded; its DOM reported
+FOCUS:TEXTAREA. A single Space key then closed the preview instead of entering
+a space. The diagnostic checked the target preview's visible window before
+sending input, used its own renderer and closed only its own windows.
+
+Source:
+C:\Projects\MultiExplorer\MultiExplorer.ViewerHost\PreviewKeyboardPolicy.cs:18
+C:\Projects\MultiExplorer\MultiExplorer.ViewerHost\ViewerKeyboardHook.cs:42
+C:\Projects\MultiExplorer\MultiExplorer.ViewerHost\RendererApplication.cs:181
+
+The Space policy recognises WPF text/password/button controls, but does not
+recognise editable DOM controls hosted by WebView2. The global keyboard hook
+therefore applies Space-to-close to browser text entry. A similar risk exists
+for browser find controls, but those were not separately reproduced.
+
+Reproduction:
+- Preview an HTML file with a textarea or input element.
+- Click inside its editable field.
+- Press Space.
+Observed: the preview closes. Expected: text input receives the space.
+Recommended fix: account for native/browser editing focus in both keyboard
+paths while preserving Space dismissal on the preview surface and Esc dismissal.
+Add a real browser-input regression rather than only WPF control-policy tests.
+
+P2: SEARCH REJECTS VALID FOLDERS WHOSE NAMES CONTAIN SEMICOLONS
+Evidence: created a local Finance;Archive directory and called the compiled
+SearchFolders.Normalize method with both its ordinary full path and the same
+path inside double quotes. Both failed with "Use a full folder path: Archive".
+The directory existed and no network location was accessed.
+
+Source:
+C:\Projects\MultiExplorer\FileSearchQuery.cs:50
+C:\Projects\MultiExplorer\FileSearchDialog.cs:532
+
+Normalize splits the complete input on semicolons before removing quotes.
+Semicolons inside a valid folder name therefore become list separators, including
+inside quoted paths. Browse also sends selected folders through this parser.
+A search opened directly in such a folder cannot start either.
+Recommended fix: parse quoted roots before separating the list, and preserve
+that quoting when adding folders through Browse and saving/reloading history.
+Check one root containing a semicolon and a mixed list of normal/quoted roots.
+
+P2 PERFORMANCE: SEARCH PREVIEWS START A SEPARATE OFFICE ENGINE AND CACHE
+Evidence: inspected the real search dialog's default preview-controller and
+renderer instances, then rendered the same generated DOCX through the warmed
+main-style renderer and the search-owned renderer.
+- Warm engine's initial conversion: 1,017 ms.
+- Repeat from that engine's cache: 13.9 ms.
+- Search-owned engine's independent cold render: 2,794 ms.
+- Main engine: one conversion, one cache hit.
+- Search engine: another conversion, zero cache hits and a different process ID.
+These are engine-level timings for a small local fixture, not full-window
+preview timings or estimates for arbitrary documents.
+
+Source:
+C:\Projects\MultiExplorer\MainForm.cs:1199
+C:\Projects\MultiExplorer\FileSearchDialog.cs:72
+C:\Projects\MultiExplorer\BundledFileViewerSession.cs:65
+
+MainForm supplies its shutdown coordinator to FileSearchDialog, but does not pass
+its shared Office renderer. The search controller therefore creates and owns
+another renderer. Closing/reopening search also loses that separate cache.
+Recommended fix: inject MainForm's shared IOfficeDocumentRenderer into search
+previews while preserving ownership, cancellation and shutdown semantics.
+
+VERIFICATION AND LIMITS
+The existing Debug binaries were used; no application rebuild was required.
+325 selected automated cases ran: 323 passed and 2 failed on the first run.
+The failures were:
+- ODS preview: renderer Ready handshake exceeded its startup deadline.
+- Markdown preview: WebView2 reported its browser process had crashed during
+  inspection.
+
+The affected Office-rendering family (all seven fixture types) plus the Markdown
+case were rerun on the normal interactive Windows desktop: 8 passed, 0 failed.
+Those initial failures did not reproduce in that rerun, so this review does not
+count them as established ODS/Markdown application defects or claim their
+original cause is proven.
+
+The regression selection included viewer lifecycle/recovery, keyboard/disposal,
+resize coalescing, Office snapshots/cache/recovery, supported rich previews,
+full-window preview routing, Open with command dispatch, log maintenance,
+resource lifetime, managed rename, folder merge, local search/concurrency and
+Help. Sample-dependent tests had no external Office sample configured; custom
+timing evidence used the generated local DOCX. Tests used local disposable
+fixtures. No network integration test or real file-association change was run.
+The tests were not a complete application or installer-installation audit.
+
+DIAGNOSTIC EVIDENCE
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer-Review-2026-11-06-1793920351000-3dck0il
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer-Review-2026-11-06-1793920351000-3dck0il\tests\review-regressions.trx
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer-Review-2026-11-06-1793920351000-3dck0il\interactive-rerun\interactive-rerun.trx
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer-Review-2026-11-06-1793920351000-3dck0il\html-space-result.json
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer-Review-2026-11-06-1793920351000-3dck0il\html-before-space.png
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer-Review-2026-11-06-1793920351000-3dck0il\search-semicolon-result.json
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer-Review-2026-11-06-1793920351000-3dck0il\search-engine-result.json
+
+FOLLOW-UP ORDER
+Protect browser text input first, fix quoted search-root parsing, then share the
+Office renderer with search. Validate each through the actual affected flow
+before the next Debug handover. No fixes or new MSI were produced by this review.
+
