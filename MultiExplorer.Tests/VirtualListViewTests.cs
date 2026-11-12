@@ -7,20 +7,18 @@ namespace MultiExplorer.Tests;
 public sealed class VirtualListViewTests
 {
     [Theory]
-    [InlineData(511, false, false, false, false)]
-    [InlineData(512, false, false, false, true)]
-    [InlineData(10_000, true, false, false, false)]
-    [InlineData(10_000, false, true, false, false)]
-    [InlineData(10_000, false, false, true, false)]
-    public void ShouldVirtualizeRows_UsesTheLargeUngroupedReadOnlyPath(
+    [InlineData(511, false, false, false)]
+    [InlineData(512, false, false, true)]
+    [InlineData(10_000, true, false, false)]
+    [InlineData(10_000, false, true, false)]
+    public void ShouldVirtualizeRows_UsesTheLargeUngroupedPath(
         int itemCount,
         bool grouping,
         bool checkBoxes,
-        bool inlineRename,
         bool expected)
     {
         Assert.Equal(expected, ManagedDetailsListView.ShouldVirtualizeRows(
-            itemCount, grouping, checkBoxes, inlineRename));
+            itemCount, grouping, checkBoxes));
     }
 
     [Fact]
@@ -77,7 +75,7 @@ public sealed class VirtualListViewTests
     }
 
     [Fact]
-    public async Task CreatedTextDocument_OpensTheInlineRenameEditor()
+    public async Task CreatedTextDocument_RenameEditorKeepsSpaceFromQuickLook()
     {
         string folder = Path.Combine(Path.GetTempPath(),
             $"MultiExplorer-document-rename-{Guid.NewGuid():N}");
@@ -105,6 +103,9 @@ public sealed class VirtualListViewTests
                 form.Controls.Add(list);
                 DateTime deadline = DateTime.UtcNow.AddSeconds(8);
                 bool editorOpened = false;
+                string? selectedPathWhileEditing = null;
+                int quickLookRequests = 0;
+                list.QuickLookRequested += (_, _) => quickLookRequests++;
                 form.Shown += (_, _) =>
                 {
                     list.ShowDirectory(folder, showHiddenItems: true);
@@ -118,6 +119,12 @@ public sealed class VirtualListViewTests
                     if (editor != IntPtr.Zero)
                     {
                         editorOpened = true;
+                        selectedPathWhileEditing = list.SelectedPath;
+                        var space = new KeyEventArgs(Keys.Space);
+                        typeof(ManagedDetailsListView).GetMethod("OnKeyDown",
+                            BindingFlags.Instance | BindingFlags.NonPublic
+                            | BindingFlags.DeclaredOnly)!
+                            .Invoke(list, [list, space]);
                         form.Close();
                     }
                     else if (DateTime.UtcNow >= deadline)
@@ -129,6 +136,8 @@ public sealed class VirtualListViewTests
                 Application.Run(form);
                 Assert.True(editorOpened,
                     "The created text document never entered inline rename.");
+                Assert.Equal(createdPath, selectedPathWhileEditing);
+                Assert.Equal(0, quickLookRequests);
             });
         }
         finally
@@ -183,6 +192,57 @@ public sealed class VirtualListViewTests
 
             var list = Assert.IsAssignableFrom<ListView>(field?.GetValue(panel));
             Assert.True(list.VirtualMode);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PanelRefreshTimer_SupportsVirtualRows(bool selectFile)
+    {
+        await RunInStaAsync(() =>
+        {
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            using var form = new Form
+            {
+                ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual,
+                Location = new Point(-25000, -25000),
+                ClientSize = new Size(1000, 500),
+                AutoScaleDimensions = new SizeF(96, 96),
+                AutoScaleMode = AutoScaleMode.Dpi,
+            };
+            using var panel = new PanelView { Dock = DockStyle.Fill };
+            form.Controls.Add(panel);
+            form.Show();
+            var list = (ManagedDetailsListView)typeof(PanelView)
+                .GetField("_managedDetailsListView", instance)!.GetValue(panel)!;
+            list.Visible = true;
+            string root = Path.Combine(Path.GetTempPath(), "MultiExplorer-virtual-refresh");
+            DateTime stamp = DateTime.UtcNow;
+            DirectorySnapshotItem[] rows = Enumerable.Range(0, 600)
+                .Select(index => new DirectorySnapshotItem($"file-{index:D4}.txt",
+                    Path.Combine(root, $"file-{index:D4}.txt"), stamp, stamp,
+                    FileAttributes.Normal, 1)).ToArray();
+            var snapshot = new DirectorySnapshot(root, stamp, rows);
+            object entries = typeof(ManagedDetailsListView).GetMethod("BuildEntries",
+                BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null,
+                    [snapshot, true, true, list.VisibleColumnDefinitions, CancellationToken.None])!;
+            typeof(ManagedDetailsListView).GetField("_entries", instance)!.SetValue(list, entries);
+            var selection = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (selectFile) selection.Add(rows[0].FullPath);
+            typeof(ManagedDetailsListView).GetMethod("PopulateItems", instance)!.Invoke(list, [selection]);
+            Assert.True(list.VirtualMode);
+            Assert.Equal(selectFile ? rows[0].FullPath : null, list.SelectedPath);
+
+            var timer = (System.Windows.Forms.Timer)typeof(PanelView)
+                .GetField("_managedDetailsRefreshTimer", instance)!.GetValue(panel)!;
+            timer.Start();
+            typeof(System.Windows.Forms.Timer).GetMethod("OnTick", instance)!
+                .Invoke(timer, [EventArgs.Empty]);
+
+            Assert.False(timer.Enabled);
+            Assert.Equal(selectFile ? rows[0].FullPath : null, list.SelectedPath);
         });
     }
 

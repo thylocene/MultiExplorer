@@ -11,6 +11,9 @@
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
     <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <GenerateProgramFile>false</GenerateProgramFile>
+    <StartupObject>MultiExplorer.Tests.ViewerTestHost</StartupObject>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,19 +25,57 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Update="Fixtures\Archives\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\MultiExplorer.csproj" />
   </ItemGroup>
 
-  <Target Name="CopyOperationHostForTests" AfterTargets="Build">
+  <Target Name="ReferenceOperationHostForTests" BeforeTargets="ResolveAssemblyReferences"
+          DependsOnTargets="ResolveProjectReferences">
+    <!-- The application reference already builds the helper. Resolve the same
+         assembly without compiling another configuration into its output. -->
+    <MSBuild Projects="..\MultiExplorer.OperationHost\MultiExplorer.OperationHost.csproj"
+             Targets="GetTargetPath" Properties="Configuration=$(Configuration)"
+             RemoveProperties="TargetFramework">
+      <Output TaskParameter="TargetOutputs" ItemName="_OperationHostAssemblyForTests" />
+    </MSBuild>
     <ItemGroup>
-      <_OperationHostFiles Include="$(MSBuildProjectDirectory)\..\MultiExplorer.OperationHost\bin\$(Configuration)\net8.0-windows\win-x64\MultiExplorer.OperationHost.*" />
+      <Reference Include="@(_OperationHostAssemblyForTests)" Aliases="OperationHost" />
     </ItemGroup>
+  </Target>
+
+  <Target Name="CopyOperationHostForTests" AfterTargets="Build">
+    <!-- Test the same helper that was copied beside the application. -->
+    <MSBuild Projects="..\MultiExplorer.csproj"
+             Targets="GetTargetPath"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="TargetFramework">
+      <Output TaskParameter="TargetOutputs" ItemName="_ApplicationTargetPath" />
+    </MSBuild>
+    <PropertyGroup>
+      <_ApplicationOutputDirectory>@(_ApplicationTargetPath->'%(RootDir)%(Directory)')</_ApplicationOutputDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <_OperationHostFiles Include="$(_ApplicationOutputDirectory)MultiExplorer.OperationHost.*" />
+    </ItemGroup>
+    <Error Condition="'@(_OperationHostFiles)' == ''"
+           Text="The application build output does not contain the file-operation helper." />
     <Copy SourceFiles="@(_OperationHostFiles)"
           DestinationFolder="$(TargetDir)"
           SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <_ViewerHostFiles Include="$(_ApplicationOutputDirectory)BuiltInViewer\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ViewerHostFiles)"
+          DestinationFiles="@(_ViewerHostFiles->'$(TargetDir)BuiltInViewer\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
   </Target>
 
+  <Target Name="CopyPrivateViewerTestHost" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetDir)$(AssemblyName).exe" DestinationFiles="$(TargetDir)MultiExplorer.ViewerHost.exe" SkipUnchangedFiles="true" />
+  </Target>
+  <Import Project="..\MultiExplorer.OfficeRenderer\EnglishRuntime.targets" />
+  <Import Project="..\MultiExplorer.ViewerHost\ViewerPayload.targets" />
 </Project>

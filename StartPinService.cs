@@ -19,6 +19,18 @@ internal static class StartPinService
     private static readonly TimeSpan PinStateCacheDuration = TimeSpan.FromMinutes(1);
     private static readonly ConcurrentDictionary<string, CachedPinState> PinStateCache =
         new(StringComparer.OrdinalIgnoreCase);
+    internal const int MaximumCachedPinStates = 256;
+
+    internal static void TrimPinStateCache(DateTime now)
+    {
+        foreach (var entry in PinStateCache)
+            if (entry.Value.ExpiresUtc <= now)
+                PinStateCache.TryRemove(entry);
+        int excess = PinStateCache.Count - MaximumCachedPinStates;
+        if (excess <= 0) return;
+        foreach (var entry in PinStateCache.OrderBy(entry => entry.Value.ExpiresUtc).Take(excess))
+            PinStateCache.TryRemove(entry);
+    }
 
     internal static bool IsPinned(string path)
     {
@@ -45,6 +57,7 @@ internal static class StartPinService
 
             PinStateCache[fullPath] = new CachedPinState(
                 isPinned, DateTime.UtcNow + PinStateCacheDuration);
+            TrimPinStateCache(DateTime.UtcNow);
             return isPinned;
         }
         catch (Exception ex)

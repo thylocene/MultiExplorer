@@ -10,8 +10,8 @@ $ErrorActionPreference = "Stop"
 
 $identityRoot = $PSScriptRoot
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $identityRoot ".."))
-$stagingRoot = [IO.Path]::GetFullPath((Join-Path $repositoryRoot "obj\IdentityPackage"))
-$expectedStagingParent = [IO.Path]::GetFullPath((Join-Path $repositoryRoot "obj"))
+$stagingRoot = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ("MultiExplorer.IdentityPackage." + [Guid]::NewGuid().ToString("N"))))
+$expectedStagingParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
 if ([IO.Path]::GetDirectoryName($stagingRoot) -ne $expectedStagingParent) {
     throw "Refusing to clean an unexpected identity staging directory: $stagingRoot"
 }
@@ -157,19 +157,32 @@ finally {
 function Find-WindowsSdkTool {
     param([Parameter(Mandatory = $true)][string]$Name)
 
-    $tool = Get-ChildItem `
-        "C:\Program Files (x86)\Windows Kits\10\bin" `
-            -Recurse -Filter $Name -ErrorAction SilentlyContinue |
-        Where-Object { $_.DirectoryName -like "*\x64" } |
-        Sort-Object FullName -Descending |
-        Select-Object -First 1
-    if (-not $tool) {
-        $tool = Get-ChildItem `
-            "C:\Program Files (x86)\Windows Kits\10\bin" `
-                -Recurse -Filter $Name -ErrorAction SilentlyContinue |
+    $drives = @((Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType = 3' | ForEach-Object { Get-PSDrive -Name $_.DeviceID.TrimEnd(':') }).Root)
+
+    foreach ($drive in $drives) {
+        $path = $drive + "Program Files (x86)\Windows Kits\10\bin"
+        $tool = Get-ChildItem $path -Recurse -Filter $Name -ErrorAction SilentlyContinue |
+            Where-Object { $_.DirectoryName -like "*\x64" } |
             Sort-Object FullName -Descending |
             Select-Object -First 1
+        if ($tool) {
+            return $tool
+        }
     }
+
+    # $tool = Get-ChildItem `
+    #     "C:\Program Files (x86)\Windows Kits\10\bin" `
+    #         -Recurse -Filter $Name -ErrorAction SilentlyContinue |
+    #     Where-Object { $_.DirectoryName -like "*\x64" } |
+    #     Sort-Object FullName -Descending |
+    #     Select-Object -First 1
+    # if (-not $tool) {
+    #     $tool = Get-ChildItem `
+    #         "C:\Program Files (x86)\Windows Kits\10\bin" `
+    #             -Recurse -Filter $Name -ErrorAction SilentlyContinue |
+    #         Sort-Object FullName -Descending |
+    #         Select-Object -First 1
+    # }
     if (-not $tool) {
         throw "$Name was not found. Install the Windows 10 or 11 SDK."
     }

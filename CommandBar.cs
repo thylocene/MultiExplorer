@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 namespace MultiExplorer;
 
-public sealed class CommandBar : ToolStrip
+public sealed partial class CommandBar : KeyboardToolStrip
 {
     internal const string CopyPathsShortcutText = "Ctrl+Shift+C";
 
@@ -21,10 +21,12 @@ public sealed class CommandBar : ToolStrip
         ToggleDetailsPane, TogglePreviewPane,
         ShowNavPane, ShowCompactView, ShowCheckboxes, ShowFileExtensions, ShowHiddenItems,
         ToggleQuickLook,
-        SelectAll, Properties, EditAddressBar, FolderOptions, Settings, Help, About, ViewLog, SetHotkey,
+        SelectAll, SelectNone, InvertSelection, Properties, EditAddressBar, FolderOptions, Settings, Help, About, ViewLog, SetHotkey,
         ToggleStartWithWindows, ToggleMinimizeToTray,
         GoToParent, Refresh, MirrorToOther, ComparePanes,
         Exit,
+        FocusLeftPane, FocusRightPane, FileSearch, TaskManager, CloseTab, Undo, Redo, WindowsSettings,
+        EqualizePanes,
     }
 
     public event EventHandler<Cmd>?  CommandIssued;
@@ -33,15 +35,20 @@ public sealed class CommandBar : ToolStrip
     public event EventHandler?       ViewDropDownOpening;
 
     // Toolbar button glyphs (Segoe MDL2 Assets / Segoe Fluent Icons)
-    private const char GlyphNewFolder = (char)0xE948;
     private const char GlyphCut       = (char)0xE8C6;
     private const char GlyphCopy      = (char)0xE8C8;
     private const char GlyphCopyPaths = (char)0xE71B;
     private const char GlyphPaste     = (char)0xE77F;
     private const char GlyphRename    = (char)0xE8AC;
     private const char GlyphDelete    = (char)0xE74D;
+    private const char GlyphUndo      = (char)0xE7A7;
+    private const char GlyphRedo      = (char)0xE7A6;
     private const char GlyphView      = (char)0xE8A9;
     private const char GlyphGoUp      = (char)0xE74A;
+    private const char GlyphRefresh   = (char)0xE72C;
+    private const char GlyphSearch    = (char)0xE721;
+    private const char GlyphTaskManager = (char)0xE9D9;
+    private const char GlyphWindowsSettings = (char)0xE713;
     private const char GlyphMirror    = (char)0xE8AB;
     private const char GlyphShow      = (char)0xE890;
 
@@ -91,6 +98,7 @@ public sealed class CommandBar : ToolStrip
 
     // Maps each item that carries a glyph to that glyph so icons can be recreated at new DPI.
     private readonly List<(ToolStripItem Item, char Glyph)> _glyphItems = new();
+    private readonly Dictionary<ToolStripItem, Cmd> _commands = [];
 
     // Toggle menu items — updated by UpdateViewToggles()
     private readonly ToolStripMenuItem _miDetailsPane;
@@ -108,6 +116,7 @@ public sealed class CommandBar : ToolStrip
 
     public CommandBar()
     {
+        AccessibleName  = "Command bar";
         GripStyle       = ToolStripGripStyle.Hidden;
         RenderMode      = ToolStripRenderMode.System;
         Font            = new Font("Segoe UI", 9f);
@@ -121,10 +130,6 @@ public sealed class CommandBar : ToolStrip
         ImageScalingSize = new Size(_iconPx, _iconPx);
         ShowItemToolTips = true;
 
-        // New folder: icon + text
-        IconTextBtn(GlyphNewFolder, "New folder", Cmd.NewFolder, margin: new Padding(4, 0, 6, 0));
-        Items.Add(new ToolStripSeparator());
-
         // Clipboard: icon only
         IconBtn(GlyphCut,   "Cut (Ctrl+X)",   Cmd.Cut);
         IconBtn(GlyphCopy,  "Copy (Ctrl+C)",  Cmd.Copy);
@@ -136,6 +141,8 @@ public sealed class CommandBar : ToolStrip
         // File ops: icon only
         IconBtn(GlyphRename, "Rename (F2)",  Cmd.Rename);
         IconBtn(GlyphDelete, "Delete (Del)", Cmd.Delete);
+        IconBtn(GlyphUndo, "Undo (Ctrl+Z)", Cmd.Undo);
+        IconBtn(GlyphRedo, "Redo (Ctrl+Y)", Cmd.Redo);
         Items.Add(new ToolStripSeparator());
 
         // View dropdown
@@ -170,6 +177,7 @@ public sealed class CommandBar : ToolStrip
 
         _miDetailsPane = DropCheckItem(view, GlyphDetailsPane, "Details pane",             Cmd.ToggleDetailsPane);
         _miPreviewPane = DropCheckItem(view, GlyphPreviewPane, "Preview pane",             Cmd.TogglePreviewPane);
+        _miPreviewPane.ShortcutKeyDisplayString = "Ctrl+P";
         // QuickLook is configured in the unified Settings form. Keep a private
         // state holder so the existing toggle-state synchronization remains
         // compatible with commands and diagnostics without exposing a duplicate
@@ -200,23 +208,31 @@ public sealed class CommandBar : ToolStrip
         _miHiddenItems    = DropCheckItem(show, GlyphHidden,   "Hidden items",         Cmd.ShowHiddenItems);
         view.DropDownItems.Add(show);
         view.DropDownItems.Add(new ToolStripSeparator());
-        DropItemWithIcon(view, GlyphMirror, "Compare panes...", Cmd.ComparePanes);
+        DropItemWithIcon(view, GlyphMirror, "Sync files...", Cmd.ComparePanes, "Ctrl+S");
 
         Items.Add(view);
 
         Items.Add(new ToolStripSeparator());
         IconBtn(GlyphGoUp,   "Go to parent folder", Cmd.GoToParent);
+        IconBtn(GlyphRefresh, "Refresh current folder (F5)", Cmd.Refresh);
         IconBtn(GlyphMirror, "Open in other pane",  Cmd.MirrorToOther);
+
+        Items.Add(new ToolStripSeparator());
+        IconBtn(GlyphSearch, "Search (Ctrl+F)", Cmd.FileSearch);
+
+        Items.Add(new ToolStripSeparator());
+        IconBtn(GlyphTaskManager, "Task Manager", Cmd.TaskManager);
+        IconBtn(GlyphWindowsSettings, "Windows Settings", Cmd.WindowsSettings);
 
         _more = new ToolStripButton("…  ▾")
         {
+            AccessibleName    = "More commands",
+            ToolTipText       = "More commands",
             AutoToolTip       = false,
             DisplayStyle      = ToolStripItemDisplayStyle.Text,
-            // ToolStrip's built-in right alignment is stable across the two
-            // independently sized panes.  A spring item can briefly consume
-            // the available width during initial layout and send this button
-            // to the native overflow chevron, where it then remains.
-            Alignment         = ToolStripItemAlignment.Right,
+            // Keep More with the command group as the pane widens, while
+            // reserving its place when other commands need to overflow.
+            Alignment         = ToolStripItemAlignment.Left,
             Overflow          = ToolStripItemOverflow.Never,
             Font              = _moreButtonFont,
             AutoSize          = false,
@@ -244,8 +260,10 @@ public sealed class CommandBar : ToolStrip
             Font = Font,
             CheckOnClick = false,
         };
+        InitializeComponent();
         Items.Add(_more);
         _more.Click += (_, _) => ShowMoreMenu();
+        ConfigureOverflowButton();
         SetThemeSelection(ThemeManager.Current);
     }
 
@@ -266,6 +284,23 @@ public sealed class CommandBar : ToolStrip
         ThemeManager.ApplyToolStrip(this);
         RecreateGlyphs();
         Invalidate(true);
+    }
+
+    internal void UpdateCommandState(PaneCommandState state)
+    {
+        foreach (var (item, command) in _commands)
+            item.Enabled = state.IsEnabled(command);
+    }
+
+    internal void SetHistoryText(ShellHistoryState state)
+    {
+        foreach (var (item, command) in _commands)
+        {
+            if (command is not (Cmd.Undo or Cmd.Redo)) continue;
+            item.ToolTipText = command == Cmd.Undo
+                ? $"{state.Undo.Text} (Ctrl+Z)" : $"{state.Redo.Text} (Ctrl+Y)";
+            item.AccessibleName = item.ToolTipText;
+        }
     }
 
     /// <summary>Syncs the checkmark state of all toggleable View menu items.</summary>
@@ -297,6 +332,14 @@ public sealed class CommandBar : ToolStrip
         ApplyDpi();
     }
 
+    private void ConfigureOverflowButton()
+    {
+        int inset = LogicalToDeviceUnits(8);
+        OverflowButton.Padding = new Padding(inset, 0, inset, 0);
+        OverflowButton.AccessibleName = "Hidden commands";
+        OverflowButton.ToolTipText = "Hidden commands";
+    }
+
     private void ApplyDpi()
     {
         _iconPx = LogicalToDeviceUnits(24);
@@ -307,6 +350,7 @@ public sealed class CommandBar : ToolStrip
         _showMenu.ImageScalingSize = new Size(_iconPx, _iconPx);
         _more.Width  = LogicalToDeviceUnits(66);
         _more.Height = LogicalToDeviceUnits(38);
+        ConfigureOverflowButton();
 
         RecreateGlyphs();
     }
@@ -398,29 +442,17 @@ public sealed class CommandBar : ToolStrip
     {
         var b = new ToolStripButton
         {
+            AccessibleName = tooltip,
             Image        = MakeGlyph(glyph),
             DisplayStyle = ToolStripItemDisplayStyle.Image,
             ToolTipText  = tooltip,
             AutoToolTip  = false,
             Margin       = new Padding(3, 0, 3, 0),
+            Overflow = cmd is Cmd.Undo or Cmd.Redo or Cmd.Refresh
+                ? ToolStripItemOverflow.Never : ToolStripItemOverflow.AsNeeded,
         };
         b.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
-        _glyphItems.Add((b, glyph));
-        Items.Add(b);
-    }
-
-    private void IconTextBtn(char glyph, string text, Cmd cmd, Padding? margin = null)
-    {
-        var b = new ToolStripButton(text)
-        {
-            Image             = MakeGlyph(glyph),
-            DisplayStyle      = ToolStripItemDisplayStyle.ImageAndText,
-            TextImageRelation = TextImageRelation.ImageBeforeText,
-            ToolTipText       = text,
-            AutoToolTip       = false,
-            Margin            = margin ?? new Padding(3, 0, 3, 0),
-        };
-        b.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(b, cmd);
         _glyphItems.Add((b, glyph));
         Items.Add(b);
     }
@@ -437,13 +469,21 @@ public sealed class CommandBar : ToolStrip
             ShortcutKeyDisplayString = shortcutKeyDisplayString,
         };
         item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(item, cmd);
         parent.DropDownItems.Add(item);
     }
 
-    private void DropItemWithIcon(ToolStripDropDownItem parent, char glyph, string text, Cmd cmd)
+    private void DropItemWithIcon(ToolStripDropDownItem parent, char glyph, string text,
+        Cmd cmd, string? shortcutKeyDisplayString = null)
     {
-        var item = new ToolStripMenuItem(text) { Font = Font, Image = MakeGlyph(glyph) };
+        var item = new ToolStripMenuItem(text)
+        {
+            Font = Font,
+            Image = MakeGlyph(glyph),
+            ShortcutKeyDisplayString = shortcutKeyDisplayString,
+        };
         item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(item, cmd);
         _glyphItems.Add((item, glyph));
         parent.DropDownItems.Add(item);
     }
@@ -457,6 +497,7 @@ public sealed class CommandBar : ToolStrip
             CheckOnClick = false,
         };
         item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(item, cmd);
         _glyphItems.Add((item, glyph));
         parent.DropDownItems.Add(item);
         return item;
@@ -470,6 +511,7 @@ public sealed class CommandBar : ToolStrip
             CheckOnClick = false,
         };
         item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
+        _commands.Add(item, cmd);
         parent.DropDownItems.Add(item);
         return item;
     }
@@ -530,7 +572,9 @@ public sealed class CommandBar : ToolStrip
             int y = LogicalToDeviceUnits(3);
             Width = LogicalToDeviceUnits(318);
 
-            AddRow("Settings", null, Cmd.Settings, rowHeight, ref y);
+            AddRow("Search", "Ctrl+F", Cmd.FileSearch, rowHeight, ref y);
+            AddSeparator(separatorHeight, ref y);
+            AddRow("Settings", "Ctrl+,", Cmd.Settings, rowHeight, ref y);
             AddSeparator(separatorHeight, ref y);
             AddRow("View logs", "Ctrl+L", Cmd.ViewLog, rowHeight, ref y);
             AddSeparator(separatorHeight, ref y);

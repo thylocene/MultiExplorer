@@ -25,9 +25,16 @@ if ($missingIdentityVisuals.Count -gt 0) {
         ($missingIdentityVisuals -join ", ")
 }
 
+# Reject a stale pre-reduction publish even when a caller forces -SkipPublish.
+& (Join-Path $PSScriptRoot '..\MultiExplorer.ViewerHost\Optimize-ViewerRuntime.ps1') `
+    -RuntimeDirectory (Join-Path $publishRoot 'BuiltInViewer') -VerifyOnly
+
 $directoryIds = @{
     ""       = "INSTALLFOLDER"
     "Assets" = "IDENTITYASSETSFOLDER"
+    "ThirdParty\7-Zip" = "SEVENZIPFOLDER"
+    "ThirdParty\7-Zip\DOC" = "SEVENZIPDOCFOLDER"
+    "ThirdParty\7-Zip\x64" = "SEVENZIPX64FOLDER"
 }
 
 function Get-StableId([string]$prefix, [string]$value) {
@@ -56,6 +63,31 @@ function Escape-Xml([string]$value) {
     return [Security.SecurityElement]::Escape($value)
 }
 
+# The root component keeps its identity across upgrades. RemoveExistingProducts
+# runs after the incoming files are installed, so files omitted from that shared
+# component can otherwise survive from an older package. Remove only these known
+# obsolete files, and only when the current publish no longer supplies them.
+$obsoleteRootFiles = @(
+    "MultiExplorer.dll"
+    "MultiExplorer.deps.json"
+    "MultiExplorer.runtimeconfig.json"
+    "Microsoft.Windows.SDK.NET.dll"
+    "WinRT.Runtime.dll"
+    "MultiExplorer.OperationHost.dll"
+    "MultiExplorer.OperationHost.deps.json"
+    "MultiExplorer.OperationHost.runtimeconfig.json"
+    "System.Private.CoreLib.dll"
+    "coreclr.dll"
+    "clrjit.dll"
+    "hostfxr.dll"
+    "hostpolicy.dll"
+    "createdump.exe"
+    "mscordbi.dll"
+    "mscordaccore.dll"
+) | Where-Object {
+    -not (Test-Path -LiteralPath (Join-Path $publishRoot $_) -PathType Leaf)
+}
+
 $files = Get-ChildItem -LiteralPath $publishRoot -Recurse -File |
     Where-Object {
         $_.FullName -ne (Join-Path $publishRoot "MultiExplorer.exe") -and
@@ -72,6 +104,7 @@ $groups = $files | Group-Object {
 }
 
 $cultureDirectories = [Collections.Generic.List[object]]::new()
+$viewerDirectories = [Collections.Generic.List[object]]::new()
 $excludedCultureDirectories = [Collections.Generic.HashSet[string]]::new(
     [StringComparer]::OrdinalIgnoreCase)
 $unknown = [Collections.Generic.List[object]]::new()
@@ -79,6 +112,24 @@ $unknown = [Collections.Generic.List[object]]::new()
 foreach ($group in $groups) {
     $directory = [string]$group.Name
     if ($directoryIds.ContainsKey($directory)) {
+        continue
+    }
+
+    # Preserve the private renderer layout, including nested engines, fonts,
+    # licences and corresponding source. Other unknown roots remain an error.
+    if ($directory -eq 'BuiltInViewer' -or $directory.StartsWith('BuiltInViewer\', [StringComparison]::OrdinalIgnoreCase)) {
+        $parent = ''
+        foreach ($name in $directory.Split([char]'\')) {
+            $relative = if ($parent) { $parent + '\' + $name } else { $name }
+            if (-not $directoryIds.ContainsKey($relative)) {
+                $id = Get-StableId 'PublishedDirectory' $relative
+                $viewerDirectories.Add([pscustomobject]@{
+                    Id = $id; Name = $name; ParentId = $directoryIds[$parent]; Relative = $relative
+                })
+                $directoryIds[$relative] = $id
+            }
+            $parent = $relative
+        }
         continue
     }
 
@@ -134,6 +185,12 @@ $sb = [Text.StringBuilder]::new()
 [void]$sb.AppendLine('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">')
 [void]$sb.AppendLine('  <Fragment>')
 
+foreach ($viewerDirectory in $viewerDirectories | Sort-Object Relative) {
+    [void]$sb.AppendLine("    <DirectoryRef Id=`"$($viewerDirectory.ParentId)`">")
+    [void]$sb.AppendLine("      <Directory Id=`"$($viewerDirectory.Id)`" Name=`"$(Escape-Xml $viewerDirectory.Name)`" />")
+    [void]$sb.AppendLine('    </DirectoryRef>')
+}
+
 if ($cultureDirectories.Count -gt 0) {
     [void]$sb.AppendLine('    <DirectoryRef Id="INSTALLFOLDER">')
     foreach ($cultureDirectory in $cultureDirectories | Sort-Object Name) {
@@ -158,6 +215,21 @@ foreach ($group in $includedGroups | Sort-Object Name) {
         [void]$sb.AppendLine("        <File Id=`"$fileId`" Source=`"$(Escape-Xml $source)`" />")
     }
 
+    if ($directory -eq "") {
+        foreach ($obsoleteFile in $obsoleteRootFiles) {
+            $removeFileId = Get-StableId "RemoveObsoleteFile" $obsoleteFile
+            [void]$sb.AppendLine("        <RemoveFile Id=`"$removeFileId`" Name=`"$(Escape-Xml $obsoleteFile)`" On=`"install`" />")
+        }
+        $directoriesWithFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($includedGroup in $includedGroups) { [void]$directoriesWithFiles.Add([string]$includedGroup.Name) }
+        foreach ($viewerDirectory in $viewerDirectories) {
+            if (-not $directoriesWithFiles.Contains($viewerDirectory.Relative)) {
+                $removeId = Get-StableId 'RemovePublishedDir' $viewerDirectory.Relative
+                [void]$sb.AppendLine("        <RemoveFolder Id=`"$removeId`" Directory=`"$($viewerDirectory.Id)`" On=`"uninstall`" />")
+            }
+        }
+    }
+
     if ($directory -ne "") {
         $removeId = Get-StableId "RemovePublishedDir" $directory
         [void]$sb.AppendLine("        <RemoveFolder Id=`"$removeId`" Directory=`"$($directoryIds[$directory])`" On=`"uninstall`" />")
@@ -176,4 +248,4 @@ $outputDirectory = [IO.Path]::GetDirectoryName($outputFull)
 [IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
 [IO.File]::WriteAllText($outputFull, $sb.ToString(), [Text.UTF8Encoding]::new($false))
 $includedFileCount = @($includedGroups | ForEach-Object { $_.Group }).Count
-Write-Host "Generated WiX manifest for $includedFileCount English runtime files: $outputFull"
+Write-Host "Generated WiX manifest for $includedFileCount application and viewer files: $outputFull"

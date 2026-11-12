@@ -1,3 +1,0 @@
-HWND=0x410C06
-Title=
-Bounds={X=1016,Y=424,Width=660,Height=665}

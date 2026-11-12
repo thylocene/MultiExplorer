@@ -50,11 +50,46 @@ internal sealed class SplitterBar : Control
 
     public SplitterBar()
     {
+        TabIndex = 1;
+        TabStop = true;
+        AccessibleName = "Pane divider";
+        AccessibleDescription = "Left and Right resize panes; Enter toggles the left pane; Space toggles the right pane.";
         Width  = BarWidth;
         Cursor = Cursors.SizeWE;
         SetStyle(ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.OptimizedDoubleBuffer |
                  ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        switch (keyData)
+        {
+            case Keys.Left:
+            case Keys.Right:
+                DragMoved?.Invoke(this, Left + LogicalToDeviceUnits(keyData == Keys.Left ? -16 : 16));
+                return true;
+            case Keys.Enter when LeftBtnVisible:
+                CollapseLeftClicked?.Invoke(this, EventArgs.Empty);
+                return true;
+            case Keys.Space when RightBtnVisible:
+                CollapseRightClicked?.Invoke(this, EventArgs.Empty);
+                return true;
+            default:
+                return base.ProcessCmdKey(ref msg, keyData);
+        }
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        Invalidate();
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        base.OnLostFocus(e);
+        Invalidate();
     }
 
     // ── Layout ────────────────────────────────────────────────────────────────
@@ -103,6 +138,9 @@ internal sealed class SplitterBar : Control
             DrawArrow(g, cx, upperCy, LeftCollapsed  ? ArrowDir.Right : ArrowDir.Left,  _leftHot);
         if (RightBtnVisible)
             DrawArrow(g, cx, lowerCy, RightCollapsed ? ArrowDir.Left  : ArrowDir.Right, _rightHot);
+        if (Focused)
+            ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -2, -2),
+                ThemeManager.Text, BackColor);
     }
 
     private enum ArrowDir { Left, Right }

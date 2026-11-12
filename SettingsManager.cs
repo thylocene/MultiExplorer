@@ -31,8 +31,7 @@ public static class SettingsManager
             if (File.Exists(SettingsPath))
             {
                 string json = File.ReadAllText(SettingsPath);
-                return UpgradeLegacyDefaultHotkey(
-                    JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings());
+                return Deserialize(json);
             }
         }
         catch (Exception ex)
@@ -44,19 +43,11 @@ public static class SettingsManager
         return new AppSettings();
     }
 
-    internal static AppSettings UpgradeLegacyDefaultHotkey(AppSettings settings)
+    internal static AppSettings Deserialize(string json)
     {
-        ArgumentNullException.ThrowIfNull(settings);
-
-        if (settings.ShowWindowModifiers == (NativeMethods.MOD_WIN
-                | NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT)
-            && settings.ShowWindowVk == NativeMethods.VK_M)
-        {
-            settings.ShowWindowModifiers = NativeMethods.MOD_WIN | NativeMethods.MOD_SHIFT;
-            settings.ShowWindowVk = NativeMethods.VK_E;
-        }
-
-        return settings;
+        ArgumentNullException.ThrowIfNull(json);
+        // Missing values use AppSettings defaults; explicit saved hotkeys stay intact.
+        return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
     }
 
     /// <summary>

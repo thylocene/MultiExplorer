@@ -37,6 +37,15 @@ public sealed class CommandBarMenuTests
                     .ToArray();
                 string?[] labels = rows.Select(GetRowText).ToArray();
                 Assert.Single(labels, "Settings");
+                object search = Assert.Single(rows, row => GetRowText(row) == "Search");
+                Assert.Equal("Ctrl+F", search.GetType().GetProperty("Shortcut")!.GetValue(search));
+                CommandBar.Cmd? chosen = null;
+                EventHandler<CommandBar.Cmd> onChosen = (_, command) => chosen = command;
+                popupType.GetEvent("CommandChosen", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetAddMethod(nonPublic: true)!.Invoke(popup, [onChosen]);
+                popupType.GetMethod("ActivateRow", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .Invoke(popup, [Array.IndexOf(rows, search)]);
+                Assert.Equal(CommandBar.Cmd.FileSearch, chosen);
                 Assert.DoesNotContain("Explorer options", labels);
                 Assert.DoesNotContain("Set appearance", labels);
                 Assert.DoesNotContain("Set hotkey", labels);

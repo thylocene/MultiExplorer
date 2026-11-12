@@ -66,6 +66,27 @@ public sealed class ShellFileDropTargetTests
     }
 
     [Fact]
+    public void ChooseEffect_AllowsOpenNetworkFolderWhenDirectoryProbeFails()
+    {
+        const string destination = @"\\server\share\movies";
+        uint effect = ShellFileDropTarget.ChooseEffect(
+            NativeMethods.DROPEFFECT_COPY | NativeMethods.DROPEFFECT_MOVE,
+            NativeMethods.MK_CONTROL,
+            [Path.Combine(Destination, "source.txt")],
+            destination,
+            destinationIsOpenNetworkFolder: true);
+
+        Assert.Equal(NativeMethods.DROPEFFECT_COPY, effect);
+        Assert.Equal(NativeMethods.DROPEFFECT_NONE,
+            ShellFileDropTarget.ChooseEffect(
+                NativeMethods.DROPEFFECT_COPY,
+                NativeMethods.MK_CONTROL,
+                [Path.Combine(Destination, "source.txt")],
+                string.Empty,
+                destinationIsOpenNetworkFolder: true));
+    }
+
+    [Fact]
     public void ChooseEffect_RejectsRightButtonDrag()
     {
         uint effect = ShellFileDropTarget.ChooseEffect(
@@ -75,6 +96,35 @@ public sealed class ShellFileDropTargetTests
             Destination);
 
         Assert.Equal(NativeMethods.DROPEFFECT_NONE, effect);
+    }
+
+    [Fact]
+    public void ResolveNamedDropFolder_UsesTheFolderUnderThePointer()
+    {
+        string parent = Path.Combine(Path.GetTempPath(),
+            $"MultiExplorer-drop-{Guid.NewGuid():N}");
+        string folder1 = Path.Combine(parent, "folder1");
+        string folder2 = Path.Combine(parent, "folder2");
+        Directory.CreateDirectory(folder1);
+        Directory.CreateDirectory(folder2);
+        try
+        {
+            Assert.Equal(folder2,
+                ExplorerHost.ResolveNamedDropFolder(parent, "folder2"));
+            Assert.Null(ExplorerHost.ResolveNamedDropFolder(parent, "missing"));
+        }
+        finally { Directory.Delete(parent, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("folder2", "folder2", true)]
+    [InlineData("folder2, File folder", "folder2", true)]
+    [InlineData("folder21", "folder2", false)]
+    public void AccessibleNameMatching_DistinguishesSiblingFolders(
+        string accessibleName, string shellName, bool expected)
+    {
+        Assert.Equal(expected, ExplorerHost.MatchesAccessibleDisplayName(
+            accessibleName, shellName));
     }
 
     [Fact]
@@ -96,9 +146,15 @@ public sealed class ShellFileDropTargetTests
                 string[]? actual = null;
                 string? actualDestination = null;
                 bool? actualMove = null;
+                string hoveredDestination = Environment.SystemDirectory;
 
                 var target = new ShellFileDropTarget(
-                    () => Destination,
+                    point => point.x switch
+                    {
+                        41 => string.Empty,
+                        42 => hoveredDestination,
+                        _ => Destination,
+                    },
                     (paths, destination, move) =>
                     {
                         actual = paths;
@@ -113,10 +169,19 @@ public sealed class ShellFileDropTargetTests
                 uint effect = NativeMethods.DROPEFFECT_COPY | NativeMethods.DROPEFFECT_MOVE;
                 Assert.Equal(0, target.DragEnter(comData, NativeMethods.MK_CONTROL, default, ref effect));
                 Assert.Equal(NativeMethods.DROPEFFECT_COPY, effect);
-                Assert.Equal(0, target.Drop(comData, NativeMethods.MK_CONTROL, default, ref effect));
+                var invalidPoint = new NativeMethods.POINTL { x = 41, y = 7 };
+                Assert.Equal(0, target.DragOver(NativeMethods.MK_CONTROL,
+                    invalidPoint, ref effect));
+                Assert.Equal(NativeMethods.DROPEFFECT_NONE, effect);
+                var dropPoint = new NativeMethods.POINTL { x = 42, y = 7 };
+                Assert.Equal(0, target.DragOver(NativeMethods.MK_CONTROL,
+                    dropPoint, ref effect));
+                Assert.Equal(NativeMethods.DROPEFFECT_COPY, effect);
+                Assert.Equal(0, target.Drop(comData, NativeMethods.MK_CONTROL,
+                    dropPoint, ref effect));
 
                 Assert.Equal(expected, actual);
-                Assert.Equal(Destination, actualDestination);
+                Assert.Equal(hoveredDestination, actualDestination);
                 Assert.False(actualMove);
                 Assert.Equal(NativeMethods.DROPEFFECT_COPY, effect);
             }

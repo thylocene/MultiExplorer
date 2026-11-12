@@ -106,6 +106,46 @@ public sealed class CompactFileMenuTests
             $"Glyph {glyphValue} has no visible anti-aliased edge pixels.");
     }
 
+    [Theory]
+    [InlineData(96, false)]
+    [InlineData(96, true)]
+    [InlineData(144, false)]
+    [InlineData(144, true)]
+    [InlineData(192, false)]
+    [InlineData(192, true)]
+    [InlineData(240, false)]
+    [InlineData(240, true)]
+    public void DarkSubmenuArrows_RemainWhiteBeforeAndAfterSelection(int dpi, bool selected)
+    {
+        ApplicationTheme previousTheme = ThemeManager.Current;
+        try
+        {
+            ThemeManager.SetCurrent(ApplicationTheme.Dark);
+            using var renderer = new DarkShellMenuRenderer(dpi);
+            var row = new Rectangle(0, 0, 300 * dpi / 96, 32 * dpi / 96);
+            using var bitmap = new Bitmap(row.Width, row.Height);
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.Clear(Color.Black); // Windows' unreadable native arrow.
+                renderer.DrawSubmenuArrow(graphics, row, selected, enabled: true);
+            }
+            int whitePixels = 0;
+            int start = row.Right - (int)Math.Round(18 * dpi / 96f);
+            for (int y = 0; y < row.Height; y++)
+            for (int x = start; x < row.Right; x++)
+            {
+                Color pixel = bitmap.GetPixel(x, y);
+                Assert.NotEqual(Color.Black.ToArgb(), pixel.ToArgb());
+                if (pixel.ToArgb() == Color.White.ToArgb()) whitePixels++;
+            }
+            Assert.True(whitePixels > 12);
+            Assert.Equal((selected ? ThemeManager.Hover : ThemeManager.Surface).ToArgb(),
+                bitmap.GetPixel(start, 0).ToArgb());
+            Assert.Equal(Color.Black.ToArgb(), bitmap.GetPixel(start - 1, 0).ToArgb());
+        }
+        finally { ThemeManager.SetCurrent(previousTheme); }
+    }
+
     [Fact]
     public void DarkMenuGlyph_AntialiasesWhenDrawnDirectlyToTheMenuSurface()
     {

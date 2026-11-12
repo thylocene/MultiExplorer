@@ -15,10 +15,29 @@
     <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
     <RuntimeFrameworkVersion Condition="'$(SelfContained)' == 'true'">$(SelfContainedRuntimeVersion)</RuntimeFrameworkVersion>
     <PublishSingleFile>false</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
+    <IncludeAllContentForSelfExtract>false</IncludeAllContentForSelfExtract>
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
     <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="MultiExplorer.Tests" />
     <Compile Include="..\OperationContracts.cs" Link="OperationContracts.cs" />
     <Compile Include="..\OperationMetrics.cs" Link="OperationMetrics.cs" />
+    <Compile Include="..\CopyPreflight.cs" Link="CopyPreflight.cs" />
+    <Compile Include="..\CopyConflictDialog.cs" Link="CopyConflictDialog.cs" />
+    <Compile Include="..\CopyConflictSelection.cs" Link="CopyConflictSelection.cs" />
+    <Compile Include="..\CopyNameAllocator.cs" Link="CopyNameAllocator.cs" />
+    <Compile Include="..\CopyConflictReviewDialog.cs" Link="CopyConflictReviewDialog.cs" />
+    <Compile Include="..\RoundedButton.cs" Link="RoundedButton.cs" />
+    <Compile Include="..\ThemeColors.cs" Link="ThemeColors.cs" />
+    <Compile Include="..\DisabledControlTheme.cs" Link="DisabledControlTheme.cs" />
+    <Compile Include="..\ThemeNative.cs" Link="ThemeNative.cs" />
+    <Compile Include="..\OperationDialogForm.cs" Link="OperationDialogForm.cs" />
+    <Compile Include="..\StreamlessFileCopy.cs" Link="StreamlessFileCopy.cs" />
+    <Compile Include="..\NativeFileCopy.cs" Link="NativeFileCopy.cs" />
+    <Compile Include="..\CopyPathProfile.cs" Link="CopyPathProfile.cs" />
+    <Compile Include="..\FolderMerge.cs" Link="FolderMerge.cs" />
   </ItemGroup>
 </Project>

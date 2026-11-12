@@ -3,6 +3,104 @@ namespace MultiExplorer.Tests;
 public sealed class ExplorerCommandBandTests
 {
     [Fact]
+    public async Task More_FollowsVisibleCommandsAndMenusRemainClickableAfterResizing()
+    {
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var bar = new CommandBar();
+                bar.CreateControl();
+                ToolStripItem more = bar.Items.Cast<ToolStripItem>()
+                    .Single(item => item.AccessibleName == "More commands");
+                int? fullWidthMoreLeft = null;
+                foreach (int logicalWidth in new[] { 600, 1400, 1600, 800, 600 })
+                {
+                    bar.Width = logicalWidth * bar.DeviceDpi / 96;
+                    bar.PerformLayout();
+                    Assert.Equal(ToolStripItemPlacement.Main, more.Placement);
+                    Assert.Same(more, bar.GetItemAt(Centre(more.Bounds)));
+                    Assert.All(bar.Items.Cast<ToolStripItem>().Where(item =>
+                        item != more && item.Placement == ToolStripItemPlacement.Main),
+                        item => Assert.True(item.Bounds.Right <= more.Bounds.Left));
+                    ToolStripItem previous = bar.Items.Cast<ToolStripItem>()
+                        .Where(item => item != more && item.Placement == ToolStripItemPlacement.Main)
+                        .MaxBy(item => item.Bounds.Right)!;
+                    Assert.InRange(more.Bounds.Left - previous.Bounds.Right,
+                        0, bar.LogicalToDeviceUnits(12));
+
+                    if (logicalWidth >= 1400)
+                    {
+                        Assert.False(bar.OverflowButton.Available);
+                        fullWidthMoreLeft ??= more.Bounds.Left;
+                        Assert.Equal(fullWidthMoreLeft.Value, more.Bounds.Left);
+                        continue;
+                    }
+
+                    if (logicalWidth == 600) Assert.True(bar.OverflowButton.Available);
+                    if (!bar.OverflowButton.Available) continue;
+                    Assert.True(more.Bounds.Right <= bar.OverflowButton.Bounds.Left);
+                    Assert.Same(bar.OverflowButton,
+                        bar.GetItemAt(Centre(bar.OverflowButton.Bounds)));
+                    Assert.All(bar.Items.Cast<ToolStripItem>().Where(item =>
+                        item != more && item.Placement == ToolStripItemPlacement.Main),
+                        item => Assert.False(item.Bounds.IntersectsWith(bar.OverflowButton.Bounds)));
+                }
+
+                // Overflow retains the actual command items and their handlers.
+                ToolStripButton hidden = bar.Items.OfType<ToolStripButton>().First(item =>
+                    item.Placement == ToolStripItemPlacement.Overflow && item.Enabled);
+                CommandBar.Cmd? issued = null;
+                bar.CommandIssued += (_, command) => issued = command;
+                hidden.PerformClick();
+                Assert.NotNull(issued);
+                finished.TrySetResult();
+            }
+            catch (Exception ex) { finished.TrySetException(ex); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private static Point Centre(Rectangle bounds) =>
+        new(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+
+    [Fact]
+    public void RefreshButton_RemainsVisibleAtMinimumPaneWidth()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var bar = new CommandBar { Width = 598 };
+                bar.CreateControl();
+                bar.PerformLayout();
+
+                ToolStripButton refresh = bar.Items.OfType<ToolStripButton>()
+                    .Single(item => item.ToolTipText == "Refresh current folder (F5)");
+                Assert.Equal(ToolStripItemPlacement.Main, refresh.Placement);
+
+                CommandBar.Cmd? issued = null;
+                bar.CommandIssued += (_, command) => issued = command;
+                refresh.PerformClick();
+                Assert.Equal(CommandBar.Cmd.Refresh, issued);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure is not null) throw failure;
+    }
+
+    [Fact]
     public void PaneHeader_DoesNotDuplicateTheCommandBarViewMenu()
     {
         Exception? failure = null;

@@ -222,6 +222,199 @@ public sealed class FolderComparisonTests
             FolderComparisonService.CompareAsync(folders.Left, child));
     }
 
+    [Fact]
+    public async Task Checksums_DetectDifferentContentsWithIdenticalSizeAndTimestamp()
+    {
+        using var folders = new ComparisonFolders();
+        folders.WriteLeft("same-metadata.txt", "alpha");
+        folders.WriteRight("same-metadata.txt", "bravo");
+        DateTime stamp = DateTime.UtcNow.AddHours(-1);
+        File.SetLastWriteTimeUtc(Path.Combine(folders.Left, "same-metadata.txt"), stamp);
+        File.SetLastWriteTimeUtc(Path.Combine(folders.Right, "same-metadata.txt"), stamp);
+        Assert.Empty((await FolderComparisonService.CompareAsync(folders.Left, folders.Right)).Differences);
+
+        FolderComparisonResult result = await FolderComparisonService.CompareAsync(
+            folders.Left, folders.Right, compareChecksums: true);
+        FolderDifference difference = Assert.Single(result.Differences);
+        Assert.Equal(FolderDifferenceKind.DifferentContent, difference.Kind);
+        Assert.Equal(FolderSyncAction.Skip, difference.SuggestedAction);
+        Assert.Equal(64, difference.Left!.Checksum!.Length);
+        Assert.NotEqual(difference.Left.Checksum, difference.Right!.Checksum);
+        Assert.True(result.ComparedChecksums);
+    }
+
+    [Theory]
+    [InlineData(0, nameof(FolderSyncAction.Skip))]
+    [InlineData(60, nameof(FolderSyncAction.CopyLeftToRight))]
+    [InlineData(-60, nameof(FolderSyncAction.CopyRightToLeft))]
+    public async Task Checksums_UseTimestampsForTheInitialDirectionWhenContentsDiffer(
+        int leftOffset, string expectedAction)
+    {
+        using var folders = new ComparisonFolders();
+        folders.WriteLeft("different.txt", "alpha");
+        folders.WriteRight("different.txt", "bravo");
+        DateTime stamp = DateTime.UtcNow.AddHours(-1);
+        File.SetLastWriteTimeUtc(Path.Combine(folders.Left, "different.txt"), stamp.AddSeconds(leftOffset));
+        File.SetLastWriteTimeUtc(Path.Combine(folders.Right, "different.txt"), stamp);
+        FolderComparisonResult result = await FolderComparisonService.CompareAsync(
+            folders.Left, folders.Right, compareChecksums: true);
+        Assert.Equal(expectedAction, Assert.Single(result.Differences).SuggestedAction.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Checksums_IncludeDisplayedFilesWithMissingCounterpartsOrDifferentSizes(bool enabled)
+    {
+        using var folders = new ComparisonFolders();
+        folders.WriteLeft("left-only.txt", "abc");
+        folders.WriteRight("right-only.txt", "");
+        folders.WriteLeft("different-size.txt", "abc");
+        folders.WriteRight("different-size.txt", "");
+        folders.WriteLeft(@"left-folder\child.txt", "abc");
+        const string abcHash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        const string emptyHash = "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855";
+
+        FolderComparisonResult result = await FolderComparisonService.CompareAsync(
+            folders.Left, folders.Right, compareChecksums: enabled);
+        Dictionary<string, FolderDifference> rows = result.Differences
+            .ToDictionary(difference => difference.RelativePath);
+
+        Assert.Equal(enabled ? abcHash : null, rows["left-only.txt"].Left!.Checksum);
+        Assert.Null(rows["left-only.txt"].Right);
+        Assert.Equal(enabled ? emptyHash : null, rows["right-only.txt"].Right!.Checksum);
+        Assert.Null(rows["right-only.txt"].Left);
+        Assert.Equal(enabled ? abcHash : null, rows["different-size.txt"].Left!.Checksum);
+        Assert.Equal(enabled ? emptyHash : null, rows["different-size.txt"].Right!.Checksum);
+        Assert.Equal(FolderDifferenceKind.DifferentSize, rows["different-size.txt"].Kind);
+        Assert.Null(rows["left-folder"].Left!.Checksum);
+        Assert.Null(result.LeftItems[@"left-folder\child.txt"].Checksum);
+        Assert.Equal(enabled ? abcHash : null, result.LeftItems["left-only.txt"].Checksum);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("matching content")]
+    public async Task Checksums_TreatIdenticalContentsAsMatchingRegardlessOfTimestamp(string content)
+    {
+        using var folders = new ComparisonFolders();
+        folders.WriteLeft("same.txt", content);
+        folders.WriteRight("same.txt", content);
+        File.SetLastWriteTimeUtc(Path.Combine(folders.Left, "same.txt"), DateTime.UtcNow.AddDays(-1));
+        Assert.Single((await FolderComparisonService.CompareAsync(folders.Left, folders.Right)).Differences);
+        FolderComparisonResult result = await FolderComparisonService.CompareAsync(
+            folders.Left, folders.Right, compareChecksums: true);
+        Assert.Empty(result.Differences);
+        FolderDifference match = Assert.Single(FolderComparisonService.GetItemsForActions(result));
+        Assert.Equal(FolderDifferenceKind.Same, match.Kind);
+        Assert.NotNull(match.Left!.Checksum);
+        Assert.Equal(match.Left.Checksum, match.Right!.Checksum);
+        Assert.Equal(FolderSyncAction.Skip, match.SuggestedAction);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MatchingFiles_CanBePlannedAndValidatedInEitherDirection(bool checksums)
+    {
+        using var folders = new ComparisonFolders();
+        folders.WriteLeft("same.txt", "matching");
+        folders.WriteRight("same.txt", "matching");
+        FolderComparisonResult result = await FolderComparisonService.CompareAsync(
+            folders.Left, folders.Right, compareChecksums: checksums);
+        FolderDifference match = Assert.Single(FolderComparisonService.GetItemsForActions(result));
+        foreach (FolderSyncAction action in new[] { FolderSyncAction.CopyLeftToRight, FolderSyncAction.CopyRightToLeft })
+        {
+            FolderSyncSelection[] selections = [new(match, action)];
+            FolderSyncPlanItem plan = Assert.Single(FolderComparisonService.BuildPlan(result, selections));
+            Assert.Equal(Path.Combine(action == FolderSyncAction.CopyLeftToRight ? folders.Left : folders.Right,
+                "same.txt"), plan.SourcePath);
+            await FolderComparisonService.ValidatePlanAsync(result, selections);
+        }
+        Assert.Throws<ArgumentException>(() => FolderComparisonService.BuildPlan(result,
+            [new(match with { Left = match.Left! with { Length = 999 } }, FolderSyncAction.CopyLeftToRight)]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Checksums_RejectContentChangesAfterComparisonEvenWhenMetadataIsRestored(bool changeRight)
+    {
+        using var folders = new ComparisonFolders();
+        folders.WriteLeft("same.txt", "alpha");
+        folders.WriteRight("same.txt", "alpha");
+        FolderComparisonResult result = await FolderComparisonService.CompareAsync(
+            folders.Left, folders.Right, compareChecksums: true);
+        FolderDifference match = Assert.Single(FolderComparisonService.GetItemsForActions(result));
+        string path = Path.Combine(changeRight ? folders.Right : folders.Left, "same.txt");
+        DateTime stamp = File.GetLastWriteTimeUtc(path);
+        await File.WriteAllTextAsync(path, "bravo");
+        File.SetLastWriteTimeUtc(path, stamp);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => FolderComparisonService.ValidatePlanAsync(result,
+            [new(match, FolderSyncAction.CopyLeftToRight)]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Checksums_DoNotTreatAnUnreadableFileAsAMatch(bool lockBothFiles)
+    {
+        using var folders = new ComparisonFolders();
+        folders.WriteLeft("locked.txt", "alpha");
+        folders.WriteRight("locked.txt", "bravo");
+        await using var locked = new FileStream(Path.Combine(folders.Left, "locked.txt"),
+            FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        await using FileStream? rightLock = lockBothFiles
+            ? new FileStream(Path.Combine(folders.Right, "locked.txt"),
+                FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+            : null;
+        await Assert.ThrowsAsync<IOException>(() => FolderComparisonService.CompareAsync(
+            folders.Left, folders.Right, compareChecksums: true));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Checksums_DoNotReadChildrenCollapsedUnderFolderRows(bool folderOnLeft, bool typeConflict)
+    {
+        using var folders = new ComparisonFolders();
+        const string child = @"parent\nested\locked.txt";
+        if (folderOnLeft)
+        {
+            folders.WriteLeft(child, "Child contents must not be read");
+            if (typeConflict) folders.WriteRight("parent", "A file instead of a folder");
+        }
+        else
+        {
+            folders.WriteRight(child, "Child contents must not be read");
+            if (typeConflict) folders.WriteLeft("parent", "A file instead of a folder");
+        }
+        await using var locked = new FileStream(
+            Path.Combine(folderOnLeft ? folders.Left : folders.Right, child),
+            FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        FolderComparisonResult result = await FolderComparisonService.CompareAsync(
+            folders.Left, folders.Right, compareChecksums: true);
+
+        FolderDifference difference = Assert.Single(result.Differences);
+        Assert.Equal("parent", difference.RelativePath);
+        Assert.Equal(typeConflict ? FolderDifferenceKind.TypeConflict
+            : folderOnLeft ? FolderDifferenceKind.OnlyLeft : FolderDifferenceKind.OnlyRight, difference.Kind);
+        Assert.Null((folderOnLeft ? result.LeftItems : result.RightItems)[child].Checksum);
+    }
+
+    [Fact]
+    public async Task Checksums_HonorCancellation()
+    {
+        using var folders = new ComparisonFolders();
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => FolderComparisonService.CompareAsync(
+            folders.Left, folders.Right, cancellation.Token, compareChecksums: true));
+    }
+
     private sealed class ComparisonFolders : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(),

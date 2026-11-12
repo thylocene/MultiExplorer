@@ -8,12 +8,11 @@ using System.Windows.Forms;
 
 namespace MultiExplorer;
 
-public class MainForm : Form, IMessageFilter
+public partial class MainForm : Form, IMessageFilter
 {
     // Keeps the native navigation tree and Details view usable at the splitter
-    // limit. Windows 11 renders this view through DirectUI, whose columns have
-    // no supported live-width API; reserving this width preserves the Name
-    // column and the most important metadata instead of clipping the whole view.
+    // limit. Reserve space for Name and useful metadata beside the navigation
+    // tree while both panes are visible.
     private const int MinimumPanelWidth = 600;
     private const int MinimumWindowWidth = MinimumPanelWidth * 2 + SplitterBar.BarWidth;
     internal const int ActiveRefreshIntervalMilliseconds = 300;
@@ -38,16 +37,20 @@ public class MainForm : Form, IMessageFilter
     private readonly System.Windows.Forms.Timer _pathPollTimer;
     private long _fastRefreshUntilTick;
     private readonly AppSettings    _settings;
+    private readonly Action<AppSettings> _saveSettings;
+    private readonly IWindowsLongPathSupport _windowsLongPathSupport;
+    private readonly IOfficeDocumentRenderer _officeRenderer;
+    private readonly ViewerShutdownCoordinator _viewerShutdown = new();
+    private readonly TaskCompletionSource _viewerShutdownCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _viewerShutdownStarted;
+    private readonly bool _ownsOfficeRenderer;
     private readonly bool           _startInSystemTray;
     private readonly string?        _startupFolder;
+    private readonly StartupTiming? _startupTiming;
     private List<string> _initialLeftPaths = [];
     private List<string> _initialRightPaths = [];
     private bool _explorerPanelsLaunched;
     private bool _initialPresentationPending;
-    private bool _hasPendingInitialCollapseState;
-    private bool _pendingInitialLeftCollapsed;
-    private bool _pendingInitialRightCollapsed;
-    private StartupLoadingForm? _startupLoadingForm;
     private System.Windows.Forms.Timer? _startupLoadingTimeout;
 
     internal event EventHandler? InitialPresentationCompleted;
@@ -60,14 +63,23 @@ public class MainForm : Form, IMessageFilter
     private LogEntry? _currentStatusEntry;
 
     private readonly NotifyIcon          _trayIcon;
+    private StartupTrayNotification? _startupNotification;
     private readonly ToolStripMenuItem   _miMinimizeToTray;
     private readonly ContextMenuStrip    _trayMenu;
     private bool _isInSystemTray;
+    private CancellationTokenSource? _trayRestoreCancellation;
     private bool _forceClose;
     private bool _skipOperationPrompt;
     private bool _exitWhenOperationsComplete;
-    private int  _lastActiveOperationCount;
+    private bool _settingsDialogOpen;
+    private FileSearchDialog? _fileSearchDialog;
     private readonly OperationManager _operations;
+    private readonly CancellationTokenSource _historyLifetime = new();
+    private ShellHistoryState _historyState = ShellHistoryState.Unavailable;
+    private bool _historyQueryPending;
+    private bool _historyExecuting;
+    private bool _historyRefreshRequested = true;
+    private long _nextHistoryQueryAt;
 
     // Arbitrary unique ID for the global window-toggle hotkey.
     private const int HotkeyToggleWindow = 0x3001;
@@ -86,9 +98,19 @@ public class MainForm : Form, IMessageFilter
         : this(settings, startInSystemTray, startupFolder: null) { }
 
     internal MainForm(AppSettings settings, bool startInSystemTray,
-        string? startupFolder)
+        string? startupFolder, StartupTiming? startupTiming = null,
+        Func<Task>? synchronizeStartupRegistration = null,
+        Action<AppSettings>? saveSettings = null,
+        IWindowsLongPathSupport? windowsLongPathSupport = null,
+        IOfficeDocumentRenderer? officeRenderer = null)
     {
+        ArgumentNullException.ThrowIfNull(settings);
         _settings = settings;
+        _saveSettings = saveSettings ?? SettingsManager.Save;
+        _windowsLongPathSupport = windowsLongPathSupport ?? new WindowsLongPathSupport();
+        _ownsOfficeRenderer = officeRenderer is null;
+        _officeRenderer = officeRenderer ?? new OfficeDocumentRenderer(Path.Combine(AppContext.BaseDirectory, "BuiltInViewer", "OfficeRenderer"));
+        _startupTiming = startupTiming;
         _startInSystemTray = startInSystemTray;
         _startupFolder = startupFolder is not null
             && (ExplorerHost.IsNetworkPath(startupFolder)
@@ -97,12 +119,14 @@ public class MainForm : Form, IMessageFilter
             : null;
         _operations = new OperationManager(
             GetOperationWindowPlacement,
-            ConfirmDeletion);
+            ConfirmDeletion,
+            PrepareDeletionAsync,
+            () => _settings.UseFastLocalCopy,
+            () => _settings.UseFastLocalMove,
+            () => _settings.UseFastCopyForCompressedDestinations);
 
-        // The form needs a real, laid-out HWND for ExplorerBrowser to create its
-        // native children, but it should not expose that partially populated UI.
-        // Keep it transparent until both initial panes report that their visible
-        // navigation and file content is ready.
+        // Keep the form transparent only until its saved layout and loading
+        // indicators are ready. Native folder content loads after the first paint.
         Opacity = 0;
         if (_startInSystemTray)
         {
@@ -126,8 +150,13 @@ public class MainForm : Form, IMessageFilter
         MinimumSize = SizeFromClientSize(new Size(MinimumWindowWidth, 600));
 
         _layoutPanel = new Panel { Dock = DockStyle.Fill };
-        _leftPanel   = new PanelView();
-        _rightPanel  = new PanelView();
+        var archivePreferences = new ArchiveCreationPreferences(_settings, _saveSettings);
+        var renameService = new FileRenameService(new RenameDialogInteraction(this), _operations.StartFolderMergeAsync);
+        _leftPanel   = new PanelView(archivePreferences, renameService: renameService, officeRenderer: _officeRenderer, viewerShutdown: _viewerShutdown) { TabIndex = 0, AccessibleName = "Left pane" };
+        _rightPanel  = new PanelView(archivePreferences, renameService: renameService, officeRenderer: _officeRenderer, viewerShutdown: _viewerShutdown) { TabIndex = 2, AccessibleName = "Right pane" };
+        InitializeComponent();
+        _leftPanel.SetMaximumTabsPerPane(_settings.MaximumTabsPerPane);
+        _rightPanel.SetMaximumTabsPerPane(_settings.MaximumTabsPerPane);
         _leftPanel.SetOpenExplorerWhenTabDroppedOutside(
             _settings.OpenExplorerWhenTabDroppedOutside);
         _rightPanel.SetOpenExplorerWhenTabDroppedOutside(
@@ -136,14 +165,26 @@ public class MainForm : Form, IMessageFilter
             _settings.SortFoldersWithFilesByName);
         _rightPanel.SetSortFoldersWithFilesByName(
             _settings.SortFoldersWithFilesByName);
+        // Child HWNDs are created before Shown/BeginInitialLoading. Defer GPU
+        // setup now so that first handle creation cannot start it prematurely.
+        _leftPanel.SetDirect3DRendering(_settings.UseDirect3DRendering, deferForStartup: true);
+        _rightPanel.SetDirect3DRendering(_settings.UseDirect3DRendering, deferForStartup: true);
+        _leftPanel.SetArchiveBrowsing(_settings.BrowseArchivesAsFolders);
+        _rightPanel.SetArchiveBrowsing(_settings.BrowseArchivesAsFolders);
         _leftPanel.OpenInFileExplorerRequested += OnOpenInFileExplorerRequested;
         _rightPanel.OpenInFileExplorerRequested += OnOpenInFileExplorerRequested;
         _leftPanel.SetPreviewPaneWidth(_settings.LeftPreviewPaneWidth);
         _rightPanel.SetPreviewPaneWidth(_settings.RightPreviewPaneWidth);
+        _leftPanel.StartupContentLayout = _settings.LeftExplorerContentLayout ?? new();
+        _rightPanel.StartupContentLayout = _settings.RightExplorerContentLayout ?? new();
         _leftPanel.PreviewPaneWidthChanged += (_, width) =>
             SavePreviewPaneWidth(isLeftPane: true, width);
         _rightPanel.PreviewPaneWidthChanged += (_, width) =>
             SavePreviewPaneWidth(isLeftPane: false, width);
+        _leftPanel.SetDetailsColumnOrder(_settings.LeftDetailsColumnOrder ?? []);
+        _rightPanel.SetDetailsColumnOrder(_settings.RightDetailsColumnOrder ?? []);
+        _leftPanel.DetailsColumnOrderChanged += (_, _) => SaveDetailsColumnOrder(isLeftPane: true);
+        _rightPanel.DetailsColumnOrderChanged += (_, _) => SaveDetailsColumnOrder(isLeftPane: false);
         _leftPanel.SetFocusBorderEdge(PaneDividerEdge.Right);
         _rightPanel.SetFocusBorderEdge(PaneDividerEdge.Left);
         _splitterBar = new SplitterBar();
@@ -180,6 +221,8 @@ public class MainForm : Form, IMessageFilter
         _rightPanel.SetHotkeyRequested += (_, _) => OnSetHotkeyRequested();
         _leftPanel.SettingsRequested += OnSettingsRequested;
         _rightPanel.SettingsRequested += OnSettingsRequested;
+        _leftPanel.FileSearchRequested += (_, _) => ShowFileSearch(_leftPanel);
+        _rightPanel.FileSearchRequested += (_, _) => ShowFileSearch(_rightPanel);
 
         _leftPanel.StartWithWindowsToggled  += OnStartWithWindowsToggled;
         _rightPanel.StartWithWindowsToggled += OnStartWithWindowsToggled;
@@ -188,6 +231,10 @@ public class MainForm : Form, IMessageFilter
 
         _leftPanel.FocusReceived  += (_, _) => SetFocusedPanel(_leftPanel);
         _rightPanel.FocusReceived += (_, _) => SetFocusedPanel(_rightPanel);
+        _leftPanel.PaneFocusRequested += (_, selectLeft) => FocusPane(selectLeft);
+        _rightPanel.PaneFocusRequested += (_, selectLeft) => FocusPane(selectLeft);
+        _leftPanel.EqualizePanesRequested += OnEqualizePanesRequested;
+        _rightPanel.EqualizePanesRequested += OnEqualizePanesRequested;
 
         _leftPanel.ThemeSelected  += (_, theme) => ChangeTheme(theme);
         _rightPanel.ThemeSelected += (_, theme) => ChangeTheme(theme);
@@ -253,7 +300,7 @@ public class MainForm : Form, IMessageFilter
         _miMinimizeToTray.CheckedChanged += (_, _) =>
         {
             _settings.MinimizeToTray = _miMinimizeToTray.Checked;
-            SettingsManager.Save(_settings);
+            _saveSettings(_settings);
             UpdateMinimizeToTrayUi();
         };
 
@@ -293,7 +340,11 @@ public class MainForm : Form, IMessageFilter
 
         _operations.OperationsChanged += OnOperationsChanged;
         _operations.OperationsBecameIdle += OnOperationsBecameIdle;
-        _lastActiveOperationCount = _operations.ActiveCount;
+        _operations.OperationFinished += OnOperationFinished;
+        _leftPanel.HistoryRequested += OnHistoryRequested;
+        _rightPanel.HistoryRequested += OnHistoryRequested;
+        _leftPanel.RecycleBinActionRequested += OnRecycleBinActionRequested;
+        _rightPanel.RecycleBinActionRequested += OnRecycleBinActionRequested;
         UpdateOperationTrayStatus();
 
         UpdateStartWithWindowsUi();
@@ -305,7 +356,13 @@ public class MainForm : Form, IMessageFilter
         // Keep sign-in registration independent of whether Windows ever presents
         // the initial form. Startup launches begin fully transparent and hidden,
         // and some launchers can suppress the first Shown event altogether.
-        _ = SynchronizeStartupRegistrationAsync();
+#if DEBUG
+        // Testing a developer build must not redirect the installed app's
+        // sign-in task. Keep the explicit test hook available.
+        _ = synchronizeStartupRegistration?.Invoke();
+#else
+        _ = (synchronizeStartupRegistration ?? SynchronizeStartupRegistrationAsync)();
+#endif
     }
 
     private OperationWindowPlacement GetOperationWindowPlacement()
@@ -337,7 +394,20 @@ public class MainForm : Form, IMessageFilter
             return true;
 
         using var dialog = new DeleteConfirmationDialog(operation, paths);
-        return dialog.ShowDialog(this) == DialogResult.OK;
+        DialogResult result = dialog.ShowDialog(this);
+        return result == DialogResult.OK;
+    }
+
+    private async Task<bool> PrepareDeletionAsync(IReadOnlyList<string> paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        if (IsDisposed || Disposing) return false;
+
+        bool[] results = await Task.WhenAll(
+            _leftPanel.NavigateAwayFromDeletionTargetsAsync(paths),
+            _rightPanel.NavigateAwayFromDeletionTargetsAsync(paths));
+        return !IsDisposed && !Disposing
+            && results.All(static succeeded => succeeded);
     }
 
     private void ChangeTheme(ApplicationTheme theme)
@@ -345,7 +415,7 @@ public class MainForm : Form, IMessageFilter
         if (theme == ThemeManager.Current) return;
         ThemeManager.SetCurrent(theme);
         _settings.ApplicationTheme = theme.ToString();
-        SettingsManager.Save(_settings);
+        _saveSettings(_settings);
 
         // Explorer's DirectUI file and folder views bind to their theme when
         // created. Recreate them after changing the process preference so the
@@ -361,6 +431,7 @@ public class MainForm : Form, IMessageFilter
         ThemeManager.ApplyTo(this);
         _leftPanel.ApplyTheme();
         _rightPanel.ApplyTheme();
+        _fileSearchDialog?.ApplyTheme();
         ThemeManager.ApplyToolStrip(_statusBar);
         ThemeManager.ApplyToolStrip(_trayMenu);
         BackColor = ThemeManager.Background;
@@ -379,6 +450,7 @@ public class MainForm : Form, IMessageFilter
     private void OnShown(object? sender, EventArgs e)
     {
         Shown -= OnShown;
+        _startupTiming?.Mark("MainFormShownWhileTransparent");
 
         _leftCollapsed     = _settings.LeftPanelCollapsed;
         _rightCollapsed    = _settings.RightPanelCollapsed;
@@ -405,16 +477,18 @@ public class MainForm : Form, IMessageFilter
         }
         _splitterInitialized = true;
 
-        if (_settings.WindowWidth == 0)
-            _settings.QuickLookEnabled = IsQuickLookAvailable();
+        if (_settings.WindowWidth == 0 && _settings.FileViewer is null)
+            _settings.FileViewer = IsQuickLookAvailable()
+                ? nameof(FileViewerMode.QuickLook) : nameof(FileViewerMode.BuiltIn);
 
-        ExplorerHost.QuickLookEnabled = _settings.QuickLookEnabled;
+        ExplorerHost.FileViewer = _settings.SelectedFileViewer;
+        _settings.QuickLookEnabled = ExplorerHost.QuickLookEnabled;
 
-        _initialLeftPaths = _settings.LeftPanelTabs.Count > 0
-            ? [.. _settings.LeftPanelTabs]
+        _initialLeftPaths = _settings.LeftPanelTabs is { Count: > 0 } leftTabs
+            ? [.. leftTabs]
             : [_settings.LeftPanelPath];
-        _initialRightPaths = _settings.RightPanelTabs.Count > 0
-            ? [.. _settings.RightPanelTabs]
+        _initialRightPaths = _settings.RightPanelTabs is { Count: > 0 } rightTabs
+            ? [.. rightTabs]
             : [_settings.RightPanelPath];
         if (_startupFolder is not null)
             _initialLeftPaths[0] = _startupFolder;
@@ -431,6 +505,7 @@ public class MainForm : Form, IMessageFilter
             BeginInvoke((Action)(() =>
             {
                 StartInSystemTray();
+                _startupTiming?.Mark("SystemTrayReady");
             }));
             return;
         }
@@ -445,9 +520,35 @@ public class MainForm : Form, IMessageFilter
         if (_explorerPanelsLaunched) return;
 
         _initialPresentationPending = true;
-        Opacity = 0;
-        _startupLoadingForm = new StartupLoadingForm(Icon);
-        _startupLoadingForm.ShowCentered(this);
+        _startupTiming?.Mark("InitialPresentationStarted");
+        _leftPanel.BeginInitialLoading(_initialLeftPaths[
+            _startupFolder is null
+                ? ResolveSavedActiveTabIndex(_initialLeftPaths,
+                    _settings.LeftActiveTabIndex, _settings.LeftPanelPath)
+                : 0]);
+        _rightPanel.BeginInitialLoading(_initialRightPaths[
+            ResolveSavedActiveTabIndex(_initialRightPaths,
+                _settings.RightActiveTabIndex, _settings.RightPanelPath)]);
+
+        // Give both panes usable bounds and handles while still transparent.
+        // A saved collapsed pane can then initialize without expanding the
+        // visible layout or delaying the first paint.
+        bool savedLeftCollapsed = _leftCollapsed;
+        bool savedRightCollapsed = _rightCollapsed;
+        _leftCollapsed = false;
+        _rightCollapsed = false;
+        ApplyLayout();
+        _leftPanel.CreateControl();
+        _rightPanel.CreateControl();
+        _leftCollapsed = savedLeftCollapsed;
+        _rightCollapsed = savedRightCollapsed;
+        ApplyLayout();
+
+        ShowInTaskbar = true;
+        Opacity = 1;
+        Show();
+        Refresh();
+        _startupTiming?.Mark("MainWindowPainted");
 
         _startupLoadingTimeout = new System.Windows.Forms.Timer
         {
@@ -456,42 +557,48 @@ public class MainForm : Form, IMessageFilter
         _startupLoadingTimeout.Tick += OnStartupLoadingTimeout;
         _startupLoadingTimeout.Start();
 
-        LaunchExplorerPanels();
+        // Return to the message pump before starting the native Shell work.
+        BeginInvoke((Action)LaunchExplorerPanels);
     }
 
     private void OnStartupLoadingTimeout(object? sender, EventArgs e)
     {
+        _startupTiming?.Mark("InitialContentTimedOut");
         AppLog.Warn(null, nameof(MainForm),
             "Initial Explorer content did not finish loading within 30 seconds; "
-            + "showing the main window while the remaining content continues.");
-        CompleteInitialPresentation();
+            + "remaining content will continue loading in the main window.");
+        CompleteInitialPresentation(timedOut: true);
     }
 
-    private void CompleteInitialPresentation()
+    private void CompleteInitialPresentation(bool timedOut = false)
     {
         if (!_initialPresentationPending) return;
 
         _initialPresentationPending = false;
-        RestorePendingInitialCollapseState();
         StopStartupLoadingTimeout();
-
-        ShowInTaskbar = true;
-        Opacity = 1;
-        Show();
-        Refresh();
-
-        StartupLoadingForm? loadingForm = _startupLoadingForm;
-        _startupLoadingForm = null;
-        if (loadingForm is not null)
-        {
-            loadingForm.Close();
-            loadingForm.Dispose();
-        }
-
-        Activate();
-        BringToFront();
+        _leftPanel.CompleteInitialLoading(requireActiveHost: timedOut);
+        _rightPanel.CompleteInitialLoading(requireActiveHost: timedOut);
         InitialPresentationCompleted?.Invoke(this, EventArgs.Empty);
         _ = WarmContextMenuCachesAsync();
+        PrepareOfficeRenderer();
+    }
+
+    private void PrepareOfficeRenderer()
+    {
+        if (ExplorerHost.FileViewer == FileViewerMode.BuiltIn && !IsDisposed && !Disposing)
+        {
+            _ = WarmOfficeRendererAsync();
+            (_focusedPanel ?? _leftPanel).PrepareFileViewer();
+        }
+    }
+
+    private async Task WarmOfficeRendererAsync()
+    {
+        try { await _officeRenderer.WarmUpAsync(_historyLifetime.Token).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        { AppLog.Debug(ex, nameof(MainForm), "Office preview preparation stopped."); }
+        catch (Exception ex)
+        { AppLog.Debug(ex, nameof(MainForm), "The Office preview engine will retry when a document is opened."); }
     }
 
     private void StopStartupLoadingTimeout()
@@ -507,26 +614,7 @@ public class MainForm : Form, IMessageFilter
     private void CancelInitialPresentation()
     {
         _initialPresentationPending = false;
-        RestorePendingInitialCollapseState();
         StopStartupLoadingTimeout();
-
-        StartupLoadingForm? loadingForm = _startupLoadingForm;
-        _startupLoadingForm = null;
-        if (loadingForm is null) return;
-
-        loadingForm.Close();
-        loadingForm.Dispose();
-    }
-
-    private void RestorePendingInitialCollapseState()
-    {
-        if (!_hasPendingInitialCollapseState) return;
-
-        _hasPendingInitialCollapseState = false;
-        _leftCollapsed = _pendingInitialLeftCollapsed;
-        _rightCollapsed = _pendingInitialRightCollapsed;
-        if (_leftCollapsed || _rightCollapsed)
-            ApplyLayout();
     }
 
     private void LaunchExplorerPanels()
@@ -536,22 +624,12 @@ public class MainForm : Form, IMessageFilter
 
         _explorerPanelsLaunched = true;
 
-        // Browsers require non-zero bounds to initialise, so launch with both panels
-        // visible at full size, then apply the saved collapse state afterwards.
-        bool savedLc = _leftCollapsed;
-        bool savedRc = _rightCollapsed;
-        _pendingInitialLeftCollapsed = savedLc;
-        _pendingInitialRightCollapsed = savedRc;
-        _hasPendingInitialCollapseState = true;
-        _leftCollapsed = false;
-        _rightCollapsed = false;
-        ApplyLayout();
-
         // ExplorerBrowser's two navigation trees share Shell image-list state.
         // Initializing both on separate STA threads at exactly the same time can
         // leave either tree with blank icon slots until that browser is recreated.
-        // Start the second pane once the first native navigation is ready, while
-        // allowing its managed Details list to finish in parallel.
+        // Start the second browser once the first native navigation is ready.
+        // Prepare both managed file lists immediately so disk enumeration and
+        // sorting do not also have to wait for the first browser.
         bool leftContentReady = false;
         bool rightContentReady = false;
         bool completionStarted = false;
@@ -559,17 +637,18 @@ public class MainForm : Form, IMessageFilter
         void TryCompleteInitialPresentation()
         {
             if (!leftContentReady || !rightContentReady || completionStarted
-                || !_initialPresentationPending || IsDisposed || Disposing)
+                || IsDisposed || Disposing)
                 return;
 
             completionStarted = true;
+            _startupTiming?.Mark("BothPanesReady");
             _ = CompleteAndRestoreLeftNavigationAsync();
         }
 
         async Task CompleteAndRestoreLeftNavigationAsync()
         {
-            // The file views are ready. Show them before repairing any tree
-            // expansion reset by the second browser's initialization.
+            // Release the final loading state before repairing tree expansion
+            // reset by the second browser's initialization.
             CompleteInitialPresentation();
             if (!IsDisposed && !Disposing)
                 await _leftPanel.RestoreActiveNavigationPaneAsync();
@@ -579,6 +658,7 @@ public class MainForm : Form, IMessageFilter
         leftContentCompleted = (_, _) =>
         {
             _leftPanel.InitialBrowserReady -= leftContentCompleted;
+            _startupTiming?.Mark("LeftContentReady");
             leftContentReady = true;
             TryCompleteInitialPresentation();
         };
@@ -588,10 +668,9 @@ public class MainForm : Form, IMessageFilter
         launchRightPanel = (_, _) =>
         {
             _leftPanel.InitialNavigationReady -= launchRightPanel;
+            _startupTiming?.Mark("LeftNavigationReady");
             if (!IsDisposed && !Disposing)
             {
-                _startupLoadingForm?.SetMessage(
-                    "Preparing files, folders, and navigation in the second pane…");
                 // ExplorerBrowser navigation trees share process-wide Shell
                 // state. Initialising the second tree can reset the expansion
                 // applied to the first, so restore the left tree once the right
@@ -600,19 +679,57 @@ public class MainForm : Form, IMessageFilter
                 restoreLeftNavigation = (_, _) =>
                 {
                     _rightPanel.InitialBrowserReady -= restoreLeftNavigation;
+                    _startupTiming?.Mark("RightContentReady");
                     rightContentReady = true;
                     TryCompleteInitialPresentation();
                 };
                 _rightPanel.InitialBrowserReady += restoreLeftNavigation;
-                _rightPanel.Launch(_initialRightPaths);
+                if (_startupTiming is { } rightNavigationTiming)
+                {
+                    EventHandler? rightNavigationReady = null;
+                    rightNavigationReady = (_, _) =>
+                    {
+                        _rightPanel.InitialNavigationReady -= rightNavigationReady;
+                        rightNavigationTiming.Mark("RightNavigationReady");
+                    };
+                    _rightPanel.InitialNavigationReady += rightNavigationReady;
+                }
+                _startupTiming?.Mark("RightPaneLaunchStarted");
+                _rightPanel.LaunchPreparedBrowser();
+                // If the overall timeout expired while this pane was waiting,
+                // it can expose its content once its browser has been started.
+                // Until then keep its saved tabs and queued activation protected.
+                if (!_initialPresentationPending)
+                    _rightPanel.CompleteInitialLoading(requireActiveHost: true);
             }
         };
         _leftPanel.InitialNavigationReady += launchRightPanel;
-        _leftPanel.Launch(_initialLeftPaths);
+        if (_startupTiming is { } nativeNavigationTiming)
+        {
+            _leftPanel.InitialFileListPresented += (_, _) =>
+                nativeNavigationTiming.Mark("LeftFileListPresented");
+            _rightPanel.InitialFileListPresented += (_, _) =>
+                nativeNavigationTiming.Mark("RightFileListPresented");
+            _leftPanel.InitialNativeNavigationCompleted += (_, _) =>
+                nativeNavigationTiming.Mark("LeftNativeNavigationCompleted");
+            _rightPanel.InitialNativeNavigationCompleted += (_, _) =>
+                nativeNavigationTiming.Mark("RightNativeNavigationCompleted");
+        }
+        _rightPanel.Launch(_initialRightPaths,
+            ResolveSavedActiveTabIndex(_initialRightPaths,
+                _settings.RightActiveTabIndex, _settings.RightPanelPath),
+            deferNativeBrowser: true);
+        _startupTiming?.Mark("RightPaneContentPreparationStarted");
+        _startupTiming?.Mark("LeftPaneLaunchStarted");
+        _leftPanel.Launch(_initialLeftPaths,
+            _startupFolder is null
+                ? ResolveSavedActiveTabIndex(_initialLeftPaths,
+                    _settings.LeftActiveTabIndex, _settings.LeftPanelPath)
+                : 0);
 
         BeginFastRefreshWindow();
-        _pathPollTimer.Start();
-        SetFocusedPanel(_leftPanel);
+        if (!_isInSystemTray) _pathPollTimer.Start();
+        SetFocusedPanel(_leftCollapsed ? _rightPanel : _leftPanel);
     }
 
     private static async Task WarmContextMenuCachesAsync()
@@ -638,12 +755,25 @@ public class MainForm : Form, IMessageFilter
         _pathPollTimer.Stop();
         _trayIcon.Visible = true;
         Hide();
+        // Suppress the taskbar button only during the transparent startup show.
+        // Once hidden, use the same window style as a normal tray minimize so
+        // Windows delivers the broadcast sent by a second/taskbar launch.
+        ShowInTaskbar = true;
+        // Recreating the handle while hidden replays the old WINDOWPLACEMENT on
+        // the new window. A hidden maximized window still reports showCmd =
+        // SW_SHOWMAXIMIZED, so WinForms' SetWindowPlacement restore re-shows the
+        // recreated window even though the form's logical Visible state stays
+        // false. WinForms then never treats the window as shown, so the startup
+        // presentation never runs and an empty main window is left on screen.
+        // Hide the window again to match the state WinForms believes.
+        if (!Visible && NativeMethods.IsWindowVisible(Handle))
+            NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE);
         Opacity = 1;
-        _trayIcon.ShowBalloonTip(
-            5000,
-            "MultiExplorer",
-            "MultiExplorer started with Windows and is running in the system tray.",
-            ToolTipIcon.Info);
+        if (_settings.StartWithWindows && _settings.ShowStartupNotification)
+        {
+            _startupNotification = new StartupTrayNotification(_trayIcon);
+            _startupNotification.Show();
+        }
     }
 
     /// <summary>Hides the main window while keeping the app available from the notification area.</summary>
@@ -654,18 +784,32 @@ public class MainForm : Form, IMessageFilter
         _pathPollTimer.Stop();
         _trayIcon.Visible = true;
         Hide();
+        CancelTrayRestore();
     }
 
     private void OnPathPollTick(object? sender, EventArgs e)
     {
+        _ = RefreshHistoryStateAsync();
         _leftPanel.PollPath();
         _rightPanel.PollPath();
         SetPathPollInterval(GetPathPollInterval(
             Environment.TickCount64, _fastRefreshUntilTick));
     }
 
-    private void OnRefreshActivityObserved(object? sender, EventArgs e) =>
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        // Other applications share Windows' history. Refresh once when the
+        // user returns, without repeatedly constructing Shell menus while idle.
+        _historyRefreshRequested = true;
+        _nextHistoryQueryAt = 0;
+    }
+
+    private void OnRefreshActivityObserved(object? sender, EventArgs e)
+    {
+        _historyRefreshRequested = true;
         BeginFastRefreshWindow();
+    }
 
     private void BeginFastRefreshWindow()
     {
@@ -693,6 +837,18 @@ public class MainForm : Form, IMessageFilter
         _focusedPanel?.SetFocusIndicator(false);
         _focusedPanel = panel;
         _focusedPanel.SetFocusIndicator(true);
+        if (_explorerPanelsLaunched && !_initialPresentationPending) panel.PrepareFileViewer();
+    }
+
+    private void FocusPane(bool selectLeft)
+    {
+        // A modal dialog owns keyboard input while the main window is disabled.
+        if (!Visible || !Enabled) return;
+        if (selectLeft && _leftCollapsed) ToggleCollapseLeft();
+        if (!selectLeft && _rightCollapsed) ToggleCollapseRight();
+        PanelView panel = selectLeft ? _leftPanel : _rightPanel;
+        SetFocusedPanel(panel);
+        panel.FocusPaneContent();
     }
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
@@ -736,8 +892,26 @@ public class MainForm : Form, IMessageFilter
             return;
         }
 
+        if (!_browsersPreparedForExit && e.CloseReason != CloseReason.WindowsShutDown)
+        {
+            e.Cancel = true;
+            if (!_preparingBrowsersForExit)
+            {
+                _preparingBrowsersForExit = true;
+                _skipOperationPrompt = true;
+                CancelInitialPresentation();
+                CancelTrayRestore();
+                _pathPollTimer.Stop();
+                _ = CloseAfterBrowserShutdownAsync();
+            }
+            return;
+        }
+
         CancelInitialPresentation();
+        CancelTrayRestore();
         Application.RemoveMessageFilter(this);
+        _startupNotification?.Dispose();
+        _startupNotification = null;
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         _pathPollTimer.Stop();
@@ -747,6 +921,7 @@ public class MainForm : Form, IMessageFilter
         AppLog.MessageLogged -= OnLogMessage;
         _operations.OperationsChanged -= OnOperationsChanged;
         _operations.OperationsBecameIdle -= OnOperationsBecameIdle;
+        _operations.OperationFinished -= OnOperationFinished;
         _operations.Dispose();
 
         SaveSettings();
@@ -754,14 +929,67 @@ public class MainForm : Form, IMessageFilter
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing) _ = ShutdownFileViewersAsync();
+        if (disposing && !_historyLifetime.IsCancellationRequested)
+        {
+            _historyLifetime.Cancel();
+            _historyLifetime.Dispose();
+        }
         if (disposing)
         {
             CancelInitialPresentation();
+            CancelTrayRestore();
+            _startupNotification?.Dispose();
+            _startupNotification = null;
             _operations.OperationsChanged -= OnOperationsChanged;
             _operations.OperationsBecameIdle -= OnOperationsBecameIdle;
+            _operations.OperationFinished -= OnOperationFinished;
             _operations.Dispose();
         }
         base.Dispose(disposing);
+    }
+
+    internal Task ShutdownFileViewersAsync()
+    {
+        if (Interlocked.Exchange(ref _viewerShutdownStarted, 1) == 0) _ = FinishViewerShutdownAsync();
+        return _viewerShutdownCompleted.Task;
+    }
+
+    private async Task FinishViewerShutdownAsync()
+    {
+        try
+        {
+            try { await _viewerShutdown.ShutdownAsync(); }
+            finally
+            {
+                if (_ownsOfficeRenderer && _officeRenderer is IAsyncDisposable renderer)
+                    await renderer.DisposeAsync();
+            }
+            _viewerShutdownCompleted.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn(ex, nameof(MainForm), "Could not finish viewer shutdown.");
+            _viewerShutdownCompleted.TrySetException(ex);
+        }
+    }
+
+    internal static int ResolveSavedActiveTabIndex(
+        IReadOnlyList<string> tabPaths, int? savedIndex, string? lastActivePath)
+    {
+        ArgumentNullException.ThrowIfNull(tabPaths);
+        if (tabPaths.Count == 0) return 0;
+        if (savedIndex is int selectedIndex)
+            return Math.Clamp(selectedIndex, 0, tabPaths.Count - 1);
+
+        for (int index = 0; index < tabPaths.Count; index++)
+        {
+            if (string.Equals(tabPaths[index], lastActivePath,
+                    StringComparison.OrdinalIgnoreCase))
+                return index;
+        }
+
+        return 0;
     }
 
     private void SaveSettings()
@@ -782,33 +1010,72 @@ public class MainForm : Form, IMessageFilter
         // the window, rather than replacing them with empty/default values.
         if (_explorerPanelsLaunched)
         {
-            _settings.LeftPanelTabs  = _leftPanel.GetAllPaths();
-            _settings.RightPanelTabs = _rightPanel.GetAllPaths();
-            _settings.LeftPanelPath  = _leftPanel.CurrentPath();
-            _settings.RightPanelPath = _rightPanel.CurrentPath();
+            // The user can close the visible window while the second pane is
+            // still waiting to launch. Preserve any tabs not yet materialized.
+            if (_leftPanel.ActiveTabIndex >= 0)
+            {
+                _settings.LeftPanelTabs = _leftPanel.GetAllPaths();
+                _settings.LeftActiveTabIndex = _leftPanel.ActiveTabIndex;
+                _settings.LeftPanelPath = _leftPanel.CurrentPath();
+            }
+            if (_rightPanel.ActiveTabIndex >= 0)
+            {
+                _settings.RightPanelTabs = _rightPanel.GetAllPaths();
+                _settings.RightActiveTabIndex = _rightPanel.ActiveTabIndex;
+                _settings.RightPanelPath = _rightPanel.CurrentPath();
+            }
         }
         _settings.LeftPreviewPaneWidth = _leftPanel.PreviewPaneWidth;
         _settings.RightPreviewPaneWidth = _rightPanel.PreviewPaneWidth;
+        _settings.LeftExplorerContentLayout = _leftPanel.StartupContentLayout;
+        _settings.RightExplorerContentLayout = _rightPanel.StartupContentLayout;
+        _settings.LeftDetailsColumnOrder = [.. _leftPanel.DetailsColumnOrder];
+        _settings.RightDetailsColumnOrder = [.. _rightPanel.DetailsColumnOrder];
         _settings.LeftPathHistory  = _leftPanel.GetPathHistory();
         _settings.RightPathHistory = _rightPanel.GetPathHistory();
 
-        SettingsManager.Save(_settings);
+        _saveSettings(_settings);
     }
 
     private void ShowMainWindow()
     {
+        _startupNotification?.Dispose();
+        _startupNotification = null;
+        if (_trayRestoreCancellation is not null) return;
+
+        // Showing a previously hidden HWND can expose the light class canvas
+        // before its child windows repaint. DWM keeps a cloaked window composed
+        // while its managed controls and native browser STAs prepare the frame.
+        bool paintBeforeReveal = ThemeManager.IsDark && !Visible && _explorerPanelsLaunched
+            && SetRestoreCloak(cloaked: true);
         _isInSystemTray = false;
         ShowInTaskbar = true;
-        Opacity = _initialPresentationPending || !_explorerPanelsLaunched ? 0 : 1;
+        Opacity = _initialPresentationPending || _explorerPanelsLaunched ? 1 : 0;
         Show();
         WindowState = _settings.WindowState == "Maximized"
                           ? FormWindowState.Maximized
                           : FormWindowState.Normal;
         _trayIcon.Visible = false;
 
+        if (paintBeforeReveal)
+        {
+            var cancellation = new CancellationTokenSource();
+            _trayRestoreCancellation = cancellation;
+            _ = PaintTrayRestoreAsync(cancellation, cancellation.Token);
+        }
+
         if (_initialPresentationPending)
         {
-            _startupLoadingForm?.Activate();
+            if (!paintBeforeReveal)
+            {
+                Activate();
+                BringToFront();
+            }
+            if (_explorerPanelsLaunched)
+            {
+                BeginFastRefreshWindow();
+                _pathPollTimer.Start();
+            }
             return;
         }
 
@@ -818,10 +1085,81 @@ public class MainForm : Form, IMessageFilter
             return;
         }
 
-        Activate();
-        BringToFront();
+        if (!paintBeforeReveal)
+        {
+            Activate();
+            BringToFront();
+        }
         BeginFastRefreshWindow();
         _pathPollTimer.Start();
+    }
+
+    private bool SetRestoreCloak(bool cloaked)
+    {
+        if (!IsHandleCreated) return false;
+        int value = cloaked ? 1 : 0;
+        return NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_CLOAK,
+            ref value, sizeof(int)) >= 0;
+    }
+
+    private async Task PaintTrayRestoreAsync(CancellationTokenSource cancellation,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            // A busy Shell extension must not keep the main window invisible.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(1));
+            await Task.WhenAll(
+                _leftPanel.ActiveHost?.PaintAfterTrayRestoreAsync(timeout.Token) ?? Task.CompletedTask,
+                _rightPanel.ActiveHost?.PaintAfterTrayRestoreAsync(timeout.Token) ?? Task.CompletedTask);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug(ex, nameof(PaintTrayRestoreAsync),
+                "Could not finish the native repaint before restoring the window.");
+        }
+
+        if (cancellationToken.IsCancellationRequested || IsDisposed || Disposing) return;
+        // Tests and nested message loops may not retain a WinForms sync context.
+        if (InvokeRequired)
+            BeginInvoke((Action)(() => CompleteTrayRestore(cancellation)));
+        else
+            CompleteTrayRestore(cancellation);
+    }
+
+    private void CompleteTrayRestore(CancellationTokenSource cancellation)
+    {
+        if (!ReferenceEquals(cancellation, _trayRestoreCancellation)) return;
+        _trayRestoreCancellation = null;
+        try
+        {
+            if (!IsDisposed && !Disposing && Visible && !_isInSystemTray)
+                ThemeManager.PaintManagedWindowTree(this);
+        }
+        finally
+        {
+            SetRestoreCloak(cloaked: false);
+            cancellation.Dispose();
+        }
+        if (!IsDisposed && !Disposing && Visible && !_isInSystemTray)
+        {
+            Activate();
+            BringToFront();
+        }
+    }
+
+    private void CancelTrayRestore()
+    {
+        CancellationTokenSource? cancellation = _trayRestoreCancellation;
+        _trayRestoreCancellation = null;
+        cancellation?.Cancel();
+        cancellation?.Dispose();
+        if (!Visible) SetRestoreCloak(cloaked: false);
     }
 
     private void ToggleMainWindowFromGlobalHotkey()
@@ -840,9 +1178,31 @@ public class MainForm : Form, IMessageFilter
 
     private void ShowFolderCompare()
     {
+        if (_leftPanel.IsBrowsingArchive || _rightPanel.IsBrowsingArchive)
+        {
+            MessageBox.Show(this, "Extract the archive items to a folder before comparing or syncing them.",
+                "Sync files and folders", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         using var dialog = new FolderCompareDialog(
-            _leftPanel.CurrentPath(), _rightPanel.CurrentPath(), _operations.Start);
+            _leftPanel.CurrentPath(), _rightPanel.CurrentPath(), _operations.StartAsync,
+            items => Task.FromResult(_operations.StartCopyBatch(items)));
         dialog.ShowDialog(this);
+    }
+
+    private void ShowFileSearch(PanelView sourcePane)
+    {
+        if (!Enabled) return;
+        if (_fileSearchDialog is not null) { _fileSearchDialog.Activate(); return; }
+        string folder = sourcePane.CurrentPath();
+        if (!Path.IsPathFullyQualified(folder))
+            folder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var dialog = new FileSearchDialog(folder, _settings, new FileSearchService(),
+            () => _saveSettings(_settings), sourcePane.ShowSearchResultContextMenu,
+            viewerShutdown: _viewerShutdown, officeRenderer: _officeRenderer);
+        _fileSearchDialog = dialog;
+        dialog.FormClosed += (_, _) => _fileSearchDialog = null;
+        dialog.Show(this);
     }
 
     private void ShowCreateShortcut(PanelView sourcePane, PanelView otherPane,
@@ -885,6 +1245,19 @@ public class MainForm : Form, IMessageFilter
         _operations.Start(request.Kind, request.Paths, destination);
     }
 
+    private void OnOperationFinished(FileOperationRequest request, FileOperationState state)
+    {
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(() => OnOperationFinished(request, state)); }
+            catch (InvalidOperationException) { }
+            return;
+        }
+
+        _leftPanel.OnFileOperationFinished(request, state);
+        _rightPanel.OnFileOperationFinished(request, state);
+    }
+
     private void OnOperationsChanged(object? sender, EventArgs e)
     {
         if (InvokeRequired)
@@ -895,12 +1268,8 @@ public class MainForm : Form, IMessageFilter
         }
 
         int active = _operations.ActiveCount;
-        if (active < _lastActiveOperationCount)
-        {
-            _leftPanel.RefreshCurrentFolder();
-            _rightPanel.RefreshCurrentFolder();
-        }
-        _lastActiveOperationCount = active;
+        ApplyHistoryState();
+        if (active == 0) _ = RefreshHistoryStateAsync(force: true);
         UpdateOperationTrayStatus();
     }
 
@@ -982,7 +1351,7 @@ public class MainForm : Form, IMessageFilter
             _registeredVk                 = newVk;
             _settings.ShowWindowModifiers = newMods;
             _settings.ShowWindowVk        = newVk;
-            SettingsManager.Save(_settings);
+            _saveSettings(_settings);
         }
         else
         {
@@ -1006,6 +1375,7 @@ public class MainForm : Form, IMessageFilter
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == WmPowerBroadcast) LogPowerNotification(m.WParam);
         if (m.Msg == (int)Program.WM_SHOW_INSTANCE)
         {
             ShowMainWindow();
@@ -1024,12 +1394,24 @@ public class MainForm : Form, IMessageFilter
 
     public bool PreFilterMessage(ref Message m)
     {
+        // Disabling a native child's UI parent can synchronously wait for its
+        // busy STA. Suppress input until those children have detached instead.
+        if (_preparingBrowsersForExit && IsHandleCreated
+            && (m.HWnd == Handle || NativeMethods.IsChild(Handle, m.HWnd))
+            && (m.Msg is >= 0x0100 and <= 0x0109 or >= 0x0200 and <= 0x020E
+                or >= 0x00A0 and <= 0x00AD or >= 0x0240 and <= 0x024F or 0x0312))
+            return true;
+
         // Do not treat these application-level shortcuts while the main window is
         // hidden in the notification area. ExplorerHost separately forwards the
         // shortcuts from native browser STAs while the window is visible.
         CommandBar.Cmd? shortcut = GetApplicationShortcut(
             m.Msg, m.WParam, Control.ModifierKeys);
-        if (Visible && shortcut.HasValue)
+        if (shortcut is CommandBar.Cmd.Undo or CommandBar.Cmd.Redo && IsHistoryTextInput(m.HWnd))
+            return false;
+        if (Visible && shortcut.HasValue
+            && (m.HWnd == Handle || NativeMethods.IsChild(Handle, m.HWnd)
+                || ActiveForm == this))
         {
             (_focusedPanel ?? _leftPanel).ExecuteCommand(shortcut.Value);
             return true;
@@ -1037,8 +1419,175 @@ public class MainForm : Form, IMessageFilter
         return false;
     }
 
+    internal static bool IsHistoryTextInput(IntPtr window) =>
+        ExplorerHost.IsTextEditControl(window)
+        || Control.FromChildHandle(window) is ManagedDetailsListView { IsRenameContinuationPending: true }
+        || Control.FromChildHandle(window) is TextBoxBase
+        || ExplorerHost.IsTextEditControl(NativeMethods.GetFocus());
+
+    private ExplorerHost? GetHistoryHost() =>
+        new[] { (_focusedPanel ?? _leftPanel).ActiveHost, _leftPanel.ActiveHost, _rightPanel.ActiveHost }
+            .FirstOrDefault(host => host is not null && host.IsHandleCreated
+                && host.NetworkStatus is not (NetworkPathStatus.Checking or NetworkPathStatus.Unavailable));
+
+    private void ApplyHistoryState()
+    {
+        if (IsDisposed || Disposing) return;
+        ShellHistoryState displayed = _historyExecuting || _operations.ActiveCount > 0
+            ? new(_historyState.Undo with { Available = false }, _historyState.Redo with { Available = false })
+            : _historyState;
+        _leftPanel.SetHistoryState(displayed);
+        _rightPanel.SetHistoryState(displayed);
+    }
+
+    private async Task RefreshHistoryStateAsync(bool force = false)
+    {
+        if (force) _historyRefreshRequested = true;
+        if (IsDisposed || Disposing || !Visible || !Enabled || _historyQueryPending || _historyExecuting
+            || _operations.ActiveCount > 0 || _historyLifetime.IsCancellationRequested
+            || !_historyRefreshRequested
+            || !force && Environment.TickCount64 < _nextHistoryQueryAt) return;
+        // Clear before awaiting so activity arriving during this query requests
+        // another refresh instead of being lost when the old query completes.
+        _historyRefreshRequested = false;
+        _historyQueryPending = true;
+        _nextHistoryQueryAt = Environment.TickCount64 + 2_000;
+        try
+        {
+            ExplorerHost? host = GetHistoryHost();
+            ShellHistoryState state = host is null ? ShellHistoryState.Unavailable
+                : await host.QueryHistoryAsync(_historyLifetime.Token);
+            if (!_historyExecuting) _historyState = state;
+        }
+        catch (OperationCanceledException) when (_historyLifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            _historyState = ShellHistoryState.Unavailable;
+            _historyRefreshRequested = true;
+            _nextHistoryQueryAt = Environment.TickCount64 + 30_000;
+            AppLog.Debug(ex, nameof(RefreshHistoryStateAsync));
+        }
+        finally { _historyQueryPending = false; }
+        ApplyHistoryState();
+    }
+
+    private async void OnHistoryRequested(object? sender, ShellHistoryAction action)
+    {
+        if (_historyExecuting || !_historyState.GetCommand(action).Available || _operations.ActiveCount > 0
+            || _historyLifetime.IsCancellationRequested) return;
+        _historyExecuting = true;
+        ApplyHistoryState();
+        try
+        {
+            if (GetHistoryHost() is { } host)
+                await host.ExecuteHistoryAsync(action, Handle, _historyLifetime.Token);
+            if (IsDisposed || Disposing) return;
+            _leftPanel.RefreshCurrentFolder();
+            _rightPanel.RefreshCurrentFolder();
+        }
+        catch (OperationCanceledException) when (_historyLifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            string message = $"Windows could not {action.ToString().ToLowerInvariant()} the file operation.";
+            AppLog.Warn(ex, nameof(OnHistoryRequested), message);
+            if (!IsDisposed && !Disposing)
+                MessageBox.Show(this, $"{message}\n\n{ex.Message}",
+                    action.ToString(), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _historyExecuting = false;
+            _historyState = ShellHistoryState.Unavailable;
+            ApplyHistoryState();
+            await RefreshHistoryStateAsync(force: true);
+        }
+    }
+
+    private void OnRecycleBinActionRequested(object? sender, RecycleBinAction action)
+    {
+        try
+        {
+            switch (action)
+            {
+                case RecycleBinAction.Open:
+                    OpenRecycleBinInFileExplorer();
+                    break;
+
+                case RecycleBinAction.RestoreAll:
+                    RestoreRecycleBinContents();
+                    break;
+
+                case RecycleBinAction.Empty:
+                    EmptyRecycleBinContents();
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn(ex, nameof(OnRecycleBinActionRequested),
+                $"The Recycle Bin command \"{action}\" could not be completed.");
+            if (!IsDisposed && !Disposing)
+                MessageBox.Show(this,
+                    "MultiExplorer could not complete the Recycle Bin command. "
+                        + "See the application log for details.",
+                    "Recycle Bin", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    // File Explorer opens the Bin as a shell namespace; MultiExplorer's panes only
+    // browse the file system, so the Bin gets its own Explorer window.
+    private void OpenRecycleBinInFileExplorer()
+    {
+        using Process? process = Process.Start(new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            UseShellExecute = true,
+            ArgumentList = { "/n,", RecycleBinService.NamespacePath },
+        });
+    }
+
+    private void RestoreRecycleBinContents()
+    {
+        if (!RecycleBinService.TryRestoreAll(Handle, out string? failure))
+        {
+            AppLog.Warn(null, nameof(RestoreRecycleBinContents),
+                failure ?? "The Recycle Bin contents could not be restored.");
+            MessageBox.Show(this,
+                failure ?? "The Recycle Bin contents could not be restored.",
+                "Restore all items", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        // Restored items return to their original folders, which either pane may
+        // currently display.
+        _leftPanel.RefreshCurrentFolder();
+        _rightPanel.RefreshCurrentFolder();
+    }
+
+    private void EmptyRecycleBinContents()
+    {
+        // Windows shows its own confirmation and progress UI; a cancelled prompt
+        // is reported as a completed command by the service.
+        if (!RecycleBinService.TryEmpty(Handle, out string? failure))
+        {
+            AppLog.Warn(null, nameof(EmptyRecycleBinContents),
+                failure ?? "The Recycle Bin could not be emptied.");
+            MessageBox.Show(this,
+                failure ?? "The Recycle Bin could not be emptied.",
+                "Empty Recycle Bin", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     private async void OnSettingsRequested(object? sender, EventArgs e)
     {
+        if (_settingsDialogOpen) return;
+        _settingsDialogOpen = true;
         try
         {
             await ShowSettingsAsync();
@@ -1055,10 +1604,25 @@ public class MainForm : Form, IMessageFilter
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
         }
+        finally
+        {
+            _settingsDialogOpen = false;
+        }
     }
 
     private async Task ShowSettingsAsync()
     {
+        bool? windowsLongPathsEnabled = null;
+        try { windowsLongPathsEnabled = await _windowsLongPathSupport.IsEnabledAsync(_historyLifetime.Token); }
+        catch (OperationCanceledException) when (_historyLifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            AppLog.Debug(ex, nameof(ShowSettingsAsync), "Could not read the Windows long-path setting.");
+        }
+        if (IsDisposed || Disposing) return;
         var state = new SettingsDialogState(
             ThemeManager.Current,
             _settings.ShowWindowModifiers,
@@ -1068,8 +1632,19 @@ public class MainForm : Form, IMessageFilter
             _settings.QuickLookEnabled,
             _settings.ConfirmFileAndFolderDeletions,
             _settings.OpenExplorerWhenTabDroppedOutside,
-            _settings.SortFoldersWithFilesByName);
-        using var dialog = new SettingsForm(state, ExplorerOptions.Open);
+            _settings.SortFoldersWithFilesByName,
+            _settings.UseDirect3DRendering,
+            _settings.MaximumTabsPerPane,
+            _settings.BrowseArchivesAsFolders,
+            _settings.ShowStartupNotification,
+            _settings.UseFastLocalCopy,
+            _settings.UseFastLocalMove,
+            _settings.ArchiveAppendDateTime,
+            windowsLongPathsEnabled,
+            _settings.FileViewer,
+            _settings.UseFastCopyForCompressedDestinations);
+        using var dialog = new SettingsForm(state, ExplorerOptions.Open,
+            _windowsLongPathSupport.SetEnabledAsync);
 
         while (dialog.ShowDialog(this) == DialogResult.OK)
         {
@@ -1106,14 +1681,27 @@ public class MainForm : Form, IMessageFilter
             }
 
             _settings.StartWithWindows = startWithWindows;
+            _settings.ShowStartupNotification = startWithWindows && dialog.ShowStartupNotification;
             _settings.MinimizeToTray = dialog.MinimizeToTray;
             _settings.QuickLookEnabled = dialog.QuickLookEnabled;
+            _settings.FileViewer = dialog.SelectedFileViewer.ToString();
             _settings.ConfirmFileAndFolderDeletions =
                 dialog.ConfirmFileAndFolderDeletions;
             _settings.OpenExplorerWhenTabDroppedOutside =
                 dialog.OpenExplorerWhenTabDroppedOutside;
             _settings.SortFoldersWithFilesByName =
                 dialog.SortFoldersWithFilesByName;
+            _settings.UseDirect3DRendering = dialog.UseDirect3DRendering;
+            _settings.BrowseArchivesAsFolders = dialog.BrowseArchivesAsFolders;
+            _settings.ArchiveAppendDateTime = dialog.ArchiveAppendDateTime;
+            _settings.UseFastLocalCopy = dialog.UseFastLocalCopy;
+            _settings.UseFastCopyForCompressedDestinations = dialog.UseFastCopyForCompressedDestinations;
+            _settings.UseFastLocalMove = dialog.UseFastLocalMove;
+            _leftPanel.SetArchiveBrowsing(_settings.BrowseArchivesAsFolders);
+            _rightPanel.SetArchiveBrowsing(_settings.BrowseArchivesAsFolders);
+            _settings.MaximumTabsPerPane = dialog.MaximumTabsPerPane;
+            _leftPanel.SetMaximumTabsPerPane(_settings.MaximumTabsPerPane);
+            _rightPanel.SetMaximumTabsPerPane(_settings.MaximumTabsPerPane);
             _leftPanel.SetOpenExplorerWhenTabDroppedOutside(
                 _settings.OpenExplorerWhenTabDroppedOutside);
             _rightPanel.SetOpenExplorerWhenTabDroppedOutside(
@@ -1122,11 +1710,14 @@ public class MainForm : Form, IMessageFilter
                 _settings.SortFoldersWithFilesByName);
             _rightPanel.SetSortFoldersWithFilesByName(
                 _settings.SortFoldersWithFilesByName);
-            ExplorerHost.QuickLookEnabled = dialog.QuickLookEnabled;
+            _leftPanel.SetDirect3DRendering(_settings.UseDirect3DRendering);
+            _rightPanel.SetDirect3DRendering(_settings.UseDirect3DRendering);
+            ExplorerHost.FileViewer = dialog.SelectedFileViewer;
+            PrepareOfficeRenderer();
             _miMinimizeToTray.Checked = dialog.MinimizeToTray;
             UpdateStartWithWindowsUi();
             UpdateMinimizeToTrayUi();
-            SettingsManager.Save(_settings);
+            _saveSettings(_settings);
 
             if (dialog.SelectedTheme != ThemeManager.Current)
                 ChangeTheme(dialog.SelectedTheme);
@@ -1226,6 +1817,8 @@ public class MainForm : Form, IMessageFilter
         if (modifiers == Keys.Alt)
             return virtualKey.ToInt32() switch
             {
+                (int)Keys.D1 => CommandBar.Cmd.FocusLeftPane,
+                (int)Keys.D2 => CommandBar.Cmd.FocusRightPane,
                 (int)Keys.C => CommandBar.Cmd.CopyToOtherPane,
                 (int)Keys.M => CommandBar.Cmd.MoveToOtherPane,
                 (int)Keys.Return => CommandBar.Cmd.Properties,
@@ -1255,11 +1848,21 @@ public class MainForm : Form, IMessageFilter
 
         return virtualKey.ToInt32() switch
         {
+            (int)Keys.Z => CommandBar.Cmd.Undo,
+            (int)Keys.Y => CommandBar.Cmd.Redo,
+            (int)Keys.F => CommandBar.Cmd.FileSearch,
+            (int)Keys.W => CommandBar.Cmd.CloseTab,
+            (int)Keys.S => CommandBar.Cmd.ComparePanes,
+            (int)Keys.M => CommandBar.Cmd.EqualizePanes,
+            (int)Keys.D => CommandBar.Cmd.SelectNone,
+            (int)Keys.I => CommandBar.Cmd.InvertSelection,
             0x4E => CommandBar.Cmd.NewTab,        // N
             0x54 => CommandBar.Cmd.NewTab,        // T
             0x4F => CommandBar.Cmd.FolderOptions, // O
             0x4C => CommandBar.Cmd.ViewLog,       // L
+            0x50 => CommandBar.Cmd.TogglePreviewPane, // P
             0x51 => CommandBar.Cmd.Exit,          // Q
+            (int)Keys.Oemcomma => CommandBar.Cmd.Settings,
             _    => null,
         };
     }
@@ -1272,19 +1875,19 @@ public class MainForm : Form, IMessageFilter
 
     private static bool IsQuickLookAvailable()
     {
-        if (Process.GetProcessesByName("QuickLook").Length > 0) return true;
-        string[] candidates =
-        [
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                         @"Programs\QuickLook\QuickLook.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                         @"QuickLook\QuickLook.exe"),
-        ];
-        return candidates.Any(File.Exists);
+        bool running = false;
+        foreach (Process process in Process.GetProcessesByName("QuickLook"))
+        {
+            using (process) running = true;
+        }
+        return running || new QuickLookInstallation().IsInstalled();
     }
 
     private void ApplyLayout()
     {
+        Rectangle previousLeftBounds = _leftPanel.Bounds;
+        Rectangle previousRightBounds = _rightPanel.Bounds;
+        Rectangle previousSplitterBounds = _splitterBar.Bounds;
         int tw = _layoutPanel.Width;
         int th = _layoutPanel.Height;
         int bw = SplitterBar.BarWidth;
@@ -1328,7 +1931,30 @@ public class MainForm : Form, IMessageFilter
                                                  Math.Max(0, tw - _splitterLeft - bw), th);
         }
 
+        _leftPanel.SetFitColumnContents(_rightCollapsed);
+        _rightPanel.SetFitColumnContents(_leftCollapsed);
         _splitterBar.Invalidate();
+        if (Visible && _layoutPanel.IsHandleCreated
+            && (previousLeftBounds != _leftPanel.Bounds
+                || previousRightBounds != _rightPanel.Bounds
+                || previousSplitterBounds != _splitterBar.Bounds))
+        {
+            // Finish the exposed background, borders and headers before the next
+            // input. Leave content painting queued: forcing the entire hierarchy
+            // here renders both file lists (and waits on their swap chains) for
+            // every intermediate mouse position.
+            // Resized controls already invalidate their own content. Walking
+            // every native child here also dirties obscured Shell file views
+            // and competes with the current frame on the browser STAs.
+            NativeMethods.RedrawWindow(_layoutPanel.Handle, IntPtr.Zero, IntPtr.Zero,
+                NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_ERASE
+                | NativeMethods.RDW_NOCHILDREN | NativeMethods.RDW_UPDATENOW);
+            _leftPanel.RedrawLayoutChrome();
+            _rightPanel.RedrawLayoutChrome();
+            NativeMethods.RedrawWindow(_splitterBar.Handle, IntPtr.Zero, IntPtr.Zero,
+                NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_NOCHILDREN
+                | NativeMethods.RDW_UPDATENOW);
+        }
     }
 
     internal static int ConstrainSplitterLeft(int splitterLeft, int layoutWidth)
@@ -1353,6 +1979,17 @@ public class MainForm : Form, IMessageFilter
         int usableWidth = Math.Max(0, layoutWidth - SplitterBar.BarWidth);
         int splitterLeft = (int)Math.Round(usableWidth * Math.Clamp(ratio, 0, 1));
         return ConstrainSplitterLeft(splitterLeft, layoutWidth);
+    }
+
+    private void OnEqualizePanesRequested(object? sender, EventArgs e)
+    {
+        if (!Visible || !Enabled) return;
+        _leftCollapsed = false;
+        _rightCollapsed = false;
+        // Preserve an exact half ratio for later resizing and saved settings.
+        _splitterRatio = 0.5;
+        _splitterLeft = SplitterLeftFromRatio(_splitterRatio, _layoutPanel.Width);
+        ApplyLayout();
     }
 
     private void ToggleCollapseLeft()
@@ -1428,7 +2065,23 @@ public class MainForm : Form, IMessageFilter
     private void OnQuickLookToggled(object? sender, EventArgs e)
     {
         _settings.QuickLookEnabled = ExplorerHost.QuickLookEnabled;
-        SettingsManager.Save(_settings);
+        _settings.FileViewer = ExplorerHost.FileViewer.ToString();
+        _saveSettings(_settings);
+    }
+
+    private void SaveDetailsColumnOrder(bool isLeftPane)
+    {
+        IReadOnlyList<string> order = isLeftPane
+            ? _leftPanel.DetailsColumnOrder : _rightPanel.DetailsColumnOrder;
+        List<string>? saved = isLeftPane
+            ? _settings.LeftDetailsColumnOrder : _settings.RightDetailsColumnOrder;
+        if (saved is not null && saved.SequenceEqual(order, StringComparer.Ordinal))
+            return;
+        if (isLeftPane)
+            _settings.LeftDetailsColumnOrder = [.. order];
+        else
+            _settings.RightDetailsColumnOrder = [.. order];
+        _saveSettings(_settings);
     }
 
     private void SavePreviewPaneWidth(bool isLeftPane, int width)
@@ -1444,7 +2097,7 @@ public class MainForm : Form, IMessageFilter
             _settings.RightPreviewPaneWidth = width;
         }
 
-        SettingsManager.Save(_settings);
+        _saveSettings(_settings);
     }
 
     private async void OnStartWithWindowsToggled(object? sender, EventArgs e)
@@ -1460,7 +2113,8 @@ public class MainForm : Form, IMessageFilter
         }
 
         _settings.StartWithWindows = enabled;
-        SettingsManager.Save(_settings);
+        if (!enabled) _settings.ShowStartupNotification = false;
+        _saveSettings(_settings);
         UpdateStartWithWindowsUi();
     }
 
@@ -1506,27 +2160,17 @@ public class MainForm : Form, IMessageFilter
     {
         StartPosition = FormStartPosition.Manual;
 
-        Rectangle screen = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
+        Rectangle? savedBounds = _settings.WindowWidth > 0 && _settings.WindowHeight > 0
+            ? new Rectangle(_settings.WindowX, _settings.WindowY,
+                _settings.WindowWidth, _settings.WindowHeight)
+            : null;
+        // Screen.FromRectangle handles negative desktop coordinates and picks
+        // the nearest available monitor when the saved one is disconnected.
+        Rectangle workingArea = savedBounds is { } bounds
+            ? Screen.FromRectangle(bounds).WorkingArea
+            : Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
 
-        int x, y, w, h;
-        if (_settings.WindowWidth <= 0 || _settings.WindowHeight <= 0)
-        {
-            // First run — size to 80 % of the current screen and center it
-            w = (int)(screen.Width  * 0.8);
-            h = (int)(screen.Height * 0.8);
-            x = screen.Left + (screen.Width  - w) / 2;
-            y = screen.Top  + (screen.Height - h) / 2;
-        }
-        else
-        {
-            x = Math.Clamp(_settings.WindowX,      screen.Left,        screen.Right  - 400);
-            y = Math.Clamp(_settings.WindowY,       screen.Top,         screen.Bottom - 300);
-            w = Math.Clamp(_settings.WindowWidth,   MinimumSize.Width,  screen.Width);
-            h = Math.Clamp(_settings.WindowHeight,  MinimumSize.Height, screen.Height);
-        }
-
-        Location    = new Point(x, y);
-        Size        = new Size(w, h);
+        Bounds = MainWindowPlacement.FitToWorkingArea(savedBounds, workingArea, MinimumSize);
         WindowState = _settings.WindowState == "Maximized"
                           ? FormWindowState.Maximized
                           : FormWindowState.Normal;

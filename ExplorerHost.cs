@@ -43,6 +43,12 @@ internal sealed class FileContextMenuEventArgs(
     internal Point ScreenLocation { get; } = screenLocation;
 }
 
+internal sealed class ShellTabNavigationEventArgs(bool forward, bool fromNavigationTree) : EventArgs
+{
+    internal bool Forward { get; } = forward;
+    internal bool FromNavigationTree { get; } = fromNavigationTree;
+}
+
 /// <summary>
 /// Hosts a full Windows Explorer UI (address bar, toolbar, file list) using the
 /// IExplorerBrowser COM interface (CLSID_ExplorerBrowser).
@@ -57,17 +63,22 @@ internal sealed class FileContextMenuEventArgs(
 ///   → IPersistFolder2.GetCurFolder(pidl) → SHGetPathFromIDList
 /// This is called once at window-close time, which is sufficient for persistence.
 /// </summary>
-public sealed class ExplorerHost : Control, IMessageFilter
+public sealed partial class ExplorerHost : Control, IMessageFilter
 {
     internal const bool DefaultCompactViewEnabled = true;
     private const int ItemCountFallbackRefreshIntervalMilliseconds = 60000;
     private const int ItemCountWatcherDebounceMilliseconds = 400;
+    private static readonly char[] InvalidDropFolderNameChars =
+        Path.GetInvalidFileNameChars();
     private static readonly TimeSpan NetworkNavigationTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan NavigationPaneNetworkNavigationTimeout =
         TimeSpan.FromSeconds(10);
+    
     private const int NativeStatusBarHeight = 24;
     private const uint GW_CHILD = 5; // GetWindow flag: first child in Z-order
     private const string ExplorerViewStatePropertyBag = "MultiExplorer";
+    private readonly string _networkShortcutsPath = Environment.GetFolderPath(
+        Environment.SpecialFolder.NetworkShortcuts, Environment.SpecialFolderOption.DoNotVerify);
 
     private const int WM_KEYDOWN       = 0x0100;
     private const int WM_SYSKEYDOWN    = 0x0104;
@@ -87,13 +98,25 @@ public sealed class ExplorerHost : Control, IMessageFilter
     private const uint FWF_NOHEADERINALLVIEWS = 0x01000000;
 
     /// <summary>
-    /// When true, pressing Space in the file list sends the selected item to QuickLook.
+    /// Selects the viewer used by Space in the file list.
     /// Configured in the application Settings form and persisted in AppSettings.
     /// </summary>
-    internal static bool QuickLookEnabled { get; set; }
+    private static volatile FileViewerMode _fileViewer;
+    internal static FileViewerMode FileViewer
+    {
+        get => _fileViewer;
+        set => _fileViewer = value;
+    }
+
+    internal static bool QuickLookEnabled
+    {
+        get => FileViewer == FileViewerMode.QuickLook;
+        set => FileViewer = value ? FileViewerMode.QuickLook : FileViewerMode.Disabled;
+    }
 
     private NativeMethods.IExplorerBrowser? _browser;
     private BrowserThread?                  _browserThread;
+    private BrowserThread?                  _queuedNativeThemeThread;
     private BrowserSiteImpl?               _site;
     private ExplorerBrowserEventsImpl?     _events;
     private uint                           _eventsCookie;
@@ -104,16 +127,24 @@ public sealed class ExplorerHost : Control, IMessageFilter
     private volatile string                _currentPath;
     private string?                        _cachedSelectedItemPath;
     private string[]                       _cachedSelectedFileSystemPaths = [];
+    private ShellSelectionSnapshot         _cachedCommandSelection = ShellSelectionSnapshot.Empty;
+    private ShellSelectionSnapshot?        _cachedNavigationCommandSelection;
     private int                            _selectionRefreshPending;
+    private int                            _selectionRefreshGeneration;
+    private int                            _fileContextMenuPending;
     private int                            _pathRefreshPending;
     private long                           _nextPathRefreshTick;
     private int                            _initialNavigationReported;
+    private InitialNavigationRequest?      _deferredInitialNavigation;
+    private CancellationTokenSource?       _navigationThemeRefreshCancellation;
     private int                            _currentViewMode = (int)FVM_DETAILS;
     private int                            _currentViewIconSize = 16;
-    private int                            _quickLookAlertPending;
+    private int                            _filePreviewPending;
     private int                            _navigationClickGeneration;
     private int                            _navigationRestoreGeneration;
+    private string?                        _navigationDeleteTargetPath;
     private string?                        _pendingNavigationPath;
+    private event Action<string?, bool>?   BrowserNavigationFinished;
     private int                            _itemCountRequestGeneration;
     private long                           _nextItemCountRefreshTick;
     private readonly object                _itemCountRefreshLock = new();
@@ -129,12 +160,18 @@ public sealed class ExplorerHost : Control, IMessageFilter
     private NavigationTreeNotificationHook? _navigationTreeContextMenuHook;
     private FileViewContextMenuHook?         _fileViewContextMenuHook;
     private ExplorerSeparatorHook?         _explorerSeparatorHook;
+    private NativeDetailsSeparatorHook?    _nativeDetailsSeparatorHook;
     private bool                           _browserWasLaunched;
     private bool                           _showNavPane = true;
     private volatile bool                  _renderedNavPaneVisible = true;
     private int                            _networkViewRebuildGeneration;
     private bool                           _pendingNetworkThemeRebuild;
     private readonly System.Windows.Forms.Timer _browserBoundsTimer;
+    private BrowserBoundsRequest? _requestedBrowserBounds;
+    private BrowserBoundsRequest? _applyingBrowserBounds;
+    private NativeFileViewLayout? _fileViewLayout;
+    private sealed record BrowserBoundsRequest(BrowserThread Thread, Size Size, NativeMethods.RECT Bounds);
+    private sealed record NativeFileViewLayout(BrowserThread Thread, Size Viewport, Rectangle FileView);
     private readonly System.Windows.Forms.Timer _itemCountDebounceTimer;
     private readonly ExplorerTabViewSettings _viewSettings;
     private volatile NetworkPathStatus _networkPathStatus;
@@ -164,6 +201,9 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
     /// <summary>Fired when a printable character is typed in the file list (not during rename).</summary>
     internal event EventHandler<char>? FilterCharInput;
+    internal bool ArchiveBrowsingEnabled { get; set; }
+    internal event EventHandler<string>? ArchiveOpenRequested;
+    internal event EventHandler<ArchiveDropEventArgs>? ArchiveDropRequested;
 
     /// <summary>Fired when Backspace is pressed while the filter bar is active.</summary>
     internal event EventHandler? FilterBackspaceTyped;
@@ -184,6 +224,10 @@ public sealed class ExplorerHost : Control, IMessageFilter
     /// <summary>Raised on the WinForms thread when the native shell view receives keyboard focus.</summary>
     internal event EventHandler? ShellFocused;
 
+    internal event EventHandler<ShellTabNavigationEventArgs>? TabNavigationRequested;
+    internal bool TabNavigationOnly { get; set; }
+    private bool _selectNavigationTree;
+
     /// <summary>
     /// Raised on the WinForms thread when a file-system folder in the native
     /// navigation tree requests its context menu.
@@ -195,8 +239,8 @@ public sealed class ExplorerHost : Control, IMessageFilter
     internal event EventHandler<FileContextMenuEventArgs>?
         FileContextMenuRequested;
 
-    /// <summary>Raised on the WinForms thread when QuickLook cannot preview the selection.</summary>
-    internal event EventHandler<QuickLookFailure>? QuickLookUnavailable;
+    /// <summary>Raised on the WinForms thread to preview the selected item.</summary>
+    internal event EventHandler<string>? FilePreviewRequested;
 
     /// <summary>Raised on the WinForms thread when this tab's item totals change.</summary>
     internal event EventHandler<DirectoryItemCount>? ItemCountChanged;
@@ -222,14 +266,50 @@ public sealed class ExplorerHost : Control, IMessageFilter
     /// </summary>
     internal event EventHandler? InitialNavigationCompleted;
 
+    /// <summary>Posted to the UI thread when native frame/view windows are created.</summary>
+    internal event EventHandler? BrowserLayoutAvailable;
+
+    internal StartupTiming? StartupTiming { get; set; }
+
+    internal void NotifyBrowserLayoutAvailable(bool revealBrowser = true)
+    {
+        if (_browserThread is not { } thread) return;
+        // Run on the owning STA, before the tree can paint. Applying the theme
+        // only after navigation completes exposes its default white background.
+        ThemeManager.ApplyNativeWindow(thread.Handle);
+        if (ReadNativeFileViewLayout(thread) is { } layout)
+            Volatile.Write(ref _fileViewLayout, layout);
+        PostToUi(() =>
+        {
+            if (!ReferenceEquals(thread, _browserThread)) return;
+            BrowserLayoutAvailable?.Invoke(this, EventArgs.Empty);
+            if (!revealBrowser) return;
+
+            // The managed command band must cover the legacy light band before
+            // exposing native windows. Never block either UI thread to do this.
+            thread.Post(() =>
+            {
+                if (!ReferenceEquals(thread, _browserThread)) return;
+                // Shell can create more children between the layout callback
+                // and this reveal. Theme those too before their first paint.
+                ThemeManager.ApplyNativeWindow(thread.Handle);
+                NativeMethods.ShowWindow(thread.Handle, 4); // SW_SHOWNOACTIVATE
+            });
+        });
+    }
+
     // ── Construction ──────────────────────────────────────────────────────────
 
-    public ExplorerHost(string initialPath)
+    private readonly Action<string> _openWebPage;
+
+    public ExplorerHost(string initialPath, Action<string>? openWebPage = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(initialPath);
+        _openWebPage = openWebPage ?? ShellWebNavigation.Open;
         // Never ask a network provider to resolve a saved path on the UI thread.
         // Even an offline share remains the tab's persisted path.
-        _currentPath = IsNetworkPath(initialPath) || Directory.Exists(initialPath)
+        _currentPath = ShellLocation.IsVirtualFolder(initialPath)
+            || IsNetworkPath(initialPath) || Directory.Exists(initialPath)
             ? initialPath : @"C:\";
         _viewSettings = new ExplorerTabViewSettings(
             compactViewEnabled: DefaultCompactViewEnabled,
@@ -237,7 +317,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
             fileExtensionsVisible: ReadFileExtensionsDefault(),
             hiddenItemsVisible: ReadHiddenItemsDefault());
         BackColor    = ThemeManager.Window;
-        _browserBoundsTimer = new System.Windows.Forms.Timer { Interval = 33 };
+        _browserBoundsTimer = new System.Windows.Forms.Timer { Interval = 16 };
         _browserBoundsTimer.Tick += (_, _) => ApplyQueuedBrowserBounds();
         _itemCountDebounceTimer = new System.Windows.Forms.Timer
         {
@@ -254,6 +334,19 @@ public sealed class ExplorerHost : Control, IMessageFilter
     /// </summary>
     public void LaunchExplorer()
     {
+        if (_shutdownForDisposal || IsDisposed || Disposing) return;
+        if (!_browserTeardown.IsCompleted)
+        {
+            _launchAfterTeardown = true;
+            return;
+        }
+        // The completion notification may still be queued on the UI thread.
+        if (_retiringBrowserThread is not null && ReferenceEquals(_browserThread, _retiringBrowserThread))
+        {
+            _browserThread = null;
+            _retiringBrowserThread = null;
+            _launchAfterTeardown = false;
+        }
         if (_browser != null || _browserThread != null
             || !IsHandleCreated || Width == 0 || Height == 0) return;
 
@@ -276,7 +369,14 @@ public sealed class ExplorerHost : Control, IMessageFilter
         // The shell view owns modal loops used by native drag/drop operations.
         // Keep it on its own STA so those loops cannot stall the WinForms pump.
         NativeMethods.RECT initialBounds = BrowserBounds();
-        _browserThread = new BrowserThread(Handle, Width, Height);
+        // A completion from an old browser must not hold up a replacement's
+        // first resize after a theme change or handle recreation.
+        _browserBoundsTimer.Stop();
+        _applyingBrowserBounds = null;
+        Volatile.Write(ref _requestedBrowserBounds, null);
+        Volatile.Write(ref _fileViewLayout, null);
+        _browserThread = new BrowserThread(Handle, Width, Height,
+            initiallyVisible: !ThemeManager.IsDark);
         _browserThread.MessageHook = BrowserMessageHook;
         // Do not wait here. ExplorerBrowser.Initialize can synchronously notify
         // ancestor windows, which need the WinForms thread to keep pumping.
@@ -290,6 +390,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
         try
         {
+            StartupTiming?.Mark("NativeCreationStarted");
             var clsid = new Guid("71F96385-DDD6-48D3-A0C1-AE06E8B055FB");
             var type  = Type.GetTypeFromCLSID(clsid)
                         ?? throw new InvalidOperationException("CLSID_ExplorerBrowser not found.");
@@ -298,6 +399,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
             var fs   = CreateHeaderEnabledFolderSettings(FVM_DETAILS);
             var browser = (NativeMethods.IExplorerBrowser)Activator.CreateInstance(type)!;
             _browser = browser;
+            StartupTiming?.Mark("NativeBrowserCreated");
 
             // Set a host site before Initialize so the browser never dereferences
             // a null/uninitialised site pointer during navigation.
@@ -323,8 +425,11 @@ public sealed class ExplorerHost : Control, IMessageFilter
             browser.SetOptions(_showNavPane ? 0x0002u : 0u);
             _renderedNavPaneVisible = _showNavPane;
             int hr = browser.Initialize(browserThread.Handle, ref rect, ref fs);
+            StartupTiming?.Mark("NativeBrowserInitialized");
             if (hr < 0)
                 throw new COMException("IExplorerBrowser.Initialize failed.", hr);
+
+            NotifyBrowserLayoutAvailable(revealBrowser: false);
 
             // Subscribe before the first navigation. The callback implementation is
             // deliberately non-nested so its .NET 8 CCW answers QueryInterface reliably.
@@ -345,12 +450,13 @@ public sealed class ExplorerHost : Control, IMessageFilter
             _browserWasLaunched = true;
 
             BrowseTo(_currentPath);
+            StartNetworkLocationMonitoring();
         }
         catch (Exception ex)
         {
             AppLog.Warn(ex, nameof(LaunchExplorer));
             DestroyBrowserCore();
-            PostToUi(DestroyBrowser);
+            PostToUi(() => DestroyBrowser());
             ReportInitialNavigationCompleted();
         }
     }
@@ -374,16 +480,27 @@ public sealed class ExplorerHost : Control, IMessageFilter
         if (thread == null || NativeMethods.GetCurrentThreadId() == thread.ThreadId)
             return false;
 
-        thread.Invoke(action);
+        QueueBrowserCommand(thread, action);
         return true;
     }
 
-    private T RunOnBrowserThread<T>(Func<T> func)
+    private readonly object _browserCommandGate = new();
+    private Task _browserCommands = Task.CompletedTask;
+
+    private void QueueBrowserCommand(BrowserThread thread, Action action)
     {
-        BrowserThread? thread = _browserThread;
-        return thread != null && NativeMethods.GetCurrentThreadId() != thread.ThreadId
-            ? thread.Invoke(func)
-            : func();
+        lock (_browserCommandGate)
+            _browserCommands = RunBrowserCommandAsync(thread, _browserCommands, action);
+    }
+
+    private static async Task RunBrowserCommandAsync(BrowserThread thread, Task previous, Action action)
+    {
+        try
+        {
+            await previous.ConfigureAwait(false);
+            await thread.InvokeAsync(action).ConfigureAwait(false);
+        }
+        catch (Exception ex) { AppLog.Warn(ex, nameof(RunBrowserCommandAsync), "The Shell command could not be completed."); }
     }
 
     /// <summary>Navigates to the parent of the current folder (no-op at a drive root).</summary>
@@ -423,13 +540,23 @@ public sealed class ExplorerHost : Control, IMessageFilter
             return;
         }
 
-        if (!Directory.Exists(path)) return;
-        Interlocked.Increment(ref _networkProbeGeneration);
+        if (!ShellLocation.IsVirtualFolder(path) && !Directory.Exists(path)) return;
+        Interlocked.Increment(ref _navigationClickGeneration);
+        int navigationGeneration = Interlocked.Increment(ref _networkProbeGeneration);
         Volatile.Write(ref _networkBrowseGeneration, 0);
         _currentPath = path;
         SetNetworkPathStatus(NetworkPathStatus.NotNetwork);
         if (_browserThread is { } thread)
-            thread.Post(() => BrowseTo(path));
+            thread.Post(() =>
+            {
+                if (navigationGeneration != Volatile.Read(ref _networkProbeGeneration)) return;
+                // Initialize and the first BrowseTo can pump queued STA work.
+                // A second browse at that boundary can be rejected by the Shell.
+                if (Volatile.Read(ref _initialNavigationReported) == 0)
+                    _deferredInitialNavigation = new(path, navigationGeneration);
+                else
+                    BrowseTo(path);
+            });
         else
             LaunchExplorerAfterProbe();
     }
@@ -468,6 +595,18 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
         int generation = Interlocked.Increment(ref _networkProbeGeneration);
         Volatile.Write(ref _networkBrowseGeneration, 0);
+        if (WslCopyPolicy.IsWslDestination(path))
+        {
+            bool wasUnavailable = _networkPathStatus == NetworkPathStatus.Unavailable;
+            SetNetworkPathStatus(NetworkPathStatus.Unavailable);
+            if (wasUnavailable)
+            {
+                NetworkPathStatusChanged?.Invoke(this, EventArgs.Empty);
+                NavigationChanged?.Invoke(this, EventArgs.Empty);
+            }
+            ReportInitialNavigationCompleted();
+            return;
+        }
         SetNetworkPathStatus(NetworkPathStatus.Checking);
         _ = ProbeAndNavigateNetworkAsync(path, generation);
     }
@@ -620,7 +759,8 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
         QueueBrowserBoundsUpdate();
 
-        ThemeManager.ApplyNativeWindow(Handle);
+        ThemeManager.ApplyNativeWindow(Handle, includeChildren: false);
+        QueueNativeBrowserTheme();
         // Shell navigation creates parts of the view asynchronously. Re-apply after
         // the current message has completed so newly-created DirectUI/list/tree HWNDs
         // cannot retain the previous theme.
@@ -628,10 +768,24 @@ public sealed class ExplorerHost : Control, IMessageFilter
             BeginInvoke(() =>
             {
                 if (IsHandleCreated && !Disposing && !IsDisposed)
-                {
-                    ThemeManager.ApplyNativeWindow(Handle);
-                }
+                    QueueNativeBrowserTheme();
             });
+    }
+
+    private void QueueNativeBrowserTheme()
+    {
+        BrowserThread? thread = _browserThread;
+        if (thread is null
+            || ReferenceEquals(Interlocked.Exchange(ref _queuedNativeThemeThread, thread), thread))
+            return;
+
+        thread.Post(() =>
+        {
+            if (!ReferenceEquals(Interlocked.CompareExchange(
+                    ref _queuedNativeThemeThread, null, thread), thread)
+                || !ReferenceEquals(thread, _browserThread)) return;
+            ThemeManager.ApplyNativeWindow(thread.Handle);
+        });
     }
 
     /// <summary>
@@ -687,7 +841,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
         // the user's current item appear to have been deselected.
         if (selectedPath != null || restoreFocus)
         {
-            StartOneShotTimer(200, () =>
+            ScheduleBrowserRestore(() =>
             {
                 if (selectedPath != null) SelectItem(selectedPath);
                 if (restoreFocus) FocusShellView();
@@ -699,8 +853,48 @@ public sealed class ExplorerHost : Control, IMessageFilter
     public void FocusShellView()
     {
         if (!IsHandleCreated) return;
-        if (_browser != null && RunOnBrowserThread(() => ActivateShellView(takeFocus: true))) return;
+        if (InvokeRequired) { PostToUi(FocusShellView); return; }
+        if (_browser is not null && _browserThread is { } thread)
+        {
+            QueueShellFocus(thread);
+            return;
+        }
         Focus();
+    }
+
+    protected override void Select(bool directed, bool forward)
+    {
+        _selectNavigationTree = directed && (forward || TabNavigationOnly);
+        try { base.Select(directed, forward); }
+        finally { _selectNavigationTree = false; }
+    }
+
+    internal void FocusFromTab(bool navigationTree)
+    {
+        if (_browserThread is not { } thread || !Visible || !Enabled) return;
+        thread.Post(() =>
+        {
+            if (ReferenceEquals(thread, _browserThread) && _browser is not null)
+                ActivateTabTarget(navigationTree);
+        });
+    }
+
+    private void ActivateTabTarget(bool navigationTree)
+    {
+        IntPtr tree = navigationTree && _showNavPane
+            ? FindDescendant(Handle, "SysTreeView32") : IntPtr.Zero;
+        if (tree != IntPtr.Zero && NativeMethods.IsWindowVisible(tree))
+        {
+            Interlocked.CompareExchange(ref _cachedNavigationCommandSelection,
+                ShellSelectionSnapshot.Empty, null);
+            NativeMethods.SetFocus(tree);
+            RequestSelectionSnapshotRefresh();
+        }
+        else
+        {
+            UseFileListCommandSelection();
+            ActivateShellView(takeFocus: true);
+        }
     }
 
     /// <summary>
@@ -728,6 +922,44 @@ public sealed class ExplorerHost : Control, IMessageFilter
         return bounds.Width > 0 && bounds.Height > 0;
     }
 
+    internal bool TryGetResponsiveFileViewBounds(out Rectangle bounds)
+    {
+        bounds = Rectangle.Empty;
+        if (_browserThread is not { } thread) return false;
+
+        // Cache a complete native layout, including the Shell's thin trailing
+        // borders. Never combine the new root size with an old child rectangle
+        // while SetRect is still running on the browser STA.
+        NativeFileViewLayout? layout = Volatile.Read(ref _fileViewLayout);
+        if (_applyingBrowserBounds is null
+            && ReadNativeFileViewLayout(thread) is { } current)
+        {
+            layout = current;
+            Volatile.Write(ref _fileViewLayout, current);
+        }
+        if (layout is null || !ReferenceEquals(layout.Thread, thread)) return false;
+
+        bounds = ExplorerContentLayout.ResizeFileViewBounds(layout.FileView, layout.Viewport, ClientSize);
+        return bounds.Width > 0 && bounds.Height > 0;
+    }
+
+    private static NativeFileViewLayout? ReadNativeFileViewLayout(BrowserThread thread)
+    {
+        IntPtr root = thread.Handle;
+        if (root == IntPtr.Zero) return null;
+        IntPtr view = FindDescendant(root, "SHELLDLL_DefView");
+        if (view == IntPtr.Zero
+            || !NativeMethods.GetClientRect(root, out NativeMethods.RECT viewport)
+            || !NativeMethods.GetWindowRect(view, out NativeMethods.RECT rect)) return null;
+        var topLeft = new NativeMethods.POINT(rect.Left, rect.Top);
+        var bottomRight = new NativeMethods.POINT(rect.Right, rect.Bottom);
+        if (!NativeMethods.ScreenToClient(root, ref topLeft)
+            || !NativeMethods.ScreenToClient(root, ref bottomRight)) return null;
+        Rectangle bounds = Rectangle.FromLTRB(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y);
+        return bounds.Width > 0 && bounds.Height > 0
+            ? new(thread, new Size(viewport.Right, viewport.Bottom), bounds) : null;
+    }
+
     /// <summary>
     /// Activates both layers of the embedded browser. IInputObject activates the
     /// Explorer frame; IShellView activates the actual file list and controls its
@@ -746,8 +978,16 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
         try
         {
-            if (_browser is NativeMethods.IInputObject io)
+            // UIActivateIO activates keyboard input, including the frame's
+            // focus handshake. During OnNavigationComplete this can wait for
+            // Shell initialization to finish on the same callback stack (about
+            // two seconds per pane). Only an explicit focus request needs it.
+            if (takeFocus && _browser is NativeMethods.IInputObject io)
+            {
+                StartupTiming?.Mark("InputActivationStarted");
                 io.UIActivateIO(1, IntPtr.Zero);
+                StartupTiming?.Mark("InputActivated");
+            }
 
             var svId = new Guid("000214E3-0000-0000-C000-000000000046");
             if (_browser.GetCurrentView(ref svId, out IntPtr ppv) < 0 || ppv == IntPtr.Zero)
@@ -757,6 +997,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
                 var view = (NativeMethods.IShellView)Marshal.GetObjectForIUnknown(ppv);
                 // SVUIA_ACTIVATE_NOFOCUS = 1; SVUIA_ACTIVATE_FOCUS = 2.
                 bool activated = view.UIActivate(takeFocus ? 2u : 1u) >= 0;
+                StartupTiming?.Mark("ViewUIActivated");
                 if (activated && takeFocus)
                 {
                     // UIActivate(FOCUS) does not consistently move Win32 focus to
@@ -782,6 +1023,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
     private void QueueShellViewFocusActivation()
     {
+        bool navigationTree = _selectNavigationTree;
         BrowserThread? thread = _browserThread;
         if (thread is null || _browser is null || !Visible
             || IsDisposed || Disposing || TabBar.IsTabDragInProgress)
@@ -795,7 +1037,11 @@ public sealed class ExplorerHost : Control, IMessageFilter
             if (ReferenceEquals(thread, _browserThread)
                 && _browser is not null
                 && !TabBar.IsTabDragInProgress)
-                ActivateShellView(takeFocus: true);
+            {
+                IntPtr focused = NativeMethods.GetFocus();
+                if (focused == Handle || NativeMethods.IsChild(Handle, focused))
+                    ActivateTabTarget(navigationTree);
+            }
         });
     }
 
@@ -811,19 +1057,19 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
     /// <summary>
     /// Returns the cached path immediately and periodically queues the original live
-    /// COM query as a fallback. Navigation callbacks normally keep the snapshot current;
-    /// throttling the fallback avoids redundant Shell calls on every 300 ms UI tick.
+    /// COM query as a fallback for local folders. Network folders rely on navigation
+    /// callbacks so idle polling never asks the Shell to resolve their location.
     /// </summary>
     internal string GetCurrentPathForPolling()
     {
         if (_networkPathStatus is NetworkPathStatus.Checking
-            or NetworkPathStatus.Unavailable)
+            or NetworkPathStatus.Available or NetworkPathStatus.Unavailable)
             return _currentPath;
 
         BrowserThread? thread = _browserThread;
         long now = Environment.TickCount64;
         long nextRefresh = Volatile.Read(ref _nextPathRefreshTick);
-        if (thread != null
+        if (thread is { IsStopping: false }
             && now >= nextRefresh
             && Interlocked.CompareExchange(ref _nextPathRefreshTick, now + 2000, nextRefresh) == nextRefresh
             && Interlocked.Exchange(ref _pathRefreshPending, 1) == 0)
@@ -856,6 +1102,21 @@ public sealed class ExplorerHost : Control, IMessageFilter
     internal IReadOnlyList<string> GetSelectedFileSystemPathsSnapshot() =>
         Volatile.Read(ref _cachedSelectedFileSystemPaths);
 
+    internal ShellSelectionSnapshot GetCommandSelectionSnapshot() =>
+        Volatile.Read(ref _cachedCommandSelection);
+
+    // Keep the last explicit selection owner while a toolbar/menu takes focus.
+    // A null snapshot means that the file list owns commands; an empty snapshot
+    // means that the tree owns them but has no usable file-system selection.
+    internal ShellSelectionSnapshot? GetNavigationCommandSelectionSnapshot() =>
+        Volatile.Read(ref _cachedNavigationCommandSelection);
+
+    internal void UseFileListCommandSelection()
+    {
+        Interlocked.Exchange(ref _cachedNavigationCommandSelection, null);
+        _navigationDeleteTargetPath = null;
+    }
+
     /// <summary>
     /// Coalesces a fresh Shell selection query onto the browser STA. The WinForms
     /// thread never waits for a native view that may be occupied by drag/drop or
@@ -863,23 +1124,43 @@ public sealed class ExplorerHost : Control, IMessageFilter
     /// </summary>
     internal void RequestSelectionSnapshotRefresh()
     {
+        Interlocked.Increment(ref _selectionRefreshGeneration);
+        QueueSelectionSnapshotRefresh();
+    }
+
+    private void QueueSelectionSnapshotRefresh()
+    {
         BrowserThread? thread = _browserThread;
-        if (thread == null || Interlocked.Exchange(ref _selectionRefreshPending, 1) != 0)
+        if (thread is null or { IsStopping: true } || Interlocked.Exchange(ref _selectionRefreshPending, 1) != 0)
             return;
 
         thread.Post(RefreshSelectionSnapshots);
     }
 
+    internal const int SelectionFallbackIntervalMilliseconds = 10_000;
+    private long _lastSelectionSnapshotRefreshTick;
+
+    internal void RequestSelectionSnapshotRefreshIfDue()
+    {
+        if (_networkPathStatus != NetworkPathStatus.NotNetwork) return;
+        if (Environment.TickCount64 - Volatile.Read(ref _lastSelectionSnapshotRefreshTick)
+            < SelectionFallbackIntervalMilliseconds) return;
+        QueueSelectionSnapshotRefresh();
+    }
+
     private void RefreshSelectionSnapshots()
     {
+        int generation = Volatile.Read(ref _selectionRefreshGeneration);
         try
         {
             string? selectedItemPath;
             string[] selectedPaths;
+            ShellSelectionSnapshot commandSelection;
             try
             {
                 selectedItemPath = GetSelectedItemPath();
-                selectedPaths = GetSelectedFileSystemPaths();
+                commandSelection = ReadCommandSelection();
+                selectedPaths = commandSelection.Paths;
             }
             catch (Exception ex)
             {
@@ -887,23 +1168,48 @@ public sealed class ExplorerHost : Control, IMessageFilter
                     "Could not refresh the selected-item snapshot.");
                 selectedItemPath = null;
                 selectedPaths = [];
+                commandSelection = ShellSelectionSnapshot.Empty;
             }
 
             string? previousItemPath = Volatile.Read(ref _cachedSelectedItemPath);
             string[] previousPaths = Volatile.Read(ref _cachedSelectedFileSystemPaths);
+            ShellSelectionSnapshot previousSelection = GetCommandSelectionSnapshot();
+            ShellSelectionSnapshot? previousNavigation = GetNavigationCommandSelectionSnapshot();
+            ShellSelectionSnapshot? navigationSelection = previousNavigation is null
+                ? null : ReadNavigationCommandSelection();
+            // Explicit input in a managed list can change the owner on the UI
+            // thread while this Shell query is running. Do not restore old state.
+            bool navigationChanged = previousNavigation is not null
+                && ReferenceEquals(Interlocked.CompareExchange(
+                    ref _cachedNavigationCommandSelection, navigationSelection,
+                    previousNavigation), previousNavigation)
+                && (previousNavigation.FolderPath != navigationSelection!.FolderPath
+                    || previousNavigation.Capabilities != navigationSelection.Capabilities
+                    || !previousNavigation.Paths.SequenceEqual(navigationSelection.Paths,
+                        StringComparer.OrdinalIgnoreCase));
             bool changed = !string.Equals(
                     previousItemPath, selectedItemPath, StringComparison.OrdinalIgnoreCase)
                 || !previousPaths.SequenceEqual(
-                    selectedPaths, StringComparer.OrdinalIgnoreCase);
+                    selectedPaths, StringComparer.OrdinalIgnoreCase)
+                || previousSelection.FolderPath != commandSelection.FolderPath
+                || previousSelection.Count != commandSelection.Count
+                || previousSelection.ItemCount != commandSelection.ItemCount
+                || previousSelection.Capabilities != commandSelection.Capabilities;
 
             Volatile.Write(ref _cachedSelectedItemPath, selectedItemPath);
             Volatile.Write(ref _cachedSelectedFileSystemPaths, selectedPaths);
-            if (changed)
+            Volatile.Write(ref _cachedCommandSelection, commandSelection);
+            if (changed || navigationChanged)
                 PostToUi(() => SelectionChanged?.Invoke(this, EventArgs.Empty));
         }
         finally
         {
+            Volatile.Write(ref _lastSelectionSnapshotRefreshTick, Environment.TickCount64);
             Volatile.Write(ref _selectionRefreshPending, 0);
+            // Input arriving during a Shell query needs a fresh snapshot even
+            // when an idle fallback will not be due for several more seconds.
+            if (Volatile.Read(ref _selectionRefreshGeneration) != generation)
+                QueueSelectionSnapshotRefresh();
         }
     }
 
@@ -915,7 +1221,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
         const int WM_SETFOCUS = 0x0007;
 
         if (m.Msg == WM_DESTROY)
-            DestroyBrowser();
+            DestroyBrowser(beforeParentDestruction: true);
 
         base.WndProc(ref m);
 
@@ -925,6 +1231,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
     protected override bool IsInputKey(Keys keyData)
     {
+        if (keyData is Keys.Tab or (Keys.Tab | Keys.Shift)) return false;
         // Returning true tells WinForms' PreProcessMessage that this control
         // wants the key as raw input, so it skips ProcessCmdKey and lets
         // DispatchMessage deliver the WM_KEYDOWN to the focused native window.
@@ -951,11 +1258,11 @@ public sealed class ExplorerHost : Control, IMessageFilter
         // The initial handle is launched explicitly by PanelView after layout.
         // A later handle belongs to a host that was already launched, so defer
         // recreation until WinForms has finished constructing the new HWND.
-        if (_browserWasLaunched && _browser == null && !Disposing && !IsDisposed)
+        if (_browserWasLaunched && (_browser == null || !_browserTeardown.IsCompleted) && !Disposing && !IsDisposed)
         {
             BeginInvoke(() =>
             {
-                if (IsHandleCreated && !Disposing && !IsDisposed && _browser == null)
+                if (IsHandleCreated && !Disposing && !IsDisposed)
                     LaunchExplorer();
             });
         }
@@ -980,6 +1287,25 @@ public sealed class ExplorerHost : Control, IMessageFilter
     /// </summary>
     public bool PreFilterMessage(ref Message m)
     {
+        // Loading a folder can move focus to the file view without a user click.
+        // Only explicit file-view input replaces the last tree selection.
+        if ((_navigationDeleteTargetPath is not null
+                || GetNavigationCommandSelectionSnapshot() is not null)
+            && IsInDeleteFallbackArea(m.HWnd)
+            && (m.Msg is WM_LBUTTONDOWN or WM_LBUTTONDBLCLK
+                or WM_RBUTTONDOWN or WM_MBUTTONDOWN or WM_XBUTTONDOWN
+                || m.Msg == WM_KEYDOWN
+                && m.WParam != (IntPtr)Keys.Delete
+                && m.WParam != (IntPtr)Keys.F2
+                && m.WParam != (IntPtr)Keys.ShiftKey
+                && m.WParam != (IntPtr)Keys.ControlKey
+                && m.WParam != (IntPtr)Keys.Menu
+                && GetNavigationClipboardCommand(m.Msg, m.WParam, ModifierKeys) is null
+                && MainForm.GetApplicationShortcut(m.Msg, m.WParam, ModifierKeys) is null))
+        {
+            UseFileListCommandSelection();
+        }
+
         // Intercept the posted button-up as well as WM_CONTEXTMENU. Some Shell
         // builds create the latter with SendMessage, which bypasses this thread's
         // message-pump hook. Swallowing button-up prevents the native menu from
@@ -1013,8 +1339,10 @@ public sealed class ExplorerHost : Control, IMessageFilter
         {
             Point screenLocation = m.Msg == NativeMethods.WM_CONTEXTMENU
                 ? GetContextMenuScreenLocation(m.LParam, Cursor.Position)
-                : Cursor.Position;
-            if (TryRequestFileContextMenu(screenLocation))
+                : GetMouseScreenLocation(m);
+            bool keyboardRequest = m.Msg == NativeMethods.WM_CONTEXTMENU
+                && m.LParam.ToInt64() == -1;
+            if (TryRequestFileContextMenu(screenLocation, keyboardRequest))
                 return true;
         }
 
@@ -1036,19 +1364,6 @@ public sealed class ExplorerHost : Control, IMessageFilter
         if (TryKeepNetworkFolderOrderOnTypeClick(m))
             return true;
 
-        // Quick access pins are Shell links. Let this browser handle their
-        // activation so a click does not launch a separate Explorer window.
-        if (m.Msg is WM_LBUTTONDOWN or WM_LBUTTONDBLCLK
-            && IsInNavigationTree(m.HWnd)
-            && !IsNavigationTreeExpandButtonAtCursor()
-            && GetNavigationPathAtScreenPoint(Cursor.Position) is { } pinnedPath
-            && QuickAccessService.IsPinned(pinnedPath))
-        {
-            if (!PathsReferToSameFolder(_currentPath, pinnedPath))
-                PostToUi(() => NavigateTo(pinnedPath));
-            return true;
-        }
-
         // ExplorerBrowser does not provide a general-purpose selection-changed
         // event to its host. Queue one coalesced snapshot after input has been
         // dispatched to the native view; the browser thread's posted work runs
@@ -1058,18 +1373,55 @@ public sealed class ExplorerHost : Control, IMessageFilter
             && (m.HWnd == Handle || NativeMethods.IsChild(Handle, m.HWnd))
             && IsSelectionChangingInput(m.Msg);
         bool isNavigationTreeInput = isBrowserSelectionInput
-            && IsInNavigationTree(m.HWnd);
+            && IsInNavigationPane(m.HWnd);
+        if (isNavigationTreeInput)
+            Interlocked.CompareExchange(ref _cachedNavigationCommandSelection,
+                ShellSelectionSnapshot.Empty, null);
         if (ShouldRefreshSelectionSnapshot(
-                m.Msg, isBrowserSelectionInput, isNavigationTreeInput))
+                m.Msg, isBrowserSelectionInput))
             RequestSelectionSnapshotRefresh();
 
         bool isBrowserNavigationMouseDown = m.Msg == WM_LBUTTONDOWN
             && isNavigationTreeInput;
         if (isBrowserNavigationMouseDown)
         {
-            bool isExpandButton = IsNavigationTreeExpandButtonAtCursor();
+            Point clickLocation = GetMouseScreenLocation(m);
+            IntPtr treeWindow = _navigationTreeContextMenuHook?.TreeHandle
+                ?? FindDescendant(Handle, "SysTreeView32");
+            bool isExpandButton = TryGetNavigationTreeHit(treeWindow,
+                    clickLocation, out NativeMethods.TVHITTESTINFO hit)
+                && (hit.flags & NativeMethods.TVHT_ONITEMBUTTON) != 0;
             if (!isExpandButton)
+            {
+                _navigationDeleteTargetPath = GetNavigationPathAtScreenPoint(
+                    clickLocation);
+                if (TryRedirectNetworkShortcutNavigation(_navigationDeleteTargetPath))
+                    return true;
                 QueueNavigationTreeFallback();
+            }
+        }
+
+        // Quick access pins are Shell links. Let this browser handle their
+        // activation so a click does not launch a separate Explorer window.
+        // Remember the clicked folder first, since this branch consumes the click.
+        if (m.Msg is WM_LBUTTONDOWN or WM_LBUTTONDBLCLK
+            && IsInNavigationTree(m.HWnd)
+            && !IsNavigationTreeExpandButtonAtCursor()
+            && GetNavigationPathAtScreenPoint(GetMouseScreenLocation(m))
+                is { } pinnedPath
+            && QuickAccessService.IsPinned(pinnedPath))
+        {
+            if (!PathsReferToSameFolder(_currentPath, pinnedPath))
+            {
+                int generation = Volatile.Read(ref _navigationClickGeneration);
+                PostToUi(() =>
+                {
+                    if (Volatile.Read(ref _navigationClickGeneration)
+                        == generation)
+                        NavigateTo(pinnedPath);
+                });
+            }
+            return true;
         }
 
         // Double-click on blank space → navigate to parent folder.
@@ -1098,6 +1450,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
                     NavigateUp();
                     return true;
                 }
+                if (IsInFileListArea(m.HWnd) && TryRequestArchiveOpen()) return true;
             }
             else // WM_LBUTTONDOWN
             {
@@ -1118,6 +1471,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
                         NavigateUp();
                         return true;
                     }
+                    if (IsInFileListArea(m.HWnd) && TryRequestArchiveOpen()) return true;
                 }
                 else if (IsInFileListArea(m.HWnd))
                 {
@@ -1138,21 +1492,66 @@ public sealed class ExplorerHost : Control, IMessageFilter
             && _browser != null
             && (m.HWnd == Handle || NativeMethods.IsChild(Handle, m.HWnd)))
         {
-            if (m.Msg == WM_KEYDOWN && m.WParam == (IntPtr)Keys.Enter
-                && ModifierKeys == Keys.None && IsInNavigationTree(m.HWnd)
-                && GetSelectedNavigationPath() is { } selectedPinPath
-                && QuickAccessService.IsPinned(selectedPinPath))
+            if (GetNavigationCommandSelectionSnapshot() is not null
+                && !IsShellInlineEditorOpen(m.HWnd)
+                && GetNavigationClipboardCommand(m.Msg, m.WParam, ModifierKeys) is { } clipboardCommand)
             {
-                PostToUi(() => NavigateTo(selectedPinPath));
+                PostToUi(() => ApplicationShortcutRequested?.Invoke(this, clipboardCommand));
                 return true;
             }
+            if (m.Msg == WM_KEYDOWN && m.WParam == (IntPtr)Keys.Tab
+                && ModifierKeys is Keys.None or Keys.Shift
+                && TabNavigationRequested is not null)
+            {
+                var navigation = new ShellTabNavigationEventArgs(
+                    ModifierKeys == Keys.None, IsInNavigationTree(m.HWnd));
+                PostToUi(() => TabNavigationRequested?.Invoke(this, navigation));
+                return true;
+            }
+
+            // Folder loading can transfer keyboard focus from the clicked tree
+            // item to the shared DirectUI window. Keep F2 on that tree item,
+            // just as Delete retains the navigation target until file-view input.
+            if (m.Msg == WM_KEYDOWN && m.WParam == (IntPtr)Keys.F2
+                && ModifierKeys == Keys.None && !IsShellInlineEditorOpen(m.HWnd))
+            {
+                bool fromNavigationTree = IsInNavigationPane(m.HWnd)
+                    || IsInNavigationPane(NativeMethods.GetFocus());
+                bool rememberedTreeSelection = !fromNavigationTree
+                    && IsInDeleteFallbackArea(m.HWnd)
+                    && _navigationDeleteTargetPath is { } rememberedPath
+                    && PathsReferToSameFolder(GetSelectedNavigationPath(), rememberedPath);
+                if (fromNavigationTree || rememberedTreeSelection)
+                {
+                    BeginNavigationRename();
+                    return true;
+                }
+            }
+
+            if (m.Msg == WM_KEYDOWN && m.WParam == (IntPtr)Keys.Enter
+                && ModifierKeys == Keys.None && IsInNavigationTree(m.HWnd)
+                && GetSelectedNavigationPath() is { } selectedPinPath)
+            {
+                if (TryRedirectNetworkShortcutNavigation(selectedPinPath))
+                    return true;
+                if (QuickAccessService.IsPinned(selectedPinPath))
+                {
+                    PostToUi(() => NavigateTo(selectedPinPath));
+                    return true;
+                }
+            }
+
+            if (m.Msg == WM_KEYDOWN && m.WParam == (IntPtr)Keys.Enter
+                && ModifierKeys == Keys.None && IsInFileListArea(m.HWnd)
+                && !IsShellInlineEditorOpen(m.HWnd) && TryRequestArchiveOpen()) return true;
 
             // The native Explorer windows live on this browser STA, so the main
             // WinForms IMessageFilter never sees their keystrokes. Forward the
             // application-wide shortcuts to the UI thread explicitly.
             CommandBar.Cmd? shortcut = MainForm.GetApplicationShortcut(
                 m.Msg, m.WParam, ModifierKeys);
-            if (shortcut.HasValue)
+            if (shortcut.HasValue && (shortcut is not (CommandBar.Cmd.Undo or CommandBar.Cmd.Redo)
+                || !IsShellInlineEditorOpen(m.HWnd)))
             {
                 PostToUi(() => ApplicationShortcutRequested?.Invoke(this, shortcut.Value));
                 return true;
@@ -1179,7 +1578,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
                 // Start or extend filter on any printable character with no modifiers.
                 // Space is excluded when no filter is active so it falls through to
-                // the QuickLook handler below; once filtering is active, spaces are
+                // the file-preview handler below; once filtering is active, spaces are
                 // accepted so the user can search for names with spaces.
                 if (ModifierKeys == Keys.None)
                 {
@@ -1192,6 +1591,14 @@ public sealed class ExplorerHost : Control, IMessageFilter
                 }
             }
             // ─────────────────────────────────────────────────────────────────
+
+            if (m.Msg == WM_KEYDOWN && m.WParam == (IntPtr)Keys.Back
+                && ModifierKeys == Keys.None && !IsFiltering
+                && !IsEditControl() && IsInDeleteFallbackArea(m.HWnd))
+            {
+                NavigateUp();
+                return true;
+            }
 
             // Do not let the shell start its modal paste loop on our UI thread.
             // Text-edit controls still receive Ctrl+V normally (for example while
@@ -1208,27 +1615,40 @@ public sealed class ExplorerHost : Control, IMessageFilter
             // Route deletion through the tracked operation host rather than allowing
             // the embedded shell to enter its own modal delete loop.
             if (m.Msg == WM_KEYDOWN && m.WParam == (IntPtr)0x2E /* VK_DELETE */
-                && (ModifierKeys == Keys.None || ModifierKeys == Keys.Shift))
+                && (ModifierKeys == Keys.None || ModifierKeys == Keys.Shift)
+                && !IsEditControl())
             {
-                Delete(permanently: ModifierKeys == Keys.Shift);
+                bool fromNavigationTree = IsInNavigationPane(m.HWnd)
+                    || IsInNavigationPane(NativeMethods.GetFocus());
+                string? rememberedNavigationPath = !fromNavigationTree
+                    && IsInDeleteFallbackArea(m.HWnd)
+                    && _navigationDeleteTargetPath is { } rememberedPath
+                    && Directory.Exists(rememberedPath)
+                        ? rememberedPath
+                        : null;
+                fromNavigationTree |= rememberedNavigationPath is not null;
+                Delete(permanently: ModifierKeys == Keys.Shift,
+                    fromNavigationTree: fromNavigationTree,
+                    navigationTarget: rememberedNavigationPath);
                 return true;
             }
 
-            // QuickLook: Space sends the focused/selected item to QuickLook for preview.
+            // Route Space to the selected provider on the UI thread. The browser
+            // STA must never open a managed form or wait for external IPC.
             if (m.Msg == WM_KEYDOWN && m.WParam == (IntPtr)0x20
-                && QuickLookEnabled && ModifierKeys == Keys.None)
+                && FileViewer != FileViewerMode.Disabled && ModifierKeys == Keys.None
+                && !IsShellInlineEditorOpen(m.HWnd))
             {
+                if ((m.LParam.ToInt64() & (1L << 30)) != 0) return true;
                 string? sel = GetSelectedItemPath();
                 if (sel != null)
                 {
-                    QuickLookFailure? failure = InvokeQuickLook(sel);
-                    if (failure != null
-                        && Interlocked.Exchange(ref _quickLookAlertPending, 1) == 0)
+                    if (Interlocked.Exchange(ref _filePreviewPending, 1) == 0)
                     {
                         PostToUi(() =>
                         {
-                            try { QuickLookUnavailable?.Invoke(this, failure.Value); }
-                            finally { Volatile.Write(ref _quickLookAlertPending, 0); }
+                            try { FilePreviewRequested?.Invoke(this, sel); }
+                            finally { Volatile.Write(ref _filePreviewPending, 0); }
                         });
                     }
                     return true;
@@ -1308,7 +1728,10 @@ public sealed class ExplorerHost : Control, IMessageFilter
     {
         if (_browserThread is { } thread
             && NativeMethods.GetCurrentThreadId() != thread.ThreadId)
-            return thread.Invoke(() => SelectItem(path, edit));
+        {
+            QueueBrowserCommand(thread, () => SelectItem(path, edit));
+            return true;
+        }
         if (_browser == null) return false;
         bool selected = false;
         try
@@ -1409,14 +1832,13 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
     private void QueueBrowserBoundsUpdate()
     {
-        if (_browserThread == null || Width <= 0 || Height <= 0) return;
+        if (_browserThread is not { } thread || Width <= 0 || Height <= 0) return;
 
-        // A splitter drag can generate a resize for every pointer pixel. Updating
-        // the native host synchronously from the WinForms thread while queuing
-        // SetRect to the browser STA lets the namespace tree paint at mismatched
-        // sizes. Coalesce updates to roughly 30 fps and apply both operations on
-        // the browser STA in one turn of its message pump.
-        if (!_browserBoundsTimer.Enabled)
+        // Keep only the latest size. A busy native browser must not accumulate
+        // obsolete intermediate frames behind the pointer.
+        Volatile.Write(ref _requestedBrowserBounds,
+            new BrowserBoundsRequest(thread, Size, BrowserBounds()));
+        if (_applyingBrowserBounds is null && !_browserBoundsTimer.Enabled)
             _browserBoundsTimer.Start();
     }
 
@@ -1424,20 +1846,41 @@ public sealed class ExplorerHost : Control, IMessageFilter
     {
         _browserBoundsTimer.Stop();
 
-        BrowserThread? thread = _browserThread;
-        if (thread == null || Width <= 0 || Height <= 0) return;
+        BrowserBoundsRequest? request = Volatile.Read(ref _requestedBrowserBounds);
+        if (_applyingBrowserBounds is not null || request is null
+            || !ReferenceEquals(request.Thread, _browserThread)) return;
 
-        int width = Width;
-        int height = Height;
-        NativeMethods.RECT rect = BrowserBounds(width, height);
+        _applyingBrowserBounds = request;
+        BrowserThread thread = request.Thread;
         thread.Post(() =>
         {
-            NativeMethods.MoveWindow(thread.Handle, 0, 0, width, height, repaint: true);
-            _browser?.SetRect(IntPtr.Zero, rect);
-            NativeMethods.RedrawWindow(thread.Handle, IntPtr.Zero, IntPtr.Zero,
-                NativeMethods.RDW_INVALIDATE
-                | NativeMethods.RDW_ALLCHILDREN
-                | NativeMethods.RDW_UPDATENOW);
+            BrowserBoundsRequest applied = Volatile.Read(ref _requestedBrowserBounds) ?? request;
+            try
+            {
+                if (!ReferenceEquals(applied.Thread, thread)
+                    || !ReferenceEquals(thread, _browserThread)) return;
+                NativeMethods.MoveWindow(thread.Handle, 0, 0,
+                    applied.Size.Width, applied.Size.Height, repaint: false);
+                _browser?.SetRect(IntPtr.Zero, applied.Bounds);
+                InstallArchiveNavigationDropTarget();
+                Volatile.Write(ref _fileViewLayout, ReadNativeFileViewLayout(thread));
+                NativeMethods.RedrawWindow(thread.Handle, IntPtr.Zero, IntPtr.Zero,
+                    NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_ALLCHILDREN);
+            }
+            finally
+            {
+                PostToUi(() =>
+                {
+                    if (!ReferenceEquals(_applyingBrowserBounds, request)) return;
+                    _applyingBrowserBounds = null;
+                    if (!ReferenceEquals(thread, _browserThread)) return;
+                    // Publish geometry separately from the initial theme/reveal
+                    // callback. Completion must not depend on path polling.
+                    BrowserLayoutAvailable?.Invoke(this, EventArgs.Empty);
+                    if (!ReferenceEquals(applied, Volatile.Read(ref _requestedBrowserBounds)))
+                        QueueBrowserBoundsUpdate();
+                });
+            }
         });
     }
 
@@ -1456,15 +1899,78 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
+    internal Task PaintAfterTrayRestoreAsync(CancellationToken cancellationToken)
+    {
+        if (!Visible || _browserThread is not { } thread) return Task.CompletedTask;
+
+        _browserBoundsTimer.Stop();
+        int width = Width;
+        int height = Height;
+        NativeMethods.RECT bounds = BrowserBounds(width, height);
+        return thread.InvokeAsync(() =>
+        {
+            if (!ReferenceEquals(thread, _browserThread) || _browser is null) return;
+            NativeMethods.MoveWindow(thread.Handle, 0, 0, width, height, repaint: false);
+            _browser.SetRect(IntPtr.Zero, bounds);
+            ThemeManager.RepairNativeNavigationTheme(thread.Handle);
+            NativeMethods.RedrawWindow(thread.Handle, IntPtr.Zero, IntPtr.Zero,
+                NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_ERASE
+                | NativeMethods.RDW_FRAME | NativeMethods.RDW_ALLCHILDREN
+                | NativeMethods.RDW_UPDATENOW);
+        }, cancellationToken);
+    }
+
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
+        _navigationThemeRefreshCancellation?.Cancel();
+        _navigationThemeRefreshCancellation?.Dispose();
+        _navigationThemeRefreshCancellation = null;
+        if (!Visible || _browserThread is not { } thread) return;
+
+        var cancellation = new CancellationTokenSource();
+        _navigationThemeRefreshCancellation = cancellation;
+        _ = RepairNavigationThemeAfterShowAsync(thread, cancellation.Token);
+    }
+
+    private async Task RepairNavigationThemeAfterShowAsync(BrowserThread thread,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await thread.InvokeAsync(Repair, cancellationToken);
+            // Resume notifications can reset the native palette after the first
+            // show. A second check is cheap and leaves an unchanged tree alone.
+            await Task.Delay(500, cancellationToken);
+            await thread.InvokeAsync(Repair, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Hiding or disposing the host cancels its pending recovery.
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug(ex, nameof(RepairNavigationThemeAfterShowAsync),
+                "Could not refresh the navigation theme after showing the pane.");
+        }
+
+        void Repair()
+        {
+            if (cancellationToken.IsCancellationRequested
+                || !ReferenceEquals(thread, _browserThread) || _browser is null) return;
+            ThemeManager.RepairNativeNavigationTheme(thread.Handle);
+        }
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            _networkShortcutsWatchSubscription?.Dispose();
+            _networkShortcutsWatchSubscription = null;
+            _navigationThemeRefreshCancellation?.Cancel();
+            _navigationThemeRefreshCancellation?.Dispose();
+            _navigationThemeRefreshCancellation = null;
             _itemCountMonitoringActive = false;
             _itemCountDebounceTimer.Stop();
             _itemCountDebounceTimer.Dispose();
@@ -1479,7 +1985,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
                 timer.Dispose();
             }
             _pendingTimers.Clear();
-            DestroyBrowser();
+            DestroyBrowser(beforeParentDestruction: true);
         }
         base.Dispose(disposing);
     }
@@ -1665,7 +2171,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
                 || generation != Volatile.Read(ref _networkViewRebuildGeneration))
                 return;
             if (selectedPath is not null || restoreFocus)
-                StartOneShotTimer(200, () =>
+                ScheduleBrowserRestore(() =>
                 {
                     if (selectedPath is not null)
                         SelectItem(selectedPath);
@@ -1689,6 +2195,52 @@ public sealed class ExplorerHost : Control, IMessageFilter
     internal uint CurrentViewMode =>
         unchecked((uint)Volatile.Read(ref _currentViewMode));
 
+    internal async Task AutoSizeDetailsColumnsAsync(CancellationToken cancellationToken = default)
+    {
+        if (_browserThread is not { } thread) return;
+        await thread.InvokeAsync(() =>
+        {
+            if (_browser is null || CurrentViewMode != 4) return;
+            try
+            {
+                Guid managerId = typeof(NativeMethods.IColumnManager).GUID;
+                if (_browser.GetCurrentView(ref managerId, out IntPtr pointer) < 0
+                    || pointer == IntPtr.Zero) return;
+                try
+                {
+                    var manager = (NativeMethods.IColumnManager)Marshal.GetObjectForIUnknown(pointer);
+                    if (manager.GetColumnCount(NativeMethods.CM_ENUM_VISIBLE, out uint count) < 0
+                        || count == 0) return;
+                    var keys = new NativeMethods.PROPERTYKEY[Math.Min(count, 1024)];
+                    if (manager.GetColumns(NativeMethods.CM_ENUM_VISIBLE, keys, (uint)keys.Length) < 0)
+                        return;
+                    foreach (NativeMethods.PROPERTYKEY column in keys)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        NativeMethods.PROPERTYKEY key = column;
+                        var info = new NativeMethods.CM_COLUMNINFO
+                        {
+                            cbSize = (uint)Marshal.SizeOf<NativeMethods.CM_COLUMNINFO>(),
+                            dwMask = NativeMethods.CM_MASK_WIDTH,
+                            uWidth = NativeMethods.CM_WIDTH_AUTOSIZE,
+                            wszName = string.Empty,
+                        };
+                        int result = manager.SetColumnInfo(ref key, ref info);
+                        if (result < 0)
+                            AppLog.Debug(null, nameof(AutoSizeDetailsColumnsAsync),
+                                $"The native view could not auto-size a column (0x{result:X8}).");
+                    }
+                }
+                finally { Marshal.Release(pointer); }
+            }
+            catch (Exception ex) when (ex is COMException or InvalidCastException)
+            {
+                AppLog.Debug(ex, nameof(AutoSizeDetailsColumnsAsync),
+                    "Could not auto-size the native file columns.");
+            }
+        }, cancellationToken);
+    }
+
     internal async Task<IReadOnlyList<ExplorerShellColumn>> GetVisibleShellColumnsAsync(
         CancellationToken cancellationToken = default)
     {
@@ -1697,7 +2249,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
         IReadOnlyList<ExplorerShellColumn> columns = [];
         await thread.InvokeAsync(
-            () => columns = ReadVisibleShellColumns(), cancellationToken);
+            () => columns = ReadVisibleShellColumns(), cancellationToken).ConfigureAwait(false);
         return columns;
     }
 
@@ -1874,7 +2426,10 @@ public sealed class ExplorerHost : Control, IMessageFilter
     {
         if (_browserThread != null
             && NativeMethods.GetCurrentThreadId() != _browserThread.ThreadId)
-            return _browserThread.Invoke(GetSelectedItemPath);
+        {
+            RequestSelectionSnapshotRefresh();
+            return GetSelectedItemPathSnapshot();
+        }
         if (_browser == null) return null;
         try
         {
@@ -1922,6 +2477,9 @@ public sealed class ExplorerHost : Control, IMessageFilter
     }
 
     /// <summary>Refreshes the current shell view (used after system settings changes).</summary>
+    private int _shellRefreshCount;
+    internal int ShellRefreshCount => Volatile.Read(ref _shellRefreshCount);
+
     internal void RefreshShellView()
     {
         if (IsNetworkPath(_currentPath))
@@ -1956,7 +2514,12 @@ public sealed class ExplorerHost : Control, IMessageFilter
         {
             var svId = new Guid("000214E3-0000-0000-C000-000000000046");
             if (_browser.GetCurrentView(ref svId, out IntPtr ppv) < 0 || ppv == IntPtr.Zero) return;
-            try { ((NativeMethods.IShellView)Marshal.GetObjectForIUnknown(ppv)).Refresh(); }
+            try
+            {
+                int result = ((NativeMethods.IShellView)Marshal.GetObjectForIUnknown(ppv)).Refresh();
+                if (result < 0) Marshal.ThrowExceptionForHR(result);
+                Interlocked.Increment(ref _shellRefreshCount);
+            }
             finally { Marshal.Release(ppv); }
         }
         catch (Exception ex) { AppLog.Debug(ex, nameof(RefreshShellView)); }
@@ -2215,9 +2778,13 @@ public sealed class ExplorerHost : Control, IMessageFilter
         return snapshot.CountItems(showHiddenItems, showProtectedSystemItems);
     }
 
-    internal static bool IsNetworkPath(string path)
+    internal static bool IsNetworkPath(string path) =>
+        IsNetworkPath(path, static root => new DriveInfo(root).DriveType);
+
+    internal static bool IsNetworkPath(string path, Func<string, DriveType> getDriveType)
     {
         ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(getDriveType);
         if (string.IsNullOrWhiteSpace(path)) return false;
 
         if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
@@ -2232,8 +2799,11 @@ public sealed class ExplorerHost : Control, IMessageFilter
         try
         {
             string? root = Path.GetPathRoot(drivePath);
+            // A drive letter can be mapped, removed or remapped while the app
+            // is running. Query its current type instead of retaining a result
+            // (including a transient failure) for the lifetime of the process.
             return !string.IsNullOrEmpty(root)
-                && new DriveInfo(root).DriveType == DriveType.Network;
+                && getDriveType(root) == DriveType.Network;
         }
         catch (Exception ex) when (
             ex is ArgumentException or
@@ -2256,10 +2826,56 @@ public sealed class ExplorerHost : Control, IMessageFilter
     }
 
     /// <summary>
-    /// Opens the context menu for the current view's blank background. This uses
-    /// IShellView::GetItemObject(SVGIO_BACKGROUND), rather than the folder's own
-    /// context menu, so it exposes the Explorer commands and populated New cascade.
+    /// Reads Windows' shared Undo/Redo commands on the thread that owns the live view.
     /// </summary>
+    internal async Task<ShellHistoryState> QueryHistoryAsync(CancellationToken cancellationToken)
+    {
+        (ShellHistoryState State, bool Invoked) result =
+            await AccessHistoryAsync(IntPtr.Zero, execute: null, cancellationToken);
+        return result.State;
+    }
+
+    internal async Task<bool> ExecuteHistoryAsync(ShellHistoryAction action, IntPtr ownerWindow,
+        CancellationToken cancellationToken)
+    {
+        (ShellHistoryState State, bool Invoked) result =
+            await AccessHistoryAsync(ownerWindow, action, cancellationToken);
+        return result.Invoked;
+    }
+
+    private async Task<(ShellHistoryState State, bool Invoked)> AccessHistoryAsync(
+        IntPtr ownerWindow, ShellHistoryAction? execute, CancellationToken cancellationToken)
+    {
+        (ShellHistoryState State, bool Invoked) result = (ShellHistoryState.Unavailable, false);
+        BrowserThread? thread = _browserThread;
+        if (thread is null) return result;
+        await thread.InvokeAsync(() =>
+        {
+            if (_browser is null || !ReferenceEquals(thread, _browserThread)) return;
+            Guid viewId = typeof(NativeMethods.IShellView).GUID;
+            if (_browser.GetCurrentView(ref viewId, out IntPtr viewPointer) < 0
+                || viewPointer == IntPtr.Zero) return;
+            try
+            {
+                var view = (NativeMethods.IShellView)Marshal.GetObjectForIUnknown(viewPointer);
+                Guid menuId = typeof(NativeMethods.IContextMenu).GUID;
+                // Only the live view supplies built-in commands such as Undo.
+                // IShellFolder.CreateViewObject supplies extensions instead.
+                if (view.GetItemObject(0, ref menuId, out IntPtr menuPointer) < 0
+                    || menuPointer == IntPtr.Zero) return;
+                try
+                {
+                    var menu = (NativeMethods.IContextMenu)Marshal.GetObjectForIUnknown(menuPointer);
+                    result = ShellHistoryCommand.ReadCommands(menu, ownerWindow, execute);
+                }
+                finally { Marshal.Release(menuPointer); }
+            }
+            finally { Marshal.Release(viewPointer); }
+        }, cancellationToken);
+        return result;
+    }
+
+    /// <summary>Opens the live view's background menu, including Explorer commands.</summary>
     internal void ShowBackgroundContextMenu(Point screenLocation)
     {
         if (SwitchToBrowserThread(() => ShowBackgroundContextMenu(screenLocation)))
@@ -2331,6 +2947,8 @@ public sealed class ExplorerHost : Control, IMessageFilter
     /// Executes a command through the selected-item context supplied by the live
     /// embedded Shell view. Some stateful Windows commands reject a context menu
     /// reconstructed from the parent folder even though the menu item is visible.
+    /// Returns true once the command is invoked, including denial or cancellation,
+    /// so the caller does not retry a failed operation through another menu.
     /// </summary>
     internal bool TryInvokeSelectedShellCommand(string path,
         string canonicalVerb, Point screenLocation)
@@ -2341,12 +2959,15 @@ public sealed class ExplorerHost : Control, IMessageFilter
         if (_browserThread != null
             && NativeMethods.GetCurrentThreadId() != _browserThread.ThreadId)
         {
-            return _browserThread.Invoke(() =>
+            if (_browser is null
+                || !PathsReferToSameFolder(Path.GetDirectoryName(path), _currentPath)) return false;
+            QueueBrowserCommand(_browserThread, () =>
             {
                 SelectItem(path);
-                return TryInvokeSelectedShellCommand(
-                    path, canonicalVerb, screenLocation);
+                if (!TryInvokeSelectedShellCommand(path, canonicalVerb, screenLocation))
+                    AppLog.Warn(null, nameof(TryInvokeSelectedShellCommand), "The Shell command could not be started. Try again when the folder is ready.");
             });
+            return true;
         }
 
         if (_browser is null
@@ -2358,11 +2979,12 @@ public sealed class ExplorerHost : Control, IMessageFilter
             || !PathsReferToSameFolder(selectedPaths[0], path))
             return false;
 
-        return TryInvokeShellSelectionCommand(canonicalVerb, screenLocation);
+        return TryInvokeShellSelectionCommand(canonicalVerb, screenLocation,
+            FileLaunch.GetWorkingDirectory(path));
     }
 
     private bool TryInvokeShellSelectionCommand(string canonicalVerb,
-        Point screenLocation)
+        Point screenLocation, string? workingDirectory = null)
     {
         if (_browser is null) return false;
 
@@ -2393,8 +3015,9 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
             contextMenu = (NativeMethods.IContextMenu)
                 Marshal.GetObjectForIUnknown(contextMenuPointer);
-            return ShellContextMenu.TryInvokeCanonicalShellCommand(
-                       contextMenu, shellViewWindow, canonicalVerb, screenLocation)
+            return ShellContextMenu.TryHandleCanonicalShellCommand(
+                       contextMenu, shellViewWindow, canonicalVerb, screenLocation,
+                       workingDirectory)
                    || (canonicalVerb.Equals("properties", StringComparison.OrdinalIgnoreCase)
                        && ShellContextMenu.TryInvokeNamedShellCommand(
                            contextMenu, shellViewWindow, "properties"));
@@ -2452,29 +3075,24 @@ public sealed class ExplorerHost : Control, IMessageFilter
     // Sends the file to an already-running QuickLook instance. MultiExplorer does
     // not silently start a separate third-party application; the UI explains how
     // to start or install it when the pipe is unavailable.
-    internal static QuickLookFailure? InvokeQuickLook(string filePath)
+    internal static QuickLookFailure? InvokeQuickLook(string filePath, bool navigate = false)
     {
         // Grant QuickLook permission to bring its window to the foreground.
         // Windows blocks SetForegroundWindow from background processes; only the
         // current foreground process can delegate that right via AllowSetForegroundWindow.
         int qlPid = GetQuickLookPid();
         if (qlPid <= 0)
-            return FindQuickLookExe() == null
-                ? QuickLookFailure.NotInstalled
-                : QuickLookFailure.NotRunning;
+            return new QuickLookInstallation().GetUnavailableReason(running: false);
 
         NativeMethods.AllowSetForegroundWindow(qlPid);
-        return TrySendViaQuickLookPipe(filePath) ? null : QuickLookFailure.Unavailable;
+        return TrySendViaQuickLookPipe(filePath, navigate) ? null : QuickLookFailure.Unavailable;
     }
 
     private static int GetQuickLookPid()
     {
-        foreach (var p in Process.GetProcessesByName("QuickLook"))
-        {
-            try   { return p.Id; }
-            finally { p.Dispose(); }
-        }
-        return 0;
+        Process[] processes = Process.GetProcessesByName("QuickLook");
+        try { return processes.FirstOrDefault()?.Id ?? 0; }
+        finally { foreach (Process process in processes) process.Dispose(); }
     }
 
     // QuickLook's pipe name uses the current user's SID (not the session ID).
@@ -2485,7 +3103,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
     // pipe.Connect() succeeds (we get the tail of the closing instance) but
     // pipe.Write() throws IOException "Pipe is broken".  One retry is enough because
     // the server creates a fresh instance the moment the old one closes.
-    private static bool TrySendViaQuickLookPipe(string filePath)
+    private static bool TrySendViaQuickLookPipe(string filePath, bool navigate)
     {
         string sid      = WindowsIdentity.GetCurrent().User!.Value;
         string pipeName = $"QuickLook.App.Pipe.{sid}";
@@ -2497,7 +3115,8 @@ public sealed class ExplorerHost : Control, IMessageFilter
                 using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
                 pipe.Connect(1000);
                 // QuickLook v4.x pipe protocol: "PipeMessages.Toggle|path|options\n"
-                byte[] data = Encoding.UTF8.GetBytes($"QuickLook.App.PipeMessages.Toggle|{filePath}|\n");
+                string command = navigate ? "Invoke" : "Toggle";
+                byte[] data = Encoding.UTF8.GetBytes($"QuickLook.App.PipeMessages.{command}|{filePath}|\n");
                 pipe.Write(data, 0, data.Length);
                 return true;
             }
@@ -2513,10 +3132,10 @@ public sealed class ExplorerHost : Control, IMessageFilter
                 IOException or
                 UnauthorizedAccessException)
             {
-                // TimeoutException   → QuickLook isn't running → fall through to process launch
+                // TimeoutException means the pipe is not accepting requests.
                 // UnauthorizedAccess → privilege mismatch (elevated vs non-elevated)
                 AppLog.Debug(ex, nameof(TrySendViaQuickLookPipe),
-                    "QuickLook pipe was unavailable; falling back to process launch.");
+                    "QuickLook pipe was unavailable; reporting its status.");
                 return false;
             }
             catch (Exception ex)
@@ -2527,94 +3146,6 @@ public sealed class ExplorerHost : Control, IMessageFilter
             }
         }
         return false;
-    }
-
-    private static string? FindQuickLookExe()
-    {
-        // 1. Running instance — most reliable, covers non-standard install paths.
-        foreach (var p in Process.GetProcessesByName("QuickLook"))
-        {
-            try
-            {
-                string? path = p.MainModule?.FileName;
-                if (!string.IsNullOrEmpty(path)) return path;
-            }
-            catch (Exception ex) when (
-                ex is System.ComponentModel.Win32Exception or
-                InvalidOperationException or
-                NotSupportedException)
-            {
-                AppLog.Debug(ex, nameof(FindQuickLookExe),
-                    "Could not inspect a running QuickLook process; continuing discovery.");
-            }
-            catch (Exception ex)
-            {
-                AppLog.Warn(ex, nameof(FindQuickLookExe),
-                    "Unexpected failure while inspecting a running QuickLook process.");
-            }
-            finally { p.Dispose(); }
-        }
-
-        // 2. Standard per-user install locations.
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        foreach (string c in new[]
-        {
-            Path.Combine(local, @"Programs\QuickLook\QuickLook.exe"),    // NSIS installer
-            Path.Combine(local, @"Microsoft\WindowsApps\QuickLook.exe"), // Windows Store
-        })
-        {
-            if (File.Exists(c)) return c;
-        }
-
-        // 3. NSIS uninstall registry key (covers custom install directories).
-        try
-        {
-            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
-                @"Software\Microsoft\Windows\CurrentVersion\Uninstall\QuickLook");
-            string? dir = key?.GetValue("InstallLocation") as string;
-            if (!string.IsNullOrEmpty(dir))
-            {
-                string candidate = Path.Combine(dir, "QuickLook.exe");
-                if (File.Exists(candidate)) return candidate;
-            }
-        }
-        catch (Exception ex) when (
-            ex is UnauthorizedAccessException or
-            System.Security.SecurityException or
-            IOException)
-        {
-            AppLog.Debug(ex, nameof(FindQuickLookExe),
-                "Could not inspect the QuickLook registry entry; continuing discovery.");
-        }
-        catch (Exception ex)
-        {
-            AppLog.Warn(ex, nameof(FindQuickLookExe),
-                "Unexpected failure while reading the QuickLook registry entry.");
-        }
-
-        // 4. PATH variable — covers Scoop/Chocolatey installs.
-        foreach (string segment in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
-        {
-            try
-            {
-                string candidate = Path.Combine(segment.Trim(), "QuickLook.exe");
-                if (File.Exists(candidate)) return candidate;
-            }
-            catch (Exception ex) when (
-                ex is ArgumentException or
-                NotSupportedException)
-            {
-                AppLog.Debug(ex, nameof(FindQuickLookExe),
-                    $"Skipping malformed PATH entry \"{segment}\".");
-            }
-            catch (Exception ex)
-            {
-                AppLog.Warn(ex, nameof(FindQuickLookExe),
-                    $"Unexpected failure inspecting PATH entry \"{segment}\".");
-            }
-        }
-
-        return null;
     }
 
     private NativeMethods.FOLDERSETTINGS CreateHeaderEnabledFolderSettings(uint viewMode)
@@ -2635,15 +3166,184 @@ public sealed class ExplorerHost : Control, IMessageFilter
     }
 
     /// <summary>Selects all items in the current shell view.</summary>
-    public void SelectAll() => SendAccelWithCtrl(0x41); // Ctrl+A (VK_A)
+    public void SelectAll()
+    {
+        if (SwitchToBrowserThread(SelectAll)) return;
+        SendAccelWithCtrl(0x41); // Ctrl+A (VK_A)
+        RequestSelectionSnapshotRefresh();
+    }
+
+    /// <summary>Clears the current shell view selection.</summary>
+    public void SelectNone()
+    {
+        if (SwitchToBrowserThread(SelectNone)) return;
+        if (_browser is null) return;
+
+        try
+        {
+            Guid viewId = typeof(NativeMethods.IFolderView2).GUID;
+            if (_browser.GetCurrentView(ref viewId, out IntPtr pointer) < 0
+                || pointer == IntPtr.Zero)
+                return;
+
+            try
+            {
+                var view = (NativeMethods.IFolderView2)Marshal.GetObjectForIUnknown(pointer);
+                if (view.ItemCount(2 /* SVGIO_ALLVIEW */, out int count) < 0)
+                    return;
+
+                for (int index = 0; index < count; index++)
+                    if (view.SelectItem(index, 0 /* SVSI_DESELECT */) < 0)
+                        return;
+            }
+            finally { Marshal.Release(pointer); }
+            RequestSelectionSnapshotRefresh();
+        }
+        catch (Exception ex) { AppLog.Debug(ex, nameof(SelectNone)); }
+    }
+
+    /// <summary>Reverses selection for every visible item in the shell view.</summary>
+    public void InvertSelection()
+    {
+        if (SwitchToBrowserThread(InvertSelection)) return;
+        if (_browser is null) return;
+
+        try
+        {
+            Guid viewId = typeof(NativeMethods.IFolderView2).GUID;
+            if (_browser.GetCurrentView(ref viewId, out IntPtr pointer) < 0
+                || pointer == IntPtr.Zero)
+                return;
+
+            try
+            {
+                var view = (NativeMethods.IFolderView2)Marshal.GetObjectForIUnknown(pointer);
+                if (view.ItemCount(2 /* SVGIO_ALLVIEW */, out int count) < 0
+                    || count <= 0)
+                    return;
+
+                // Snapshot first: changing selection while reading it would make
+                // later results depend on earlier changes in the same command.
+                var selected = new bool[count];
+                for (int index = 0; index < count; index++)
+                {
+                    if (view.Item(index, out IntPtr pidl) < 0 || pidl == IntPtr.Zero)
+                        return;
+                    try
+                    {
+                        if (view.GetSelectionState(pidl, out uint state) < 0)
+                            return;
+                        selected[index] = (state & 1 /* SVSI_SELECT */) != 0;
+                    }
+                    finally { NativeMethods.CoTaskMemFree(pidl); }
+                }
+
+                for (int index = 0; index < count; index++)
+                    if (view.SelectItem(index, selected[index] ? 0u : 1u) < 0)
+                        return;
+
+                RequestSelectionSnapshotRefresh();
+            }
+            finally { Marshal.Release(pointer); }
+        }
+        catch (Exception ex) { AppLog.Debug(ex, nameof(InvertSelection)); }
+    }
 
     /// <summary>Opens the focused selection using the Shell view's default command.</summary>
     public void OpenSelection()
     {
         if (SwitchToBrowserThread(OpenSelection)) return;
+        if (TryRequestArchiveOpen()) return;
         var message = Message.Create(Handle, 0x0100 /* WM_KEYDOWN */,
             (IntPtr)0x0D /* VK_RETURN */, (IntPtr)1);
         TryShellTranslateAccelerator(ref message);
+    }
+
+    private bool TryRequestArchiveOpen()
+    {
+        if (!ArchiveBrowsingEnabled || ArchiveOpenRequested is null) return false;
+        string[] paths = GetSelectedFileSystemPaths();
+        if (paths.Length != 1 || !ArchiveCatalog.IsSupported(paths[0]) || Directory.Exists(paths[0])) return false;
+        PostToUi(() => ArchiveOpenRequested?.Invoke(this, paths[0]));
+        return true;
+    }
+
+    private string? GetSelectedNetworkDevicePath()
+    {
+        if (!_currentPath.StartsWith(ShellWebNavigation.NetworkFolder, StringComparison.OrdinalIgnoreCase) || _browser is null) return null;
+        Guid viewId = typeof(NativeMethods.IFolderView2).GUID;
+        if (_browser.GetCurrentView(ref viewId, out IntPtr viewPointer) < 0 || viewPointer == IntPtr.Zero) return null;
+        try
+        {
+            var view = (NativeMethods.IFolderView2)Marshal.GetObjectForIUnknown(viewPointer);
+            if (view.GetSelection(0, out IntPtr selection) < 0 || selection == IntPtr.Zero) return null;
+            try
+            {
+                if (NativeMethods.ShellItemArrayGetCount(selection, out uint count) < 0 || count != 1
+                    || NativeMethods.ShellItemArrayGetItemAt(selection, 0, out IntPtr itemPointer) < 0 || itemPointer == IntPtr.Zero) return null;
+                try
+                {
+                    var item = (NativeMethods.IShellItem)Marshal.GetObjectForIUnknown(itemPointer);
+                    return item.GetDisplayName(0x80028000 /* SIGDN_DESKTOPABSOLUTEPARSING */, out string path) >= 0 ? path : null;
+                }
+                finally { Marshal.Release(itemPointer); }
+            }
+            finally { Marshal.Release(selection); }
+        }
+        catch (COMException ex) { AppLog.Debug(ex, nameof(GetSelectedNetworkDevicePath)); return null; }
+        finally { Marshal.Release(viewPointer); }
+    }
+
+    internal bool TryOpenWebPage(string? path)
+    {
+        if (ShellWebNavigation.GetTarget(path) is not { } url) return false;
+        PostToUi(() =>
+        {
+            if (IsDisposed || Disposing) return;
+            try { _openWebPage(url); }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                AppLog.Warn(ex, nameof(TryOpenWebPage), "Could not open the device webpage.");
+                MessageBox.Show(FindForm(), "Could not open the webpage in your default browser.\n\n" + ex.Message,
+                    "MultiExplorer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        });
+        return true;
+    }
+
+    internal bool TryHandleNetworkDeviceCommand(string path, string verb) => verb.Equals("open", StringComparison.OrdinalIgnoreCase)
+        && TryOpenWebPage(path);
+
+    private bool TryShowNetworkDeviceContextMenu(Point screenLocation)
+    {
+        if (_browserThread is { } thread && NativeMethods.GetCurrentThreadId() != thread.ThreadId) return false;
+        if (Volatile.Read(ref _fileContextMenuPending) != 0) return true;
+        string? path = GetSelectedNetworkDevicePath();
+        if (path is null || ShellWebNavigation.GetTarget(path) is not { } url) return false;
+        if (Interlocked.CompareExchange(ref _fileContextMenuPending, 1, 0) != 0) return true;
+        IntPtr viewPointer = IntPtr.Zero, menuPointer = IntPtr.Zero;
+        try
+        {
+            Guid viewId = typeof(NativeMethods.IShellView).GUID;
+            if (_browser!.GetCurrentView(ref viewId, out viewPointer) < 0 || viewPointer == IntPtr.Zero) return false;
+            var view = (NativeMethods.IShellView)Marshal.GetObjectForIUnknown(viewPointer);
+            Guid menuId = typeof(NativeMethods.IContextMenu).GUID;
+            if (view.GetItemObject(1 /* SVGIO_SELECTION */, ref menuId, out menuPointer) < 0 || menuPointer == IntPtr.Zero) return false;
+            var menu = (NativeMethods.IContextMenu)Marshal.GetObjectForIUnknown(menuPointer);
+            view.GetWindow(out IntPtr window);
+            ShellContextMenu.Show(menu, window, screenLocation,
+                executeCanonicalCommand: verb => TryHandleNetworkDeviceCommand(url, verb),
+                dpi: DeviceDpi, useCustomDarkRendering: false);
+            return true;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException)
+        { AppLog.Debug(ex, nameof(TryShowNetworkDeviceContextMenu)); return false; }
+        finally
+        {
+            if (menuPointer != IntPtr.Zero) Marshal.Release(menuPointer);
+            if (viewPointer != IntPtr.Zero) Marshal.Release(viewPointer);
+            Volatile.Write(ref _fileContextMenuPending, 0);
+        }
     }
 
     /// <summary>Shows properties for the selected shell item(s).</summary>
@@ -2677,9 +3377,11 @@ public sealed class ExplorerHost : Control, IMessageFilter
     /// thread would prevent the user from starting another operation or using
     /// any other part of MultiExplorer until it completed.
     /// </summary>
-    public void Paste()
+    public void Paste() => PasteIntoFolder(GetCurrentPath());
+
+    internal void PasteIntoFolder(string destination)
     {
-        string destination = GetCurrentPath();
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         if (!Directory.Exists(destination)) return;
 
         try
@@ -2689,7 +3391,8 @@ public sealed class ExplorerHost : Control, IMessageFilter
             {
                 // Preserve support for non-file-system shell clipboard formats.
                 // These are uncommon and cannot be represented by SHFileOperation.
-                SendAccelWithCtrl(0x56); // Ctrl+V (VK_V)
+                if (PathsReferToSameFolder(destination, GetCurrentPath()))
+                    SendAccelWithCtrl(0x56); // Ctrl+V (VK_V)
                 return;
             }
 
@@ -2730,6 +3433,13 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
     private void InstallAsynchronousFileDropTarget()
     {
+        if (ShellLocation.IsVirtualFolder(_currentPath))
+        {
+            // Virtual views own Shell-specific operations, including recycling
+            // dropped files. Keep their native drop target.
+            RemoveAsynchronousFileDropTarget();
+            return;
+        }
         // Windows 11's ExplorerBrowser file list is DirectUIHWND beneath
         // SHELLDLL_DefView (not UIItemsView). Register on that deepest window so
         // OLE hit-testing selects us ahead of the DefView's synchronous target.
@@ -2740,16 +3450,25 @@ public sealed class ExplorerHost : Control, IMessageFilter
             : FindDescendant(defView, "DirectUIHWND");
         if (listWindow == IntPtr.Zero)
             listWindow = FindDescendant(Handle, "SysListView32");
-        if (listWindow == IntPtr.Zero || listWindow == _fileDropTargetWindow) return;
+        if (listWindow == IntPtr.Zero) return;
+        if (listWindow == _fileDropTargetWindow)
+        {
+            InstallArchiveNavigationDropTarget();
+            return;
+        }
 
         RemoveAsynchronousFileDropTarget();
 
         var target = new ShellFileDropTarget(
-            () => _currentPath,
+            GetFileDropDestination,
             (paths, destination, move) =>
                 OperationManager.Current?.Start(
                     move ? FileOperationKind.Move : FileOperationKind.Copy,
-                    paths, destination) != null);
+                    paths, destination) != null,
+            destination => _browser is not null
+                && IsNetworkPath(_currentPath)
+                && PathsReferToSameFolder(_currentPath, destination),
+            QueueArchiveDrop);
 
         // ExplorerBrowser registers a synchronous Shell target on its item view.
         // Replace it with a target that merely captures CF_HDROP and schedules the
@@ -2760,6 +3479,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
         {
             _fileDropTarget = target; // keep the CCW alive while OLE holds it
             _fileDropTargetWindow = listWindow;
+            InstallArchiveNavigationDropTarget();
         }
         else
         {
@@ -2770,10 +3490,216 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
     private void RemoveAsynchronousFileDropTarget()
     {
+        RemoveArchiveNavigationDropTarget();
         if (_fileDropTargetWindow != IntPtr.Zero)
             NativeMethods.RevokeDragDrop(_fileDropTargetWindow);
         _fileDropTargetWindow = IntPtr.Zero;
         _fileDropTarget = null;
+    }
+
+    private string GetFileDropDestination(NativeMethods.POINTL point)
+    {
+        IntPtr window = _fileDropTargetWindow;
+        if (window == IntPtr.Zero || _browser is null) return _currentPath;
+
+        var className = new StringBuilder(32);
+        NativeMethods.GetClassName(window, className, className.Capacity);
+        if (className.ToString().Equals("SysListView32", StringComparison.OrdinalIgnoreCase))
+        {
+            var clientPoint = new NativeMethods.POINT(point.x, point.y);
+            if (NativeMethods.ScreenToClient(window, ref clientPoint))
+            {
+                var hit = new NativeMethods.LVHITTESTINFO { pt = clientPoint };
+                int index = NativeMethods.SendMessage(window,
+                    NativeMethods.LVM_HITTEST, IntPtr.Zero, ref hit);
+                if (index >= 0 && (hit.flags & NativeMethods.LVHT_ONITEM) != 0)
+                    // A file row still drops into the folder shown by this view.
+                    return GetShellFolderPath(index, null) ?? _currentPath;
+            }
+            return _currentPath;
+        }
+
+        string? automationName = GetAutomationItemNameAtPoint(window, point);
+        if (automationName is not null)
+            return ResolveNamedDropFolder(_currentPath, automationName)
+                ?? GetShellFolderPath(null, automationName)
+                ?? _currentPath;
+
+        IReadOnlyList<string> names = GetAccessibleItemNamesAtPoint(window, point);
+        foreach (string name in names)
+        {
+            string? directPath = ResolveNamedDropFolder(_currentPath, name);
+            if (directPath is not null) return directPath;
+        }
+        foreach (string name in names)
+        {
+            string? shellPath = GetShellFolderPath(null, name);
+            if (shellPath is not null) return shellPath;
+        }
+        return _currentPath;
+    }
+
+    internal static string? ResolveNamedDropFolder(string parentPath, string itemName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(parentPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(itemName);
+        if (itemName is "." or ".."
+            || itemName.IndexOfAny(InvalidDropFolderNameChars) >= 0)
+            return null;
+
+        string candidate = Path.Combine(parentPath, itemName);
+        return Directory.Exists(candidate) ? candidate : null;
+    }
+
+    private static string? GetAutomationItemNameAtPoint(
+        IntPtr window, NativeMethods.POINTL point)
+    {
+        try
+        {
+            var view = System.Windows.Automation.AutomationElement.FromHandle(window);
+            var items = view.FindAll(
+                System.Windows.Automation.TreeScope.Children,
+                new System.Windows.Automation.PropertyCondition(
+                    System.Windows.Automation.AutomationElement.ControlTypeProperty,
+                    System.Windows.Automation.ControlType.ListItem));
+            foreach (System.Windows.Automation.AutomationElement item in items)
+            {
+                var bounds = item.Current.BoundingRectangle;
+                if (bounds.Contains(point.x, point.y))
+                    return item.Current.Name;
+            }
+        }
+        catch (Exception ex) when (ex is COMException
+            or System.Windows.Automation.ElementNotAvailableException
+            or InvalidOperationException)
+        {
+            AppLog.Debug(ex, nameof(GetAutomationItemNameAtPoint));
+        }
+        return null;
+    }
+
+    private static IReadOnlyList<string> GetAccessibleItemNamesAtPoint(
+        IntPtr window, NativeMethods.POINTL point)
+    {
+        const int objIdClient = unchecked((int)0xFFFFFFFC);
+        Guid accessibleId = typeof(Accessibility.IAccessible).GUID;
+        if (NativeMethods.AccessibleObjectFromWindow(window, objIdClient,
+                ref accessibleId, out IntPtr accessiblePointer) < 0
+            || accessiblePointer == IntPtr.Zero)
+            return [];
+
+        try
+        {
+            var accessible = (Accessibility.IAccessible)
+                Marshal.GetObjectForIUnknown(accessiblePointer);
+            var names = new List<string>();
+            for (int depth = 0; depth < 4; depth++)
+            {
+                object hit = accessible.accHitTest(point.x, point.y);
+                Accessibility.IAccessible? child;
+                string? name;
+                if (hit is int childId && childId > 0)
+                {
+                    name = accessible.get_accName(childId);
+                    try
+                    {
+                        child = accessible.get_accChild(childId)
+                            as Accessibility.IAccessible;
+                    }
+                    catch (COMException)
+                    {
+                        child = null;
+                    }
+                }
+                else if (hit is Accessibility.IAccessible hitChild)
+                {
+                    name = hitChild.get_accName(0);
+                    child = hitChild;
+                }
+                else
+                {
+                    break;
+                }
+
+                if (!string.IsNullOrWhiteSpace(name)) names.Add(name);
+                if (child is null || ReferenceEquals(child, accessible)) break;
+                accessible = child;
+            }
+            names.Reverse();
+            return names;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException
+            or ArgumentException)
+        {
+            AppLog.Debug(ex, nameof(GetAccessibleItemNamesAtPoint));
+            return [];
+        }
+        finally { Marshal.Release(accessiblePointer); }
+    }
+
+    private string? GetShellFolderPath(int? itemIndex, string? displayName)
+    {
+        if (_browser is null) return null;
+        Guid viewId = typeof(NativeMethods.IFolderView2).GUID;
+        IntPtr viewPointer = IntPtr.Zero;
+        try
+        {
+            if (_browser.GetCurrentView(ref viewId, out viewPointer) < 0
+                || viewPointer == IntPtr.Zero)
+                return null;
+            var view = (NativeMethods.IFolderView2)
+                Marshal.GetObjectForIUnknown(viewPointer);
+            if (view.ItemCount(0, out int count) < 0) return null;
+            int first = itemIndex ?? 0;
+            int last = itemIndex is null ? count : Math.Min(count, first + 1);
+            for (int index = first; index < last; index++)
+            {
+                Guid itemId = typeof(NativeMethods.IShellItem).GUID;
+                if (view.GetItem(index, ref itemId, out IntPtr itemPointer) < 0
+                    || itemPointer == IntPtr.Zero)
+                    continue;
+
+                try
+                {
+                    var item = (NativeMethods.IShellItem)
+                        Marshal.GetObjectForIUnknown(itemPointer);
+                    const uint folderAttribute = 0x20000000; // SFGAO_FOLDER
+                    if (item.GetAttributes(folderAttribute, out uint attributes) < 0
+                        || (attributes & folderAttribute) == 0)
+                        continue;
+                    if (displayName is not null)
+                    {
+                        if (item.GetDisplayName(0, out string name) < 0
+                            || !MatchesAccessibleDisplayName(displayName, name))
+                            continue;
+                    }
+                    if (item.GetDisplayName(0x80058000, out string path) >= 0
+                        && !string.IsNullOrWhiteSpace(path))
+                        return path;
+                }
+                finally { Marshal.Release(itemPointer); }
+            }
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException)
+        {
+            AppLog.Debug(ex, nameof(GetShellFolderPath));
+        }
+        finally
+        {
+            if (viewPointer != IntPtr.Zero) Marshal.Release(viewPointer);
+        }
+        return null;
+    }
+
+    internal static bool MatchesAccessibleDisplayName(string accessibleName,
+        string shellName)
+    {
+        ArgumentNullException.ThrowIfNull(accessibleName);
+        ArgumentNullException.ThrowIfNull(shellName);
+        return string.Equals(accessibleName, shellName,
+            StringComparison.OrdinalIgnoreCase)
+            || accessibleName.StartsWith(shellName + ",",
+            StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -2796,35 +3722,84 @@ public sealed class ExplorerHost : Control, IMessageFilter
         }
     }
 
-    private string[] GetSelectedFileSystemPaths()
+    private string[] GetSelectedFileSystemPaths() => ReadCommandSelection().Paths;
+
+    private ShellSelectionSnapshot ReadNavigationCommandSelection()
+    {
+        string folderPath = GetCurrentPath();
+        string? path = GetSelectedNavigationPath();
+        if (string.IsNullOrWhiteSpace(path))
+            return new(folderPath, 0, 0, [], SelectionCapabilities.None);
+
+        SelectionCapabilities capabilities = SelectionCapabilities.None;
+        var itemId = typeof(NativeMethods.IShellItem).GUID;
+        NativeMethods.IShellItem? item = null;
+        try
+        {
+            if (NativeMethods.SHCreateItemFromParsingName(path, IntPtr.Zero,
+                    ref itemId, out IntPtr pointer) >= 0 && pointer != IntPtr.Zero)
+            {
+                try { item = (NativeMethods.IShellItem)Marshal.GetObjectForIUnknown(pointer); }
+                finally { Marshal.Release(pointer); }
+                if (item.GetAttributes((uint)SelectionCapabilities.All, out uint attributes) >= 0)
+                    capabilities = (SelectionCapabilities)attributes;
+            }
+        }
+        catch (COMException ex)
+        {
+            AppLog.Debug(ex, nameof(ReadNavigationCommandSelection));
+        }
+        finally
+        {
+            if (item is not null) Marshal.ReleaseComObject(item);
+        }
+        return new(folderPath, 1, 1, [path], capabilities);
+    }
+
+    private ShellSelectionSnapshot ReadCommandSelection()
     {
         if (_browserThread != null
             && NativeMethods.GetCurrentThreadId() != _browserThread.ThreadId)
-            return _browserThread.Invoke(GetSelectedFileSystemPaths);
-        if (_browser == null) return [];
+        {
+            RequestSelectionSnapshotRefresh();
+            return GetCommandSelectionSnapshot();
+        }
+        if (_browser == null) return ShellSelectionSnapshot.Empty;
 
         var paths = new List<string>();
+        int itemCount = 0;
+        int selectedCount = 0;
+        SelectionCapabilities capabilities = SelectionCapabilities.All;
+        string folderPath = GetCurrentPathForPolling();
         var fv2Id = new Guid("1AF3A467-214F-4298-908E-06B03E0B39F9");
         if (_browser.GetCurrentView(ref fv2Id, out IntPtr ppv) < 0 || ppv == IntPtr.Zero)
-            return [];
+            return ShellSelectionSnapshot.Empty;
         try
         {
             var fv2 = (NativeMethods.IFolderView2)Marshal.GetObjectForIUnknown(ppv);
+            fv2.ItemCount(2 /* SVGIO_ALLVIEW */, out itemCount);
             if (fv2.GetSelection(0, out IntPtr selection) < 0 || selection == IntPtr.Zero)
-                return [];
+                return new(folderPath, itemCount, 0, [], SelectionCapabilities.None);
             try
             {
                 if (NativeMethods.ShellItemArrayGetCount(selection, out uint count) < 0)
-                    return [];
+                    return new(folderPath, itemCount, 0, [], SelectionCapabilities.None);
+                selectedCount = (int)count;
                 for (uint index = 0; index < count; index++)
                 {
                     if (NativeMethods.ShellItemArrayGetItemAt(
                             selection, index, out IntPtr itemPointer) < 0
                         || itemPointer == IntPtr.Zero)
+                    {
+                        capabilities = SelectionCapabilities.None;
                         continue;
+                    }
                     try
                     {
                         var item = (NativeMethods.IShellItem)Marshal.GetObjectForIUnknown(itemPointer);
+                        capabilities &= item.GetAttributes(
+                            (uint)SelectionCapabilities.All, out uint attributes) >= 0
+                            ? (SelectionCapabilities)attributes : SelectionCapabilities.None;
                         if (item.GetDisplayName(0x80058000, out string path) >= 0
                             && !string.IsNullOrEmpty(path))
                             paths.Add(path);
@@ -2835,16 +3810,45 @@ public sealed class ExplorerHost : Control, IMessageFilter
             finally { Marshal.Release(selection); }
         }
         finally { Marshal.Release(ppv); }
-        return paths.ToArray();
+        return new(folderPath, itemCount, selectedCount, paths.ToArray(), capabilities);
     }
 
-    public void Delete(bool permanently = false)
+    public void Delete(bool permanently = false) =>
+        Delete(permanently, fromNavigationTree: false);
+
+    internal void DeleteNavigationFolder(string path, bool permanently = false)
     {
-        if (SwitchToBrowserThread(() => Delete(permanently))) return;
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (InvokeRequired)
+        {
+            PostToUi(() => DeleteNavigationFolder(path, permanently));
+            return;
+        }
+        if (!Directory.Exists(path)) return;
+        StartDeleteOnUi(permanently ? FileOperationKind.DeletePermanently
+            : FileOperationKind.Delete, [path]);
+    }
+
+    private void Delete(bool permanently, bool fromNavigationTree,
+        string? navigationTarget = null)
+    {
+        if (SwitchToBrowserThread(() => Delete(permanently, fromNavigationTree,
+                navigationTarget))) return;
         try
         {
-            string[] paths = GetSelectedFileSystemPaths();
-            if (paths.Length == 0) return;
+            string[] paths = fromNavigationTree
+                ? (navigationTarget ?? GetSelectedNavigationPath()) is { } navigationPath
+                    && Directory.Exists(navigationPath)
+                    ? [navigationPath]
+                    : []
+                : GetSelectedFileSystemPaths();
+            if (paths.Length == 0)
+            {
+                if (fromNavigationTree)
+                    AppLog.Warn(null, nameof(Delete),
+                        "No file-system folder is selected in the navigation pane.");
+                return;
+            }
 
             // The selection belongs to the browser STA, but confirmation and
             // operation tracking belong to the WinForms UI thread. In particular,
@@ -2852,12 +3856,15 @@ public sealed class ExplorerHost : Control, IMessageFilter
             // browser through focus activation while a Shell message is in flight.
             PostToUi(() =>
             {
-                if (IsDisposed || Disposing) return;
+                if (IsDisposed || Disposing)
+                {
+                    return;
+                }
                 try
                 {
-                    OperationManager.Current?.Start(
-                        permanently ? FileOperationKind.DeletePermanently : FileOperationKind.Delete,
-                        paths);
+                    StartDeleteOnUi(permanently
+                        ? FileOperationKind.DeletePermanently
+                        : FileOperationKind.Delete, paths);
                 }
                 catch (Exception ex)
                 {
@@ -2869,6 +3876,102 @@ public sealed class ExplorerHost : Control, IMessageFilter
         {
             AppLog.Warn(ex, nameof(Delete), "Could not start the delete operation.");
         }
+    }
+
+    private static void StartDeleteOnUi(FileOperationKind kind, string[] paths)
+    {
+        if (OperationManager.Current is not { } manager) return;
+        manager.Start(kind, paths);
+    }
+
+    internal async Task<bool> NavigateAwayFromDeletionTargetsAsync(
+        IReadOnlyList<string> targets)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        if (IsDisposed || Disposing) return false;
+
+        BrowserThread? thread = _browserThread;
+        string? livePath = null;
+        if (thread is not null && _browser is not null)
+            await thread.InvokeAsync(() => livePath = QueryLivePath(),
+                _itemCountWorkerCancellation.Token);
+
+        string? parent = FindDeletionEscapePath(
+            [livePath, GetCurrentPath(), Volatile.Read(ref _pendingNavigationPath)],
+            targets);
+        if (parent is null)
+            return true;
+
+        if (!IsNetworkPath(parent) && !Directory.Exists(parent))
+        {
+            AppLog.Warn(null, nameof(NavigateAwayFromDeletionTargetsAsync),
+                $"Could not find a surviving parent folder at '{parent}'.");
+            return false;
+        }
+
+        if (thread is null || _browser is null)
+        {
+            NavigateTo(parent);
+            return true;
+        }
+
+        var settled = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnNavigationFinished(string? path, bool succeeded)
+        {
+            if (succeeded && PathsReferToSameFolder(path, parent))
+                settled.TrySetResult();
+        }
+
+        BrowserNavigationFinished += OnNavigationFinished;
+        try
+        {
+            NavigateTo(parent);
+            await settled.Task.WaitAsync(TimeSpan.FromSeconds(10),
+                _itemCountWorkerCancellation.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (_itemCountWorkerCancellation.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (TimeoutException)
+        {
+            AppLog.Warn(null, nameof(NavigateAwayFromDeletionTargetsAsync),
+                $"Timed out moving the shell view to '{parent}' before deletion.");
+            return false;
+        }
+        finally
+        {
+            BrowserNavigationFinished -= OnNavigationFinished;
+        }
+    }
+
+    internal static string? FindDeletionEscapePath(
+        IReadOnlyList<string?> currentPaths, IReadOnlyList<string> targets)
+    {
+        ArgumentNullException.ThrowIfNull(currentPaths);
+        ArgumentNullException.ThrowIfNull(targets);
+
+        string? outermostTarget = targets
+            .Where(target => !string.IsNullOrWhiteSpace(target)
+                && currentPaths.Any(path => IsPathWithinFolder(path, target)))
+            .MinBy(target => Path.TrimEndingDirectorySeparator(target).Length);
+        return outermostTarget is null ? null : Path.GetDirectoryName(
+            Path.TrimEndingDirectorySeparator(outermostTarget));
+    }
+
+    internal static bool IsPathWithinFolder(string? path, string folder)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(folder);
+        if (string.IsNullOrWhiteSpace(path)) return false;
+
+        string normalizedFolder = Path.TrimEndingDirectorySeparator(folder);
+        string prefix = Path.EndsInDirectorySeparator(normalizedFolder)
+            ? normalizedFolder
+            : normalizedFolder + Path.DirectorySeparatorChar;
+        return PathsReferToSameFolder(path, folder)
+            || path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
     // Rename: pass a synthetic VK_F2 WM_KEYDOWN through IInputObject::TranslateAcceleratorIO.
@@ -2981,6 +4084,17 @@ public sealed class ExplorerHost : Control, IMessageFilter
             && (hwnd == tree || NativeMethods.IsChild(tree, hwnd));
     }
 
+    private bool IsInNavigationPane(IntPtr hwnd)
+    {
+        if (IsInNavigationTree(hwnd)) return true;
+
+        // Keyboard messages can target the NamespaceTreeControl wrapper rather
+        // than its SysTreeView32 child. It still owns the tree selection.
+        IntPtr pane = FindDescendant(Handle, "NamespaceTreeControl");
+        return pane != IntPtr.Zero
+            && (hwnd == pane || NativeMethods.IsChild(pane, hwnd));
+    }
+
     internal static Point GetContextMenuScreenLocation(
         IntPtr messageParameter, Point cursorPosition)
     {
@@ -2990,6 +4104,17 @@ public sealed class ExplorerHost : Control, IMessageFilter
         return new Point(
             unchecked((short)(packedPoint & 0xFFFF)),
             unchecked((short)((packedPoint >> 16) & 0xFFFF)));
+    }
+
+    private static Point GetMouseScreenLocation(Message message)
+    {
+        long packedPoint = message.LParam.ToInt64();
+        var point = new NativeMethods.POINT(
+            unchecked((short)(packedPoint & 0xFFFF)),
+            unchecked((short)((packedPoint >> 16) & 0xFFFF)));
+        return NativeMethods.ClientToScreen(message.HWnd, ref point)
+            ? new Point(point.x, point.y)
+            : Cursor.Position;
     }
 
     private string? GetSelectedNavigationPath()
@@ -3021,7 +4146,11 @@ public sealed class ExplorerHost : Control, IMessageFilter
                        0x80058000 /* SIGDN_FILESYSPATH */, out string path) >= 0
                    && !string.IsNullOrWhiteSpace(path)
                 ? path
-                : GetSelectedNavigationPathFromTreeText();
+                : shellItem.GetDisplayName(
+                      0x80028000 /* SIGDN_DESKTOPABSOLUTEPARSING */, out string parsingName) >= 0
+                    && ShellLocation.IsVirtualFolder(parsingName)
+                        ? parsingName
+                        : GetSelectedNavigationPathFromTreeText();
         }
         catch (Exception ex)
         {
@@ -3038,47 +4167,26 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
     private string? GetNavigationPathAtScreenPoint(Point screenLocation)
     {
-        if (_browser == null) return null;
-
-        NativeMethods.INameSpaceTreeControl? tree = null;
-        IntPtr shellItemPointer = IntPtr.Zero;
-        try
+        IntPtr tree = FindDescendant(Handle, "SysTreeView32");
+        if (tree == IntPtr.Zero)
         {
-            tree = TryGetNameSpaceTreeControl(
-                _browser as NativeMethods.IComServiceProvider);
-            if (tree == null) return null;
-
-            IntPtr namespaceTreeWindow = FindDescendant(
-                Handle, "NamespaceTreeControl");
-            if (namespaceTreeWindow == IntPtr.Zero) return null;
-
-            var point = new NativeMethods.POINT(
-                screenLocation.X, screenLocation.Y);
-            if (!NativeMethods.ScreenToClient(namespaceTreeWindow, ref point))
-                return null;
-
-            if (tree.HitTest(ref point, out shellItemPointer) < 0
-                || shellItemPointer == IntPtr.Zero)
-                return null;
-
-            var shellItem = (NativeMethods.IShellItem)
-                Marshal.GetObjectForIUnknown(shellItemPointer);
-            return shellItem.GetDisplayName(
-                       0x80058000 /* SIGDN_FILESYSPATH */, out string path) >= 0
-                   && !string.IsNullOrWhiteSpace(path)
-                ? path
-                : null;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug(ex, nameof(GetNavigationPathAtScreenPoint));
             return null;
         }
-        finally
+        if (!TryGetNavigationTreeHit(tree, screenLocation,
+                out NativeMethods.TVHITTESTINFO hit))
         {
-            if (shellItemPointer != IntPtr.Zero) Marshal.Release(shellItemPointer);
-            if (tree != null) Marshal.ReleaseComObject(tree);
+            return null;
         }
+
+        string? path = GetNavigationPathFromTreeItem(tree, hit.hItem);
+        if (path is not null) return path;
+
+        // Pinned and UNC items may have no drive-letter breadcrumb. The Shell
+        // selection gives their file-system target when the hit item is selected.
+        IntPtr selected = NativeMethods.SendMessageI(tree,
+            NativeMethods.TVM_GETNEXTITEM,
+            (IntPtr)NativeMethods.TVGN_CARET, IntPtr.Zero);
+        return selected == hit.hItem ? GetSelectedNavigationPath() : null;
     }
 
     internal static string? SelectNavigationContextPath(
@@ -3103,21 +4211,46 @@ public sealed class ExplorerHost : Control, IMessageFilter
             || !Directory.Exists(selectedPath))
             return false;
 
-        PostToUi(() => NavigationContextMenuRequested?.Invoke(this,
-            new NavigationContextMenuEventArgs(selectedPath, screenLocation)));
+        _navigationDeleteTargetPath = selectedPath;
+
+        PostToUi(() =>
+        {
+            NavigationContextMenuRequested?.Invoke(this,
+                new NavigationContextMenuEventArgs(selectedPath, screenLocation));
+        });
         return true;
     }
 
-    private bool TryRequestFileContextMenu(Point screenLocation)
+    private bool TryRequestFileContextMenu(
+        Point screenLocation, bool keyboardRequest = false)
     {
+        // Recycle Bin needs its native Restore/Delete menu, not a context menu
+        // reconstructed from its underlying $Recycle.Bin filesystem entries.
+        bool virtualFolder = ShellLocation.IsVirtualFolder(_currentPath);
+        if (virtualFolder && !_currentPath.StartsWith(ShellWebNavigation.NetworkFolder, StringComparison.OrdinalIgnoreCase)) return false;
+        // DefView also receives header and background notifications. Leave those
+        // with the Shell, including the empty area beyond the last column.
+        if (!keyboardRequest)
+        {
+            IntPtr defView = _fileViewContextMenuHook?.FileViewHandle
+                ?? FindDescendant(Handle, "SHELLDLL_DefView");
+            if (defView == IntPtr.Zero) return false;
+            IntPtr viewWindow = FindDescendant(defView, "DirectUIHWND");
+            if (viewWindow == IntPtr.Zero)
+                viewWindow = FindDescendant(defView, "SysListView32");
+            if (!IsFileItemAtScreenPoint(viewWindow, screenLocation)) return false;
+        }
+
+        if (virtualFolder) return TryShowNetworkDeviceContextMenu(screenLocation);
+
+        // A native right-click can arrive through the message filter and the
+        // DefView notification hook. Only one popup may own that gesture.
+        if (Volatile.Read(ref _fileContextMenuPending) != 0) return true;
+
         string[] selectedPaths;
         try
         {
             selectedPaths = GetSelectedFileSystemPaths();
-            if (selectedPaths.Length == 0
-                && GetSelectedItemPath() is { } focusedPath
-                && (File.Exists(focusedPath) || Directory.Exists(focusedPath)))
-                selectedPaths = [focusedPath];
         }
         catch (Exception ex) when (ex is COMException or InvalidCastException
                                    or InvalidOperationException)
@@ -3126,9 +4259,81 @@ public sealed class ExplorerHost : Control, IMessageFilter
             return false;
         }
         if (selectedPaths.Length == 0) return false;
-        PostToUi(() => FileContextMenuRequested?.Invoke(this,
-            new FileContextMenuEventArgs(selectedPaths, screenLocation)));
+        if (Interlocked.CompareExchange(ref _fileContextMenuPending, 1, 0) != 0)
+            return true;
+        PostToUi(() =>
+        {
+            try
+            {
+                FileContextMenuRequested?.Invoke(this,
+                    new FileContextMenuEventArgs(selectedPaths, screenLocation));
+            }
+            finally
+            {
+                Volatile.Write(ref _fileContextMenuPending, 0);
+            }
+        });
         return true;
+    }
+
+    internal static bool IsFileItemAtScreenPoint(IntPtr viewWindow, Point screenLocation)
+    {
+        if (viewWindow == IntPtr.Zero) return false;
+
+        var className = new StringBuilder(32);
+        NativeMethods.GetClassName(viewWindow, className, className.Capacity);
+        if (className.ToString().Equals("SysListView32", StringComparison.OrdinalIgnoreCase))
+        {
+            var point = new NativeMethods.POINT(screenLocation.X, screenLocation.Y);
+            if (!NativeMethods.ScreenToClient(viewWindow, ref point)) return false;
+            var hit = new NativeMethods.LVHITTESTINFO { pt = point };
+            return NativeMethods.SendMessage(viewWindow, NativeMethods.LVM_HITTEST,
+                IntPtr.Zero, ref hit) >= 0 && (hit.flags & NativeMethods.LVHT_ONITEM) != 0;
+        }
+
+        Guid accessibleId = typeof(Accessibility.IAccessible).GUID;
+        if (NativeMethods.AccessibleObjectFromWindow(viewWindow, -4 /* OBJID_CLIENT */,
+                ref accessibleId, out IntPtr pointer) < 0 || pointer == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            var view = (Accessibility.IAccessible)Marshal.GetObjectForIUnknown(pointer);
+            object hit = view.accHitTest(screenLocation.X, screenLocation.Y);
+            if (hit is not (int or Accessibility.IAccessible)) return false;
+            int childId = hit is int id ? id : 0;
+            var target = hit as Accessibility.IAccessible ?? view;
+            // DirectUI may hit the text within a row. Walk back to its ListItem,
+            // stopping at this view so headers/background cannot become item hits.
+            for (int depth = 0; depth < 8; depth++)
+            {
+                int roleId = target.get_accRole(childId) switch
+                {
+                    int value => value,
+                    short value => value,
+                    AccessibleRole value => (int)value,
+                    _ => -1,
+                };
+                if (roleId == (int)AccessibleRole.ListItem) return true;
+                if (childId != 0)
+                {
+                    childId = 0;
+                    continue;
+                }
+                if (ReferenceEquals(target, view)
+                    || target.accParent is not Accessibility.IAccessible parent)
+                    return false;
+                target = parent;
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException
+            or ArgumentException)
+        {
+            AppLog.Debug(ex, nameof(IsFileItemAtScreenPoint));
+            return false;
+        }
+        finally { Marshal.Release(pointer); }
     }
 
     private void InstallNavigationTreeContextMenuHook()
@@ -3137,7 +4342,10 @@ public sealed class ExplorerHost : Control, IMessageFilter
         IntPtr notificationWindow = tree == IntPtr.Zero
             ? IntPtr.Zero
             : NativeMethods.GetParent(tree);
-        if (tree == IntPtr.Zero || notificationWindow == IntPtr.Zero) return;
+        if (tree == IntPtr.Zero || notificationWindow == IntPtr.Zero)
+        {
+            return;
+        }
 
         if (_navigationTreeContextMenuHook is { } existing
             && existing.TreeHandle == tree
@@ -3157,6 +4365,21 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
         _fileViewContextMenuHook?.Dispose();
         _fileViewContextMenuHook = new FileViewContextMenuHook(this, defView);
+    }
+
+    private void InstallNativeDetailsSeparatorHook()
+    {
+        IntPtr defView = FindDescendant(Handle, "SHELLDLL_DefView");
+        IntPtr nativeList = defView == IntPtr.Zero ? IntPtr.Zero
+            : FindDescendant(defView, "DirectUIHWND");
+        if (_nativeDetailsSeparatorHook?.Handle != nativeList)
+        {
+            _nativeDetailsSeparatorHook?.Dispose();
+            _nativeDetailsSeparatorHook = nativeList == IntPtr.Zero ? null
+                : new NativeDetailsSeparatorHook(nativeList,
+                    () => Volatile.Read(ref _currentViewMode) == (int)FVM_DETAILS);
+        }
+        _nativeDetailsSeparatorHook?.InvalidateView();
     }
 
     private void InstallExplorerSeparatorHook()
@@ -3203,15 +4426,20 @@ public sealed class ExplorerHost : Control, IMessageFilter
         IntPtr selected = NativeMethods.SendMessageI(
             tree, NativeMethods.TVM_GETNEXTITEM,
             (IntPtr)NativeMethods.TVGN_CARET, IntPtr.Zero);
-        if (selected == IntPtr.Zero) return null;
+        return GetNavigationPathFromTreeItem(tree, selected);
+    }
+
+    private static string? GetNavigationPathFromTreeItem(IntPtr tree, IntPtr item)
+    {
+        if (tree == IntPtr.Zero || item == IntPtr.Zero) return null;
 
         var reverseParts = new List<string>();
-        for (IntPtr item = selected; item != IntPtr.Zero;
-             item = NativeMethods.SendMessageI(
+        for (IntPtr current = item; current != IntPtr.Zero;
+             current = NativeMethods.SendMessageI(
                  tree, NativeMethods.TVM_GETNEXTITEM,
-                 (IntPtr)NativeMethods.TVGN_PARENT, item))
+                 (IntPtr)NativeMethods.TVGN_PARENT, current))
         {
-            reverseParts.Add(TreeItemText(tree, item));
+            reverseParts.Add(TreeItemText(tree, current));
         }
 
         reverseParts.Reverse();
@@ -3235,6 +4463,13 @@ public sealed class ExplorerHost : Control, IMessageFilter
             tree, NativeMethods.TVM_EDITLABEL, IntPtr.Zero, selected);
     }
 
+    internal void BeginNavigationRename(string expectedPath)
+    {
+        if (SwitchToBrowserThread(() => BeginNavigationRename(expectedPath))) return;
+        if (PathsReferToSameFolder(expectedPath, GetSelectedNavigationPath()))
+            BeginNavigationRename();
+    }
+
     private bool IsNavigationTreeExpandButtonAtCursor()
     {
         return TryGetNavigationTreeHitAtCursor(out NativeMethods.TVHITTESTINFO hit)
@@ -3248,13 +4483,18 @@ public sealed class ExplorerHost : Control, IMessageFilter
     private bool TryGetNavigationTreeHitAtCursor(
         out NativeMethods.TVHITTESTINFO hit)
     {
-        hit = default;
         IntPtr tree = FindDescendant(Handle, "SysTreeView32");
-        if (tree == IntPtr.Zero) return false;
+        return TryGetNavigationTreeHit(tree, Cursor.Position, out hit);
+    }
 
+    private static bool TryGetNavigationTreeHit(IntPtr tree,
+        Point screenLocation, out NativeMethods.TVHITTESTINFO hit)
+    {
+        hit = default;
+        if (tree == IntPtr.Zero) return false;
         hit = new NativeMethods.TVHITTESTINFO
         {
-            pt = new NativeMethods.POINT(Cursor.Position.X, Cursor.Position.Y),
+            pt = new NativeMethods.POINT(screenLocation.X, screenLocation.Y),
         };
         if (!NativeMethods.ScreenToClient(tree, ref hit.pt)) return false;
 
@@ -3314,7 +4554,12 @@ public sealed class ExplorerHost : Control, IMessageFilter
         // different folder while this callback was waiting on the browser STA.
         if (Interlocked.CompareExchange(ref _navigationClickGeneration,
                 generation + 1, generation) == generation)
-            PostToUi(() => NavigateTo(selectedPath));
+            PostToUi(() =>
+            {
+                if (Volatile.Read(ref _navigationClickGeneration)
+                    == generation + 1)
+                    NavigateTo(selectedPath);
+            });
     }
 
     internal static string? TryBuildNavigationTreePath(IReadOnlyList<string> parts)
@@ -3351,10 +4596,19 @@ public sealed class ExplorerHost : Control, IMessageFilter
     }
 
     internal static bool ShouldRefreshSelectionSnapshot(
-        int message, bool isBrowserSelectionInput, bool isNavigationTreeInput) =>
+        int message, bool isBrowserSelectionInput) =>
         isBrowserSelectionInput
-        && !isNavigationTreeInput
         && IsSelectionChangingInput(message);
+
+    private static CommandBar.Cmd? GetNavigationClipboardCommand(
+        int message, IntPtr key, Keys modifiers) =>
+        message == WM_KEYDOWN && modifiers == Keys.Control ? (Keys)key.ToInt32() switch
+        {
+            Keys.X => CommandBar.Cmd.Cut,
+            Keys.C => CommandBar.Cmd.Copy,
+            Keys.V => CommandBar.Cmd.Paste,
+            _ => null,
+        } : null;
 
     internal static bool ShouldRetryNavigationTreeSelection(
         string? livePath, string? pendingPath, string selectedPath)
@@ -3539,44 +4793,138 @@ public sealed class ExplorerHost : Control, IMessageFilter
     {
         if (_browser == null) return;
 
+        StartupTiming?.Mark("FolderParseStarted");
         int hr = NativeMethods.SHParseDisplayName(path, IntPtr.Zero, out IntPtr pidl, 0, out _);
+        StartupTiming?.Mark("FolderParsed");
         if (hr < 0 || pidl == IntPtr.Zero) return;
 
         try
         {
             _browser.BrowseToIDList(pidl, flags);
+            StartupTiming?.Mark("BrowseReturned");
             ApplyTheme();
         }
         finally { NativeMethods.CoTaskMemFree(pidl); }
     }
 
-    private void DestroyBrowser()
+    private Task _browserTeardown = Task.CompletedTask;
+    private BrowserThread? _retiringBrowserThread;
+    private bool _launchAfterTeardown;
+    private bool _shutdownForDisposal;
+    private bool _detachBrowserForDisposal;
+
+    internal Task BrowserTeardown => _browserTeardown;
+    internal Task BrowserWindowDetached =>
+        (_retiringBrowserThread ?? _browserThread)?.ParentDetached ?? Task.CompletedTask;
+
+    internal Task PrepareForDisposalAsync(bool detachNativeWindow = false)
+    {
+        _shutdownForDisposal = true;
+        _detachBrowserForDisposal = detachNativeWindow;
+        DestroyBrowser();
+        return _browserTeardown;
+    }
+
+    private void ScheduleBrowserRestore(Action restore)
+    {
+        if (_browserTeardown.IsCompleted)
+        {
+            StartOneShotTimer(200, restore);
+            return;
+        }
+        _ = ScheduleAfterTeardownAsync(_browserTeardown, restore);
+    }
+
+    private async Task ScheduleAfterTeardownAsync(Task teardown, Action restore)
+    {
+        try { await teardown.ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            AppLog.Debug(ex, nameof(ScheduleBrowserRestore), "Could not restore the browser selection after shutdown.");
+            return;
+        }
+        PostToUi(() =>
+        {
+            if (ReferenceEquals(_browserTeardown, teardown)) StartOneShotTimer(200, restore);
+        });
+    }
+
+    private void DestroyBrowser(bool beforeParentDestruction = false)
     {
         BrowserThread? thread = _browserThread;
-        if (thread != null && NativeMethods.GetCurrentThreadId() != thread.ThreadId)
+        if (thread is not null)
         {
-            try { thread.Invoke(DestroyBrowserCore); }
-            finally
+            // IDisposable and WM_DESTROY can be forced by WinForms/Windows.
+            // User-initiated close paths prepare asynchronously before reaching
+            // here, but an unprepared parent must keep its native child alive
+            // until apartment-owned COM destruction has finished.
+            if (beforeParentDestruction && _browserTeardown.IsCompleted)
             {
-                thread.MessageHook = null;
-                thread.Dispose();
-                _browserThread = null;
+                try
+                {
+                    thread.Invoke(() =>
+                    {
+                        // Finish cleanup before destroying the parent HWND;
+                        // there will be no native window left to wake this STA.
+                        _ = thread.ShutdownAsync(DestroyBrowserCore);
+                    });
+                }
+                finally
+                {
+                    BeginBrowserThreadShutdown(thread);
+                }
+                return;
             }
+            if (!_browserTeardown.IsCompleted) return;
+            BeginBrowserThreadShutdown(thread, DestroyBrowserCore);
             return;
         }
 
         DestroyBrowserCore();
     }
 
+    private void BeginBrowserThreadShutdown(BrowserThread thread, Action? cleanup = null)
+    {
+        _retiringBrowserThread = thread;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _browserTeardown = completion.Task;
+        _ = FinishBrowserTeardownAsync(thread, thread.ShutdownAsync(cleanup, _detachBrowserForDisposal), completion);
+    }
+
+    private async Task FinishBrowserTeardownAsync(BrowserThread thread, Task teardown, TaskCompletionSource completion)
+    {
+        try { await teardown.ConfigureAwait(false); }
+        catch (Exception ex) { AppLog.Debug(ex, nameof(DestroyBrowser), "The browser thread failed during shutdown."); }
+        finally { completion.TrySetResult(); }
+        PostToUi(() =>
+        {
+            if (!ReferenceEquals(_browserThread, thread)) return;
+            _browserThread = null;
+            _retiringBrowserThread = null;
+            if (_shutdownForDisposal) return;
+            if (!_launchAfterTeardown) return;
+            _launchAfterTeardown = false;
+            LaunchExplorer();
+        });
+    }
+
     private void DestroyBrowserCore()
     {
         if (_browser == null) return;
+        NativeMethods.IExplorerBrowser browser = _browser;
+        // Native teardown can pump nested window messages. Clear the shared
+        // reference before COM calls so a reentrant destroy cannot destroy twice.
+        _browser = null;
 
+        _navigationDeleteTargetPath = null;
+        Interlocked.Exchange(ref _cachedNavigationCommandSelection, null);
         _suppressedTypeHeaderMouseUpWindow = IntPtr.Zero;
         _navigationTreeContextMenuHook?.Dispose();
         _navigationTreeContextMenuHook = null;
         _fileViewContextMenuHook?.Dispose();
         _fileViewContextMenuHook = null;
+        _nativeDetailsSeparatorHook?.Dispose();
+        _nativeDetailsSeparatorHook = null;
         _explorerSeparatorHook?.Dispose();
         _explorerSeparatorHook = null;
         RemoveAsynchronousFileDropTarget();
@@ -3584,20 +4932,20 @@ public sealed class ExplorerHost : Control, IMessageFilter
         try
         {
             if (_eventsCookie != 0)
-                _browser.Unadvise(_eventsCookie);
+                browser.Unadvise(_eventsCookie);
             _eventsCookie = 0;
             _events = null;
-            if (_browser is NativeMethods.IObjectWithSite ows)
+            if (browser is NativeMethods.IObjectWithSite ows)
                 ows.SetSite(null);
-            _browser.Destroy();
+            if (_browserThread is not { } owner || NativeMethods.GetWindowThreadProcessId(owner.Handle, out _) != 0)
+                browser.Destroy();
         }
         catch (Exception ex)
         {
             AppLog.Debug(ex, nameof(DestroyBrowser),
                 "The native Explorer browser failed during teardown.");
         }
-
-        try   { Marshal.ReleaseComObject(_browser); }
+        try   { Marshal.ReleaseComObject(browser); }
         catch (Exception ex)
         {
             AppLog.Debug(ex, nameof(DestroyBrowser),
@@ -3613,7 +4961,8 @@ public sealed class ExplorerHost : Control, IMessageFilter
     // Called by ExplorerBrowserEventsImpl on the browser STA.
     internal void BrowserNavigationCompleted(bool succeeded)
     {
-        if (_browser == null || IsDisposed || Disposing) return;
+        StartupTiming?.Mark("NavigationCallbackStarted");
+        if (_browser == null || _shutdownForDisposal || IsDisposed || Disposing) return;
         int networkGeneration = Volatile.Read(ref _networkBrowseGeneration);
         bool isCurrentNetworkBrowse = networkGeneration != 0
             && networkGeneration == Volatile.Read(ref _networkProbeGeneration)
@@ -3625,29 +4974,44 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
         // Capture the live path here, while already on the browser STA.  UI polling
         // can then consume the snapshot without blocking on Shell modal operations.
+        string? livePath = null;
         if (succeeded)
         {
-            string? livePath = QueryLivePath();
+            livePath = QueryLivePath();
             if (livePath != null && _networkPathStatus is not
                 (NetworkPathStatus.Checking or NetworkPathStatus.Unavailable))
                 _currentPath = livePath;
             Volatile.Write(ref _cachedSelectedItemPath, null);
             Volatile.Write(ref _cachedSelectedFileSystemPaths, []);
+            Volatile.Write(ref _cachedCommandSelection, ShellSelectionSnapshot.Empty);
         }
 
         InstallAsynchronousFileDropTarget();
+        StartupTiming?.Mark("DropTargetInstalled");
         InstallNavigationTreeContextMenuHook();
         InstallFileViewContextMenuHook();
+        InstallNativeDetailsSeparatorHook();
         InstallExplorerSeparatorHook();
+        StartupTiming?.Mark("NavigationHooksInstalled");
 
         // A completed BrowseToIDList has installed the final view. ExplorerBrowser
         // has now restored any state held in the MultiExplorer property bag.
         if (TryGetCurrentFolderViewState(out ExplorerFolderViewState viewState))
             UpdateCurrentFolderViewState(viewState.ViewMode, viewState.IconSize);
+        StartupTiming?.Mark("FolderViewStateRead");
         ActivateShellView(takeFocus: false);
+        StartupTiming?.Mark("ShellViewActivated");
+        // Also reveal failed/empty navigations that did not create a shell view.
+        NotifyBrowserLayoutAvailable();
         ApplyTheme();
         if (succeeded)
+        {
+            // Restore selection state once the new view is ready, including the
+            // selection Windows restores on Back/Forward. Network idle polling
+            // deliberately avoids these Shell queries.
+            RequestSelectionSnapshotRefresh();
             PostToUi(() => NavigationChanged?.Invoke(this, EventArgs.Empty));
+        }
         if (isCurrentNetworkBrowse)
             PostToUi(() =>
             {
@@ -3658,21 +5022,24 @@ public sealed class ExplorerHost : Control, IMessageFilter
                         : NetworkPathStatus.Unavailable);
             });
         ReportInitialNavigationCompleted();
+        BrowserNavigationFinished?.Invoke(livePath, succeeded);
     }
 
-    internal void BrowserNavigationPending(IntPtr pidlFolder)
+    internal int BrowserNavigationPending(IntPtr pidlFolder)
     {
         _suppressedTypeHeaderMouseUpWindow = IntPtr.Zero;
         string? path = null;
         if (pidlFolder != IntPtr.Zero)
-        {
-            var buffer = new StringBuilder(32768);
-            if (NativeMethods.SHGetPathFromIDList(pidlFolder, buffer)
-                && buffer.Length > 0)
-                path = buffer.ToString();
-        }
+            path = ShellLocation.GetPath(pidlFolder);
+
+        if (TryOpenWebPage(path))
+            return unchecked((int)0x80004004); // Open HTTP(S) externally; retain the current Shell view.
+
+        if (TryRedirectNetworkShortcutNavigation(path))
+            return unchecked((int)0x80004004); // E_ABORT cancels this navigation.
 
         Volatile.Write(ref _pendingNavigationPath, path);
+        return 0;
     }
 
     private bool TryGetCurrentFolderViewState(out ExplorerFolderViewState state)
@@ -3736,9 +5103,21 @@ public sealed class ExplorerHost : Control, IMessageFilter
         _ => 16,
     };
 
+    private sealed record InitialNavigationRequest(string Path, int Generation);
+
     private void ReportInitialNavigationCompleted()
     {
         if (Interlocked.Exchange(ref _initialNavigationReported, 1) != 0) return;
+        if (Interlocked.Exchange(ref _deferredInitialNavigation, null) is { } request)
+        {
+            _browserThread?.Post(() =>
+            {
+                if (request.Generation != Volatile.Read(ref _networkProbeGeneration)
+                    || PathsReferToSameFolder(QueryLivePath(), request.Path)) return;
+                _currentPath = request.Path;
+                BrowseTo(request.Path);
+            });
+        }
         PostToUi(() => InitialNavigationCompleted?.Invoke(this, EventArgs.Empty));
     }
 
@@ -3782,10 +5161,7 @@ public sealed class ExplorerHost : Control, IMessageFilter
 
             try
             {
-                var sb = new StringBuilder(260);
-                return NativeMethods.SHGetPathFromIDList(pidl, sb) && sb.Length > 0
-                    ? sb.ToString()
-                    : null;
+                return ShellLocation.GetPath(pidl);
             }
             finally { NativeMethods.CoTaskMemFree(pidl); }
         }
@@ -3863,13 +5239,41 @@ public sealed class ExplorerHost : Control, IMessageFilter
     private static bool IsEditControl()
     {
         IntPtr focused = NativeMethods.GetFocus();
-        if (focused == IntPtr.Zero) return false;
+        return IsTextEditControl(focused);
+    }
+
+    internal static bool IsTextEditControl(IntPtr window)
+    {
+        if (window == IntPtr.Zero) return false;
         var sb = new StringBuilder(64);
-        NativeMethods.GetClassName(focused, sb, sb.Capacity);
+        NativeMethods.GetClassName(window, sb, sb.Capacity);
         string cls = sb.ToString();
         return cls.Equals("Edit",     StringComparison.OrdinalIgnoreCase)
             || cls.Equals("RichEdit", StringComparison.OrdinalIgnoreCase)
             || cls.StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool IsShellInlineEditorOpen(IntPtr messageWindow)
+    {
+        if (IsEditControl() || IsTextEditControl(messageWindow)) return true;
+
+        // Some network shell views leave focus on the list while the inline
+        // name editor is open. Check the editor itself before claiming Space.
+        IntPtr fileView = FindDescendant(Handle, "SHELLDLL_DefView");
+        return fileView != IntPtr.Zero && HasVisibleTextEditor(fileView);
+    }
+
+    private static bool HasVisibleTextEditor(IntPtr parent)
+    {
+        for (IntPtr child = NativeMethods.GetWindow(parent, GW_CHILD);
+             child != IntPtr.Zero;
+             child = NativeMethods.GetWindow(child, NativeMethods.GW_HWNDNEXT))
+        {
+            if (IsTextEditControl(child) && NativeMethods.IsWindowVisible(child)
+                || HasVisibleTextEditor(child))
+                return true;
+        }
+        return false;
     }
 
     // Returns true when hwnd is part of the file-list pane (under SHELLDLL_DefView).
@@ -3886,6 +5290,24 @@ public sealed class ExplorerHost : Control, IMessageFilter
                 return true;
         }
         return false;
+    }
+
+    // On some Shell builds keyboard focus moves to the shared DirectUIHWND
+    // after a tree click. That window is a sibling container of SHELLDLL_DefView,
+    // so the ordinary file-list ancestry check does not recognize it.
+    private bool IsInDeleteFallbackArea(IntPtr hwnd)
+    {
+        if (IsInNavigationPane(hwnd)) return false;
+        if (IsInFileListArea(hwnd)) return true;
+
+        if (hwnd == IntPtr.Zero || !NativeMethods.IsChild(Handle, hwnd))
+            return false;
+        var windowClass = new StringBuilder(64);
+        NativeMethods.GetClassName(hwnd, windowClass, windowClass.Capacity);
+        return windowClass.ToString().Equals("DirectUIHWND",
+                StringComparison.OrdinalIgnoreCase)
+            && (hwnd == _explorerSeparatorHook?.WindowHandle
+                || FindDescendant(hwnd, "SHELLDLL_DefView") != IntPtr.Zero);
     }
 
     // ── Navigation pane sync ─────────────────────────────────────────────────────
@@ -4333,7 +5755,12 @@ public sealed class ExplorerHost : Control, IMessageFilter
     {
         private const int WmNotify = 0x004E;
         private const int NmRightClick = -5;
+        private const int NmCustomDraw = -12;
+        private const uint ItemPrePaint = 0x00010001;
+        private const uint SelectedOrDisabled = 0x0001 | 0x0004;
+        private const uint ShellCompressedTextColor = 0x00FF0000; // Blue COLORREF.
         private ExplorerHost? _owner;
+        private readonly NavigationTreeKeyHook _treeKeyHook;
 
         internal IntPtr NotificationWindowHandle { get; }
         internal IntPtr TreeHandle { get; }
@@ -4354,23 +5781,30 @@ public sealed class ExplorerHost : Control, IMessageFilter
             NotificationWindowHandle = notificationWindow;
             TreeHandle = tree;
             AssignHandle(notificationWindow);
+            _treeKeyHook = new NavigationTreeKeyHook(owner, tree);
         }
 
         protected override void WndProc(ref Message message)
         {
             ExplorerHost? owner = _owner;
+            if (owner is not null && TryDeleteNavigationSelection(owner,
+                    ref message))
+                return;
+
             if (owner != null
                 && message.Msg == WmNotify
                 && message.LParam != IntPtr.Zero)
             {
                 var header = Marshal.PtrToStructure<NotifyHeader>(message.LParam);
                 if (header.WindowFrom == TreeHandle
-                    && header.Code == NmRightClick
-                    && owner.TryRequestNavigationContextMenu(
-                        Cursor.Position, allowSelectedFallback: false))
+                    && header.Code == NmRightClick)
                 {
-                    message.Result = (IntPtr)1;
-                    return;
+                    if (owner.TryRequestNavigationContextMenu(
+                            Cursor.Position, allowSelectedFallback: false))
+                    {
+                        message.Result = (IntPtr)1;
+                        return;
+                    }
                 }
             }
 
@@ -4388,6 +5822,42 @@ public sealed class ExplorerHost : Control, IMessageFilter
             }
 
             base.WndProc(ref message);
+
+            // Let the Shell identify compressed items and choose selection colours
+            // first. Replace its blue compressed label with the current palette;
+            // no filesystem or COM lookup belongs in the tree's paint callback.
+            if (owner is not null && message.Msg == WmNotify
+                && message.LParam != IntPtr.Zero)
+            {
+                var header = Marshal.PtrToStructure<NotifyHeader>(message.LParam);
+                if (header.WindowFrom == TreeHandle && header.Code == NmCustomDraw)
+                {
+                    var draw = Marshal.PtrToStructure<TreeCustomDraw>(message.LParam);
+                    if (draw.DrawStage == ItemPrePaint
+                        && (draw.ItemState & SelectedOrDisabled) == 0
+                        && draw.TextColor == ShellCompressedTextColor)
+                    {
+                        draw.TextColor = unchecked((uint)ColorTranslator.ToWin32(
+                            ThemeManager.CompressedItemText));
+                        Marshal.StructureToPtr(draw, message.LParam, fDeleteOld: false);
+                    }
+                }
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TreeCustomDraw
+        {
+            internal NotifyHeader Header;
+            internal uint DrawStage;
+            internal IntPtr DeviceContext;
+            internal NativeMethods.RECT Bounds;
+            internal nuint Item;
+            internal uint ItemState;
+            internal IntPtr ItemParameter;
+            internal uint TextColor;
+            internal uint TextBackgroundColor;
+            internal int Level;
         }
 
         public void Dispose()
@@ -4395,7 +5865,51 @@ public sealed class ExplorerHost : Control, IMessageFilter
             if (_owner == null) return;
 
             _owner = null;
+            _treeKeyHook.Dispose();
             ReleaseHandle();
+        }
+
+        private static bool TryDeleteNavigationSelection(
+            ExplorerHost owner, ref Message message)
+        {
+            if (message.Msg != WM_KEYDOWN
+                || message.WParam != (IntPtr)Keys.Delete
+                || ModifierKeys is not (Keys.None or Keys.Shift)
+                || IsEditControl())
+                return false;
+
+            owner.Delete(permanently: ModifierKeys == Keys.Shift,
+                fromNavigationTree: true);
+            message.Result = IntPtr.Zero;
+            return true;
+        }
+
+        private sealed class NavigationTreeKeyHook : NativeWindow, IDisposable
+        {
+            private ExplorerHost? _owner;
+
+            internal NavigationTreeKeyHook(ExplorerHost owner, IntPtr tree)
+            {
+                _owner = owner;
+                AssignHandle(tree);
+            }
+
+            protected override void WndProc(ref Message message)
+            {
+                if (_owner is { } owner
+                    && TryDeleteNavigationSelection(owner, ref message))
+                    return;
+
+                base.WndProc(ref message);
+            }
+
+            public void Dispose()
+            {
+                if (_owner is null) return;
+
+                _owner = null;
+                ReleaseHandle();
+            }
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -4453,7 +5967,8 @@ public sealed class ExplorerHost : Control, IMessageFilter
             {
                 Point screenLocation = GetContextMenuScreenLocation(
                     message.LParam, Cursor.Position);
-                if (owner.TryRequestFileContextMenu(screenLocation))
+                bool keyboardRequest = message.LParam.ToInt64() == -1;
+                if (owner.TryRequestFileContextMenu(screenLocation, keyboardRequest))
                 {
                     message.Result = IntPtr.Zero;
                     return;
@@ -4587,36 +6102,60 @@ public sealed class ExplorerHost : Control, IMessageFilter
 internal sealed class ShellFileDropTarget : NativeMethods.IDropTarget
 {
     private const short CfHDrop = 15;
-    private readonly Func<string> _getDestination;
+    private readonly Func<NativeMethods.POINTL, string> _getDestination;
     private readonly Func<string[], string, bool, bool> _startOperation;
+    private readonly Func<string, bool> _isOpenNetworkDestination;
+    private readonly Action<ArchiveDropEventArgs>? _archiveDrop;
+    private ArchiveDragSelection? _archiveSelection;
+    internal Func<string[], string, bool, bool> StartOperation => _startOperation;
     private string[]? _dragPaths;
+    private uint _allowedEffects;
 
     public ShellFileDropTarget(
-        Func<string> getDestination,
-        Func<string[], string, bool, bool> startOperation)
+        Func<NativeMethods.POINTL, string> getDestination,
+        Func<string[], string, bool, bool> startOperation,
+        Func<string, bool>? isOpenNetworkDestination = null,
+        Action<ArchiveDropEventArgs>? archiveDrop = null)
     {
+        ArgumentNullException.ThrowIfNull(getDestination);
+        ArgumentNullException.ThrowIfNull(startOperation);
         _getDestination = getDestination;
         _startOperation = startOperation;
+        _isOpenNetworkDestination = isOpenNetworkDestination ?? (_ => false);
+        _archiveDrop = archiveDrop;
     }
 
     public int DragEnter(
         System.Runtime.InteropServices.ComTypes.IDataObject dataObject,
         uint keyState, NativeMethods.POINTL point, ref uint effect)
     {
+        _archiveSelection = _archiveDrop is null ? null : ArchiveDragData.ReadNative(dataObject);
         _dragPaths = TryGetFileDropPaths(dataObject);
-        effect = ChooseEffect(effect, keyState, _dragPaths, _getDestination());
+        // Keep the source's allowed effects for the whole drag. Some Shell views
+        // pass our previous DROPEFFECT_NONE back on DragOver, so using the input
+        // value there would make a later valid folder permanently un-droppable.
+        _allowedEffects = effect;
+        string destination = _getDestination(point);
+        effect = _archiveSelection is not null
+            ? (uint)ArchiveDragData.ChooseEffect((DragDropEffects)_allowedEffects, (int)keyState, destination)
+            : ChooseEffect(_allowedEffects, keyState, _dragPaths, destination, _isOpenNetworkDestination(destination));
         return 0;
     }
 
     public int DragOver(uint keyState, NativeMethods.POINTL point, ref uint effect)
     {
-        effect = ChooseEffect(effect, keyState, _dragPaths, _getDestination());
+        string destination = _getDestination(point);
+        effect = _archiveSelection is not null
+            ? (uint)ArchiveDragData.ChooseEffect((DragDropEffects)_allowedEffects, (int)keyState, destination)
+            : ChooseEffect(_allowedEffects, keyState, _dragPaths, destination, _isOpenNetworkDestination(destination));
         return 0;
     }
 
     public int DragLeave()
     {
+        _archiveSelection = null;
         _dragPaths = null;
+        _allowedEffects = 0;
         return 0;
     }
 
@@ -4624,10 +6163,24 @@ internal sealed class ShellFileDropTarget : NativeMethods.IDropTarget
         System.Runtime.InteropServices.ComTypes.IDataObject dataObject,
         uint keyState, NativeMethods.POINTL point, ref uint effect)
     {
+        ArchiveDragSelection? selection = _archiveSelection
+            ?? (_archiveDrop is null ? null : ArchiveDragData.ReadNative(dataObject));
+        if (selection is not null)
+        {
+            string folder = _getDestination(point);
+            uint allowed = _allowedEffects == 0 ? effect : _allowedEffects;
+            effect = (uint)ArchiveDragData.ChooseEffect((DragDropEffects)allowed, (int)keyState, folder);
+            DragLeave();
+            if (effect != 0) _archiveDrop?.Invoke(new(selection, folder));
+            return 0;
+        }
         string[]? paths = _dragPaths ?? TryGetFileDropPaths(dataObject);
-        string destination = _getDestination();
-        uint chosen = ChooseEffect(effect, keyState, paths, destination);
+        string destination = _getDestination(point);
+        uint chosen = ChooseEffect(_allowedEffects != 0 ? _allowedEffects : effect,
+            keyState, paths, destination,
+            _isOpenNetworkDestination(destination));
         _dragPaths = null;
+        _allowedEffects = 0;
 
         if (paths is not { Length: > 0 } || chosen == NativeMethods.DROPEFFECT_NONE)
         {
@@ -4649,10 +6202,12 @@ internal sealed class ShellFileDropTarget : NativeMethods.IDropTarget
     }
 
     internal static uint ChooseEffect(
-        uint allowedEffects, uint keyState, string[]? paths, string destination)
+        uint allowedEffects, uint keyState, string[]? paths, string destination,
+        bool destinationIsOpenNetworkFolder = false)
     {
         if (paths is not { Length: > 0 }
-            || !Directory.Exists(destination)
+            || string.IsNullOrWhiteSpace(destination)
+            || !destinationIsOpenNetworkFolder && !Directory.Exists(destination)
             || (keyState & NativeMethods.MK_RBUTTON) != 0)
             return NativeMethods.DROPEFFECT_NONE;
 
@@ -4742,9 +6297,22 @@ internal sealed class BrowserSiteImpl : NativeMethods.IServiceProvider
 
     // Kept as a field so the object survives GC for the shell view's lifetime.
     private readonly FolderViewSettingsImpl _fvs = new FolderViewSettingsImpl();
+    private readonly ExplorerPaneVisibility _paneVisibility = new();
 
     public int QueryService(ref Guid guidService, ref Guid riid, out IntPtr ppvObject)
     {
+        if (guidService == ExplorerPaneVisibility.ServiceId)
+        {
+            IntPtr unknown = Marshal.GetIUnknownForObject(_paneVisibility);
+            try
+            {
+                return Marshal.QueryInterface(unknown, ref riid, out ppvObject);
+            }
+            finally
+            {
+                Marshal.Release(unknown);
+            }
+        }
         if (guidService == _sidFolderViewSettings && riid == _sidFolderViewSettings)
         {
             ppvObject = Marshal.GetComInterfaceForObject(
@@ -4793,12 +6361,24 @@ internal sealed class ExplorerBrowserEventsImpl : NativeMethods.IExplorerBrowser
         try
         {
             if (_owner.TryGetTarget(out ExplorerHost? owner))
-                owner.BrowserNavigationPending(pidlFolder);
+                return owner.BrowserNavigationPending(pidlFolder);
         }
         catch (Exception ex) { AppLog.Debug(ex, nameof(OnNavigationPending)); }
         return 0;
     }
-    public int OnViewCreated(IntPtr psv) => 0;
+    public int OnViewCreated(IntPtr psv)
+    {
+        try
+        {
+            if (_owner.TryGetTarget(out ExplorerHost? owner))
+            {
+                owner.StartupTiming?.Mark("ShellViewCreated");
+                owner.NotifyBrowserLayoutAvailable();
+            }
+        }
+        catch (Exception ex) { AppLog.Debug(ex, nameof(OnViewCreated)); }
+        return 0;
+    }
 
     public int OnNavigationComplete(IntPtr pidlFolder)
     {
@@ -4830,7 +6410,7 @@ internal sealed class ExplorerBrowserEventsImpl : NativeMethods.IExplorerBrowser
 internal sealed class FolderViewSettingsImpl : NativeMethods.IFolderViewSettings
 {
     private const int E_NOTIMPL = unchecked((int)0x80004001);
-    private static readonly Guid ItemNameDisplayFormatId =
+    private static readonly Guid StorageFormatId =
         new("B725F130-47EF-101A-A5F1-02608C9EEBAC");
 
     public int GetColumnPropertyList(ref Guid riid, out IntPtr ppv)
@@ -4864,16 +6444,16 @@ internal sealed class FolderViewSettingsImpl : NativeMethods.IFolderViewSettings
             return E_NOTIMPL;
         }
 
-        var nameAscending = new NativeMethods.SORTCOLUMN
+        var modifiedDescending = new NativeMethods.SORTCOLUMN
         {
             propkey = new NativeMethods.PROPERTYKEY
             {
-                fmtid = ItemNameDisplayFormatId,
-                pid = 10,
+                fmtid = StorageFormatId,
+                pid = 14, // System.DateModified
             },
-            direction = 1,
+            direction = -1,
         };
-        Marshal.StructureToPtr(nameAscending, rgSortColumns, fDeleteOld: false);
+        Marshal.StructureToPtr(modifiedDescending, rgSortColumns, fDeleteOld: false);
         cColumnsOut = 1;
         return 0;
     }

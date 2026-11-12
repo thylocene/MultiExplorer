@@ -40,6 +40,10 @@ internal sealed class BrowserThread : IDisposable
     private readonly Thread _thread;
     private readonly ManualResetEventSlim _ready = new(false);
     private readonly ConcurrentQueue<Action> _work = new();
+    private readonly object _workGate = new();
+    private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _nativeCleanup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _parentDetached = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
     /// Optional hook invoked on the browser thread for every message retrieved by
@@ -61,12 +65,15 @@ internal sealed class BrowserThread : IDisposable
     /// <summary>The Win32 id of the STA thread that owns the host window.</summary>
     public uint ThreadId => _threadId;
 
+    internal bool IsStopping => _disposed;
+    internal Task ParentDetached => _parentDetached.Task;
+
     /// <summary>
     /// Starts the thread and creates the host window as a child of
     /// <paramref name="parent"/> with the given initial client size. Blocks until
     /// the window exists (or startup fails).
     /// </summary>
-    public BrowserThread(IntPtr parent, int width, int height)
+    public BrowserThread(IntPtr parent, int width, int height, bool initiallyVisible = true)
     {
         EnsureClassRegistered();
 
@@ -87,8 +94,9 @@ internal sealed class BrowserThread : IDisposable
         // deadlock: CreateWindow sends synchronous parent notifications. Create
         // the window unparented on its STA first, then attach it after that STA's
         // message pump is available.
-        int childStyle = (int)(NativeMethods.WS_CHILD | NativeMethods.WS_VISIBLE
+        int childStyle = (int)(NativeMethods.WS_CHILD
             | NativeMethods.WS_CLIPCHILDREN | NativeMethods.WS_CLIPSIBLINGS);
+        if (initiallyVisible) childStyle |= (int)NativeMethods.WS_VISIBLE;
         NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_STYLE, childStyle);
         NativeMethods.SetParent(_hwnd, parent);
         NativeMethods.MoveWindow(_hwnd, 0, 0, Math.Max(1, width), Math.Max(1, height), true);
@@ -142,6 +150,7 @@ internal sealed class BrowserThread : IDisposable
         {
             _startupError = ex;
             _ready.Set();
+            _exited.TrySetResult();
             return;
         }
 
@@ -157,6 +166,10 @@ internal sealed class BrowserThread : IDisposable
                 continue;
             }
 
+            if (_disposed && msg.message is >= 0x0100 and <= 0x0109 or >= 0x0200 and <= 0x020E
+                or >= 0x00A0 and <= 0x00AD or >= 0x0240 and <= 0x024F)
+                continue;
+
             var hook = MessageHook;
             if (hook != null)
             {
@@ -169,23 +182,52 @@ internal sealed class BrowserThread : IDisposable
         }
 
         // Drain any final queued work before tearing down the apartment.
-        DrainWork();
+        DrainWork(drainAll: true);
 
-        if (_hwnd != IntPtr.Zero)
-        {
-            _hosts.TryRemove(_hwnd, out _);
-            NativeMethods.DestroyWindow(_hwnd);
-            _hwnd = IntPtr.Zero;
-        }
+        DestroyHostWindow();
+        // A native modal loop may have consumed WM_QUIT before the shutdown
+        // marker ran. Once its host is gone the parent no longer depends on it.
+        _nativeCleanup.TrySetResult();
         NativeMethods.OleUninitialize();
+        _exited.TrySetResult();
     }
 
-    private void DrainWork()
+    internal void DestroyHostWindow()
+    {
+        if (NativeMethods.GetCurrentThreadId() != _threadId)
+            throw new InvalidOperationException("The native host window must be destroyed on its owning STA.");
+        IntPtr window = _hwnd;
+        if (window == IntPtr.Zero) return;
+        _hosts.TryRemove(new KeyValuePair<IntPtr, BrowserThread>(window, this));
+        _hwnd = IntPtr.Zero;
+        NativeMethods.DestroyWindow(window);
+        _parentDetached.TrySetResult();
+    }
+
+    private void DetachHostWindow()
+    {
+        if (_hwnd != IntPtr.Zero)
+        {
+            NativeMethods.ShowWindow(_hwnd, NativeMethods.SW_HIDE);
+            NativeMethods.SetParent(_hwnd, IntPtr.Zero);
+            NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_STYLE,
+                unchecked((int)(NativeMethods.WS_POPUP | NativeMethods.WS_CLIPCHILDREN | NativeMethods.WS_CLIPSIBLINGS)));
+            if (NativeMethods.GetParent(_hwnd) != IntPtr.Zero)
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),
+                    "Could not detach the native browser before shutdown.");
+        }
+        _parentDetached.TrySetResult();
+    }
+
+    private void DrainWork(bool drainAll = false)
     {
         while (_work.TryDequeue(out Action? action))
         {
             try { action(); }
             catch (Exception ex) { AppLog.Debug(ex, nameof(BrowserThread), "Queued browser-thread work threw."); }
+            // Let Shell messages produced by this command run before accepting
+            // the next command; view-mode changes can rebuild their selection.
+            if (!drainAll) break;
         }
     }
 
@@ -212,8 +254,23 @@ internal sealed class BrowserThread : IDisposable
             catch (Exception ex) { captured = ex; }
             finally { done.Set(); }
         });
-        NativeMethods.PostMessageW(_hwnd, NativeMethods.WM_APP_INVOKE, IntPtr.Zero, IntPtr.Zero);
-        done.Wait();
+        WakePump();
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+        {
+            // Forced HWND destruction is synchronous. Keep its STA pumping COM
+            // and window callbacks while the browser releases its native child;
+            // a plain event wait can deadlock those callbacks against this UI.
+            Marshal.ThrowExceptionForHR(NativeMethods.OleInitialize(IntPtr.Zero));
+            try
+            {
+                IntPtr[] handles = [done.WaitHandle.SafeWaitHandle.DangerousGetHandle()];
+                const uint dispatchPendingMessagesAndCalls = 4 | 8 | 16;
+                Marshal.ThrowExceptionForHR(CoWaitForMultipleHandles(dispatchPendingMessagesAndCalls,
+                    uint.MaxValue, 1, handles, out _));
+            }
+            finally { NativeMethods.OleUninitialize(); }
+        }
+        else done.Wait();
 
         if (captured != null)
             throw new System.Reflection.TargetInvocationException(captured);
@@ -249,26 +306,29 @@ internal sealed class BrowserThread : IDisposable
 
         var completion = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        _work.Enqueue(() =>
+        lock (_workGate)
         {
-            if (cancellationToken.IsCancellationRequested)
+            if (_disposed) return;
+            _work.Enqueue(() =>
             {
-                completion.TrySetCanceled(cancellationToken);
-                return;
-            }
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    completion.TrySetCanceled(cancellationToken);
+                    return;
+                }
 
-            try
-            {
-                action();
-                completion.TrySetResult(true);
-            }
-            catch (Exception ex)
-            {
-                completion.TrySetException(ex);
-            }
-        });
-        NativeMethods.PostMessageW(
-            _hwnd, NativeMethods.WM_APP_INVOKE, IntPtr.Zero, IntPtr.Zero);
+                try
+                {
+                    action();
+                    completion.TrySetResult(true);
+                }
+                catch (Exception ex)
+                {
+                    completion.TrySetException(ex);
+                }
+            });
+            WakePump();
+        }
 
         await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -280,28 +340,79 @@ internal sealed class BrowserThread : IDisposable
     /// </summary>
     public void Post(Action action)
     {
-        if (_disposed) return;
-
-        _work.Enqueue(action);
-        NativeMethods.PostMessageW(_hwnd, NativeMethods.WM_APP_INVOKE, IntPtr.Zero, IntPtr.Zero);
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_workGate)
+        {
+            if (_disposed) return;
+            _work.Enqueue(action);
+            WakePump();
+        }
     }
 
-    public void Dispose()
+    private void WakePump()
     {
-        if (_disposed) return;
-        _disposed = true;
-
-        // Ask the pump to exit, then wait for the thread to unwind (window
-        // destruction + OleUninitialize happen on the thread it belongs to).
-        // Posting WM_QUIT to the thread queue makes GetMessage return 0.
-        if (_threadId != 0)
-            NativeMethods.PostThreadMessageW(_threadId, NativeMethods.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
-
-        if (_thread.IsAlive && !_thread.Join(TimeSpan.FromSeconds(5)))
-            AppLog.Debug(null, nameof(BrowserThread), "Browser thread did not exit within the timeout.");
-
-        _ready.Dispose();
+        // The parent HWND may already be gone during disposal. A thread message
+        // still lets its STA release COM objects and stop when the current call ends.
+        IntPtr window = _hwnd;
+        // PostMessage(NULL, ...) targets the caller's queue, rather than failing.
+        if (window == IntPtr.Zero
+            || !NativeMethods.PostMessageW(window, NativeMethods.WM_APP_INVOKE, IntPtr.Zero, IntPtr.Zero))
+            NativeMethods.PostThreadMessageW(_threadId, NativeMethods.WM_APP_INVOKE, IntPtr.Zero, IntPtr.Zero);
     }
+
+    internal Task ShutdownAsync(Action? cleanup = null, bool detachFromParent = false)
+    {
+        Action? stopInline = null;
+        lock (_workGate)
+        {
+            if (_disposed) return _nativeCleanup.Task;
+            _disposed = true;
+            MessageHook = null;
+            Action stop = () =>
+            {
+                try
+                {
+                    // Detach on its owning STA before calling Shell teardown:
+                    // notification deregistration can wait on Windows Explorer.
+                    // The UI parent can then close without destroying a busy child.
+                    if (detachFromParent) DetachHostWindow();
+                    cleanup?.Invoke();
+                    DestroyHostWindow();
+                    // The parent can now be disposed or recreated. OLE apartment
+                    // rundown may continue independently after all owned UI and
+                    // browser state has been released.
+                    _nativeCleanup.TrySetResult();
+                }
+                catch (Exception ex)
+                {
+                    _parentDetached.TrySetException(ex);
+                    _nativeCleanup.TrySetException(ex);
+                    throw;
+                }
+                finally
+                {
+                    NativeMethods.PostThreadMessageW(_threadId, NativeMethods.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+                }
+            };
+            // Once the host HWND is gone an OLE modal loop may ignore thread
+            // messages. Complete teardown inline when already on its owning STA.
+            if (NativeMethods.GetCurrentThreadId() == _threadId) stopInline = stop;
+            else
+            {
+                _work.Enqueue(stop);
+                WakePump();
+            }
+            _ready.Dispose();
+        }
+        stopInline?.Invoke();
+        return _nativeCleanup.Task;
+    }
+
+    public void Dispose() => _ = ShutdownAsync();
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern int CoWaitForMultipleHandles(uint flags, uint timeout, uint count,
+        IntPtr[] handles, out uint index);
 
     // ── Shared WndProc ──────────────────────────────────────────────────────────
     // The host window is a plain child container; the browser paints over it and

@@ -1,23 +1,35 @@
 MultiExplorer
-Author and Original Creator: D. Piscopo (dpiscoposter@gmail.com)
 
-Terms of Use and Public Domain Notice
+Third-party components retain their own licences. See ThirdPartyNotices.txt
+for their licences and notices, including the GPL-3.0-or-later QuickLook renderer
+and viewer host, and the MPL-2.0 LibreOffice engine distributed in BuiltInViewer.
 
-MultiExplorer is a dual-panel file management application dedicated to the
-public domain under the Creative Commons CC0 1.0 Universal Public Domain
-Dedication.
+Original Author: David Piscopo (dpiscoposter@gmail.com)
 
-You are free to use, copy, modify, distribute, publish, and create derivative
-works from this software for any purpose, including commercial use, without
-permission or licensing fees.
+Public Domain Dedication (CC0 1.0)
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL
-THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM
-THE USE OF THIS SOFTWARE.
+MultiExplorer is dedicated to the public domain under the Creative Commons CC0 1.0 Universal Public Domain Dedication.
 
-By installing or using MultiExplorer, you acknowledge and accept these terms.
--------------------------------------------------------------------------------
-Creative Commons CC0 1.0 Universal
+To the extent possible under law, the author has waived all copyright and related or neighboring rights to this software worldwide.
+
+You may use, copy, modify, distribute, publish, sublicense, sell, and create derivative works from this software for any purpose, including commercial purposes, without permission, attribution, or payment of royalties.
+
+A copy of the CC0 1.0 Universal Public Domain Dedication can be found at:
+
 https://creativecommons.org/publicdomain/zero/1.0/
+
+Disclaimer of Warranty and Liability
+
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND NON-INFRINGEMENT.
+
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+THE AUTHOR SHALL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, CONSEQUENTIAL, OR PUNITIVE DAMAGES, INCLUDING BUT NOT LIMITED TO LOSS OF DATA, LOSS OF PROFITS, BUSINESS INTERRUPTION, OR COMPUTER FAILURE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+Support
+
+The software is provided without any obligation for support, maintenance, updates, enhancements, or modifications.
+
+Acceptance
+
+By installing, copying, or using this software, you acknowledge that you have read and understood this notice.
