@@ -442,29 +442,20 @@ else {
 # ── 4. Locate signtool.exe ────────────────────────────────────────────────────
 Write-Host "`n>> Signing MSI..." -ForegroundColor Cyan
 
-$drives = @((Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType = 3' | ForEach-Object { Get-PSDrive -Name $_.DeviceID.TrimEnd(':') }).Root)
-foreach ($drive in $drives) {
-    $path = $drive + "\Program Files (x86)\Windows Kits\10\bin"
-    $signtool = Get-ChildItem $path -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
-                Where-Object { $_.DirectoryName -like "*x64*" } |
-                Sort-Object FullName -Descending |
-                Select-Object -First 1
+$signtool = $null
+foreach ($programFilesRoot in @(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Select-Object -Unique) {
+    if ([string]::IsNullOrWhiteSpace($programFilesRoot)) { continue }
+    $sdkBin = Join-Path $programFilesRoot 'Windows Kits\10\bin'
+    if (-not (Test-Path -LiteralPath $sdkBin -PathType Container)) { continue }
+    foreach ($sdk in Get-ChildItem -LiteralPath $sdkBin -Directory | Sort-Object Name -Descending) {
+        $toolPath = Join-Path $sdk.FullName 'x64\signtool.exe'
+        if (Test-Path -LiteralPath $toolPath -PathType Leaf) {
+            $signtool = Get-Item -LiteralPath $toolPath
+            break
+        }
+    }
     if ($signtool) { break }
 }
-
-# $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" `
-#                 -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
-#             Where-Object { $_.DirectoryName -like "*x64*" } |
-#             Sort-Object FullName -Descending |
-#             Select-Object -First 1
-
-# if (-not $signtool) {
-#     # Fall back to Program Files (arm64/x86 layouts vary on some machines)
-#     $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" `
-#                     -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
-#                 Sort-Object FullName -Descending |
-#                 Select-Object -First 1
-# }
 
 if (-not $signtool) {
     Write-Warning @"

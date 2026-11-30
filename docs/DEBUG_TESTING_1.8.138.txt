@@ -1,0 +1,81 @@
+MULTIEXPLORER 1.8.138 DEBUG TESTING
+16 November 2026
+
+Run from the complete standard Debug folder:
+C:\Projects\MultiExplorer\bin\Debug\net8.0-windows10.0.18362.0\MultiExplorer.exe
+
+VIEWER LOADING INDICATOR
+
+Replaced the small footer dots with a blue animated ring, 72 logical pixels
+across rather than 24. A larger loading caption sits beneath it. The loading
+group remains centred over the preview as the window is resized. The loading
+layer is a sibling above the renderer's surface; toggling it preserves the
+preview HWND and viewport dimensions. Header and navigation controls remain
+available. Completion, errors and closing stop the indicator as before.
+
+The Designer owns all layout and font initialization. Drawing reuses two pens;
+the timer sleeps when hidden/inactive. Pens, timer and the owned font are disposed.
+
+COPY-PREPARATION SPEED
+
+The user prefers elapsed time over lower memory allocation. Restored framework
+FileSystemInfo enumeration in preflight after the 1.8.137 compact-metadata path
+was measured about 21% slower in the earlier new-copy scan (2.75 vs 2.28 ms).
+Kept the empty-destination lookup shortcut, live transfer traversal, destination
+conflict metadata, cancellation, stream/link checks and replacement safeguards.
+The other performance changes and viewer functionality remain present.
+
+Repeated local component measurements compare saved 1.8.137 assemblies with
+1.8.138 on .NET 8.0.33. Each round uses five warmups and the median of 31 scans
+per scenario. The second round reverses version order. Each scenario has 5,000
+7-byte files. Setup and copying file contents are excluded.
+
+Scenario                         1.8.137 round 1/2       1.8.138 round 1/2
+New flat directory               3.7111 / 3.9884 ms      3.0678 / 3.0419 ms
+Merge with 5,000 conflicts       21.9907 / 22.0847 ms     24.2666 / 20.7376 ms
+New tree, 100 subfolders          7.7818 / 7.8647 ms      7.3192 / 7.5046 ms
+
+New flat-copy preparation was 17-24% faster in these rounds; new-tree preparation
+was about 5-6% faster. Conflict-heavy timing varied between rounds, so it does
+not establish a consistent change. Allocation increased, as expected when
+restoring the framework enumerator. These are local Debug preflight results,
+not application-wide or physical transfer-throughput measurements. The new
+fixture paths and sample count differ from the historical 1.8.137 report.
+
+VALIDATION
+
+- Standard Debug application build completed without compiler/analyzer warnings.
+- All 69 selected tests passed: viewer loading lifecycle, failure/retry and
+  closing; centred overlay placement and resizing at normal/minimum sizes;
+  stable preview HWND/viewport; copy preparation, cancellation, conflicts,
+  actual copying, replacement safety, folder finalization, operation host,
+  real Markdown renderer and Help checks. This was a selected regression run.
+- Layout tests use scale factors 1, 1.5, 2 and 2.5. Native PrintWindow captures
+  were inspected at those factors to verify the ring and caption. Physical
+  transitions between monitors were not exercised.
+- The WinForms DrawToBitmap helper paints overlapping children in an order
+  that hides this layer in its output; native window captures verify its
+  visible order. Automated tests also check sibling order and geometry.
+- Test data and diagnostics use a unique local temporary folder. No network
+  integration tests or new MSI build were performed.
+- The existing signed 1.8.136 MSI remains unchanged.
+- Source-transfer manifest refreshed; git diff --check passed.
+
+SUGGESTED HANDS-ON CHECKS
+
+- Open a large document and confirm the large ring appears in the centre.
+- Resize while loading; close and reopen; navigate between preview files.
+- Confirm the loading layer disappears when the preview is ready or fails.
+- Try ordinary new copies and merges using disposable local files.
+
+RAW EVIDENCE
+
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.CopySpeed.a4qrw1gq.m0f\viewer-centre-copy-speed-138.trx
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.CopySpeed.a4qrw1gq.m0f\baseline-137-measurements.json
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.CopySpeed.a4qrw1gq.m0f\updated-138-measurements.json
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.CopySpeed.a4qrw1gq.m0f\baseline-137-round2.json
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.CopySpeed.a4qrw1gq.m0f\updated-138-round2.json
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.CopySpeed.a4qrw1gq.m0f\viewer-loading-100.png
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.CopySpeed.a4qrw1gq.m0f\viewer-loading-150.png
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.CopySpeed.a4qrw1gq.m0f\viewer-loading-200.png
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.CopySpeed.a4qrw1gq.m0f\viewer-loading-250.png

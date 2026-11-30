@@ -9,6 +9,109 @@ namespace MultiExplorer.Tests;
 public sealed class ExplorerNavigationStartupTests(ITestOutputHelper output)
 {
     [Theory]
+    [InlineData(true, unchecked((int)0x80004005))]
+    [InlineData(false, unchecked((int)0x80004005))]
+    [InlineData(false, unchecked((int)0x80070005))]
+    public async Task RejectedInitialNavigation_ReportsCompletionWithoutWaitingForShellCallback(
+        bool parseFails, int browseResult)
+    {
+        DirectoryInfo folder = Directory.CreateTempSubdirectory("MultiExplorer.RejectedNavigation.");
+        try
+        {
+            await PanelInitialLoadingTests.RunOnStaAsync(async form =>
+            {
+                using var host = new ExplorerHost(folder.FullName) { Dock = DockStyle.Fill };
+                form.Controls.Add(host);
+                var browser = new NavigationResultProbe(browseResult);
+                var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                int completions = 0;
+                host.InitialNavigationCompleted += (_, _) =>
+                {
+                    completions++;
+                    completed.TrySetResult();
+                };
+                SetBrowser(host, browser);
+                try
+                {
+                    string path = parseFails ? Path.Combine(folder.FullName, "missing") : folder.FullName;
+                    Browse(host, path);
+                    await completed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                    Assert.Equal(parseFails ? 0 : 1, browser.BrowseCalls);
+                    Assert.Equal(1, completions);
+                    // A later callback for that same failure must not release
+                    // the serialized startup a second time.
+                    host.BrowserNavigationCompleted(succeeded: false);
+                    await Task.Yield();
+                    Assert.Equal(1, completions);
+                }
+                finally { SetBrowser(host, null); }
+            });
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task AcceptedInitialNavigation_WaitsForShellCallback()
+    {
+        DirectoryInfo folder = Directory.CreateTempSubdirectory("MultiExplorer.AcceptedNavigation.");
+        try
+        {
+            await PanelInitialLoadingTests.RunOnStaAsync(async form =>
+            {
+                using var host = new ExplorerHost(folder.FullName) { Dock = DockStyle.Fill };
+                form.Controls.Add(host);
+                var browser = new NavigationResultProbe(0);
+                var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                host.InitialNavigationCompleted += (_, _) => completed.TrySetResult();
+                SetBrowser(host, browser);
+                try
+                {
+                    Browse(host, folder.FullName);
+                    await Task.Yield();
+                    Assert.Equal(1, browser.BrowseCalls);
+                    Assert.False(completed.Task.IsCompleted);
+                    host.BrowserNavigationCompleted(succeeded: true);
+                    await completed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                }
+                finally { SetBrowser(host, null); }
+            });
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    private static void Browse(ExplorerHost host, string path) =>
+        typeof(ExplorerHost).GetMethod("BrowseTo", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(host, [path, 0u]);
+
+    private static void SetBrowser(ExplorerHost host, NativeMethods.IExplorerBrowser? browser) =>
+        typeof(ExplorerHost).GetField("_browser", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(host, browser);
+
+    private sealed class NavigationResultProbe(int browseResult) : NativeMethods.IExplorerBrowser
+    {
+        internal int BrowseCalls { get; private set; }
+        public int Initialize(IntPtr parent, ref NativeMethods.RECT bounds, ref NativeMethods.FOLDERSETTINGS settings) => 0;
+        public int Destroy() => 0;
+        public int SetRect(IntPtr placement, NativeMethods.RECT bounds) => 0;
+        public int SetPropertyBag(string name) => 0;
+        public int SetEmptyText(string text) => 0;
+        public int SetFolderSettings(ref NativeMethods.FOLDERSETTINGS settings) => 0;
+        public int Advise(IntPtr events, out uint cookie) { cookie = 0; return 0; }
+        public int Unadvise(uint cookie) => 0;
+        public int SetOptions(uint flags) => 0;
+        public int GetOptions(out uint flags) { flags = 0; return 0; }
+        public int BrowseToIDList(IntPtr id, uint flags) { BrowseCalls++; return browseResult; }
+        public int BrowseToObject(object item, uint flags) => 0;
+        public int FillFromObject(object item, int flags) => 0;
+        public int RemoveAll() => 0;
+        public int GetCurrentView(ref Guid id, out IntPtr view)
+        {
+            view = IntPtr.Zero;
+            return unchecked((int)0x80004005);
+        }
+    }
+
+    [Theory]
     [InlineData(ApplicationTheme.Light)]
     [InlineData(ApplicationTheme.Dark)]
     public async Task NavigationTree_StartupLayoutAndReadiness(ApplicationTheme theme)

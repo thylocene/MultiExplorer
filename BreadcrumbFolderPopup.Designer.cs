@@ -83,6 +83,7 @@ partial class BreadcrumbFolderPopup
         pnlLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52F));
         pnlLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         pnlLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
+        pnlLayout.Paint += new PaintEventHandler(pnlLayout_Paint);
         //
         // lblFilter
         //
@@ -172,7 +173,6 @@ partial class BreadcrumbFolderPopup
         lvwFolders.VirtualMode = true;
         lvwFolders.ClientSizeChanged += new EventHandler(lvwFolders_ClientSizeChanged);
         lvwFolders.DrawItem += new DrawListViewItemEventHandler(lvwFolders_DrawItem);
-        lvwFolders.DrawSubItem += new DrawListViewSubItemEventHandler(lvwFolders_DrawSubItem);
         lvwFolders.MouseDown += new MouseEventHandler(lvwFolders_MouseDown);
         lvwFolders.MouseClick += new MouseEventHandler(lvwFolders_MouseClick);
         lvwFolders.MouseMove += new MouseEventHandler(lvwFolders_MouseMove);
@@ -182,7 +182,7 @@ partial class BreadcrumbFolderPopup
         colFolder.Text = "Folder";
         colFolder.Width = 380;
         imlRowHeight.ColorDepth = ColorDepth.Depth32Bit;
-        imlRowHeight.ImageSize = new Size(1, 34);
+        imlRowHeight.ImageSize = new Size(1, 26);
         //
         // pnlFooter
         //

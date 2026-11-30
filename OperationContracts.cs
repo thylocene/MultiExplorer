@@ -40,6 +40,7 @@ internal sealed class FileOperationRequest
     public bool UseFastLocalMove { get; set; }
     public OperationWindowPlacement? WindowPlacement { get; set; }
     public ApplicationTheme Theme { get; set; } = ApplicationTheme.Light;
+    public bool SmoothScrollingEnabled { get; set; } = true;
     public DateTime CreatedUtc { get; set; }
 
     internal IEnumerable<FileOperationCopyItem> GetCopyItems() => CopyItems.Length > 0
@@ -106,6 +107,11 @@ internal sealed class FileOperationState
     public long Conflicts { get; set; }
     public CopyConflictChoice? ConflictChoice { get; set; }
     public bool UsedFastCopy { get; set; }
+    public int FastCopyFiles { get; set; }
+    public int ShellCopyItems { get; set; }
+    public double CopyPreparationMilliseconds { get; set; }
+    public double CopyTransferMilliseconds { get; set; }
+    public double CopyFinalizationMilliseconds { get; set; }
     public bool UsedFastMove { get; set; }
     public bool UsedFastDelete { get; set; }
     public int TotalItems { get; set; }
@@ -116,6 +122,8 @@ internal sealed class FileOperationState
     public ulong WorkCompleted { get; set; }
     public ulong TotalBytes { get; set; }
     public ulong BytesCompleted { get; set; }
+    public bool ByteProgressIsEstimated { get; set; } = true;
+    public long ProgressTimestampMilliseconds { get; set; }
     public string? SourceDisplayName { get; set; }
     public string? DestinationDisplayName { get; set; }
     public string? DestinationPath { get; set; }
@@ -238,7 +246,8 @@ internal static class ShellFileOperationOptions
         FileOperationKind kind,
         bool showNativeProgressDialog,
         bool replaceExistingFiles = false,
-        bool keepBoth = false)
+        bool keepBoth = false,
+        bool allowUndo = true)
     {
         uint flags = FofNoConfirmMkdir;
         if (!showNativeProgressDialog)
@@ -252,7 +261,7 @@ internal static class ShellFileOperationOptions
             flags |= FofNoConfirmation;
         if (kind == FileOperationKind.Copy && keepBoth)
             flags |= FofRenameOnCollision | FofxPreserveFileExtensions | FofNoConfirmation;
-        if (kind != FileOperationKind.DeletePermanently)
+        if (allowUndo && kind != FileOperationKind.DeletePermanently)
             flags |= FofAllowUndo | FofxAddUndoRecord;
         if (kind == FileOperationKind.Delete)
             flags |= FofxRecycleOnDelete;
@@ -431,37 +440,6 @@ internal static class OperationProgressMath
         return state.TotalWork - state.WorkCompleted;
     }
 
-    internal static double[] SmoothSamples(
-        IReadOnlyList<double> samples,
-        int radius)
-    {
-        ArgumentNullException.ThrowIfNull(samples);
-        ArgumentOutOfRangeException.ThrowIfNegative(radius);
-
-        var smoothed = new double[samples.Count];
-        for (int index = 0; index < samples.Count; index++)
-        {
-            int firstSample = Math.Max(0, index - radius);
-            int lastSample = Math.Min(samples.Count - 1, index + radius);
-            double weightedTotal = 0;
-            int totalWeight = 0;
-            for (int sampleIndex = firstSample;
-                 sampleIndex <= lastSample;
-                 sampleIndex++)
-            {
-                int weight = radius + 1 - Math.Abs(sampleIndex - index);
-                weightedTotal += samples[sampleIndex] * weight;
-                totalWeight += weight;
-            }
-
-            smoothed[index] = totalWeight == 0
-                ? samples[index]
-                : weightedTotal / totalWeight;
-        }
-
-        return smoothed;
-    }
-
     internal static int CalculatePercentage(FileOperationState state)
         => (int)Math.Round(CalculatePrecisePercentage(state));
 
@@ -502,6 +480,7 @@ internal static class OperationProgressMath
         if (totalWork == 0)
             return;
 
+        state.ByteProgressIsEstimated = true;
         workCompleted = Math.Min(workCompleted, totalWork);
         double nextRatio = (double)workCompleted / totalWork;
         double currentRatio = state.TotalWork > 0
@@ -559,12 +538,7 @@ internal sealed class OperationRateAverage
         }
 
         _samples.Add(new RateSample(timestampMilliseconds, cumulativeWork));
-        long cutoff = timestampMilliseconds - _windowMilliseconds;
-        while (_samples.Count > 2
-               && _samples[0].TimestampMilliseconds < cutoff)
-            _samples.RemoveAt(0);
-
-        return CalculateRate();
+        return GetRate(timestampMilliseconds);
     }
 
     internal void Reset()
@@ -573,19 +547,46 @@ internal sealed class OperationRateAverage
         _hasProgress = false;
     }
 
-    private double? CalculateRate()
+    private double? CalculateRate() => _samples.Count == 0
+        ? null : GetRate(_samples[^1].TimestampMilliseconds);
+
+    internal double? GetRate(long timestampMilliseconds, long minimumElapsedMilliseconds = 0)
     {
-        if (!_hasProgress || _samples.Count < 2)
+        ArgumentOutOfRangeException.ThrowIfNegative(timestampMilliseconds);
+        ArgumentOutOfRangeException.ThrowIfNegative(minimumElapsedMilliseconds);
+        if (_samples.Count < 2)
+            return null;
+
+        RateSample last = _samples[^1];
+        timestampMilliseconds = Math.Max(timestampMilliseconds, last.TimestampMilliseconds);
+        long cutoff = timestampMilliseconds - _windowMilliseconds;
+        // Retain the observation before the window boundary so irregular
+        // reports do not shorten the window and exaggerate a recent burst.
+        while (_samples.Count > 2 && _samples[1].TimestampMilliseconds <= cutoff)
+            _samples.RemoveAt(0);
+        if (!_hasProgress)
             return null;
 
         RateSample first = _samples[0];
-        RateSample last = _samples[^1];
-        long elapsedMilliseconds = last.TimestampMilliseconds
-            - first.TimestampMilliseconds;
-        if (elapsedMilliseconds <= 0)
+        long start = Math.Max(first.TimestampMilliseconds, cutoff);
+        long elapsedMilliseconds = timestampMilliseconds - start;
+        if (elapsedMilliseconds <= 0 || elapsedMilliseconds < minimumElapsedMilliseconds)
             return null;
 
-        return Math.Max(0, last.CumulativeWork - first.CumulativeWork)
+        double startingWork = first.CumulativeWork;
+        if (start >= last.TimestampMilliseconds)
+            startingWork = last.CumulativeWork;
+        else if (start > first.TimestampMilliseconds)
+        {
+            RateSample next = _samples[1];
+            double fraction = (double)(start - first.TimestampMilliseconds)
+                / (next.TimestampMilliseconds - first.TimestampMilliseconds);
+            startingWork += (next.CumulativeWork - first.CumulativeWork) * fraction;
+        }
+
+        // Treat time since the last worker report as idle. Querying a stale
+        // snapshot must not hold the last nonzero speed indefinitely.
+        return Math.Max(0, last.CumulativeWork - startingWork)
             * 1000 / elapsedMilliseconds;
     }
 
@@ -660,6 +661,7 @@ internal static class FileOperationStore
     internal static void WriteState(FileOperationState state)
     {
         ArgumentNullException.ThrowIfNull(state);
+        state.ProgressTimestampMilliseconds = Environment.TickCount64;
         Directory.CreateDirectory(DirectoryPath);
         string path = StatePath(state.Id);
         for (int attempt = 0; attempt < StateWriteAttempts; attempt++)

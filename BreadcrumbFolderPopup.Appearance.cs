@@ -1,10 +1,13 @@
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 
 namespace MultiExplorer;
 
 internal sealed partial class BreadcrumbFolderPopup
 {
     private Bitmap? _rowHeightSpacer;
+    private Bitmap? _folderIcon;
+    private int _folderIconSize;
     private bool _appearanceReady;
     private int _hoveredFolderIndex = -1;
     private float AppearanceScale => DeviceDpi / 96F * Math.Max(1F, Font.SizeInPoints / 10F);
@@ -14,8 +17,15 @@ internal sealed partial class BreadcrumbFolderPopup
     private void UpdateAppearanceMetrics()
     {
         if (!_appearanceReady || _closing) return;
-        int height = Math.Clamp(Math.Max(AppearancePixels(34),
-            lvwFolders.Font.Height + AppearancePixels(12)), 1, 256);
+        int iconSize = AppearancePixels(16);
+        if (_folderIconSize != iconSize)
+        {
+            _folderIcon?.Dispose();
+            _folderIcon = LoadFolderIcon(iconSize);
+            _folderIconSize = iconSize;
+        }
+        int height = Math.Clamp(Math.Max(AppearancePixels(26),
+            lvwFolders.Font.Height + AppearancePixels(6)), 1, 256);
         if (imlRowHeight.ImageSize.Height != height || _rowHeightSpacer is null)
         {
             imlRowHeight.Images.Clear();
@@ -49,7 +59,11 @@ internal sealed partial class BreadcrumbFolderPopup
         UpdatePopupRegion();
     }
 
-    private void DisposeAppearanceResources() => _rowHeightSpacer?.Dispose();
+    private void DisposeAppearanceResources()
+    {
+        _rowHeightSpacer?.Dispose();
+        _folderIcon?.Dispose();
+    }
 
     private void SearchFocusChanged(object? sender, EventArgs e)
     {
@@ -100,58 +114,60 @@ internal sealed partial class BreadcrumbFolderPopup
 
     private void lvwFolders_DrawItem(object? sender, DrawListViewItemEventArgs e)
     {
-        using var brush = new SolidBrush(ThemeManager.Surface);
-        e.Graphics.FillRectangle(brush, new Rectangle(0, e.Bounds.Top,
-            lvwFolders.ClientSize.Width, e.Bounds.Height));
-    }
-
-    private void lvwFolders_DrawSubItem(object? sender, DrawListViewSubItemEventArgs e)
-    {
-        if (e.ColumnIndex != 0 || e.Item is not { } item) return;
+        ListViewItem item = e.Item;
         bool selected = item.Selected;
         bool hovered = item.Index == _hoveredFolderIndex;
-        var row = Rectangle.Inflate(e.Bounds, -AppearancePixels(2), -AppearancePixels(3));
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        if (selected || hovered)
-        {
-            using GraphicsPath path = CreateSoftRectangle(row, AppearancePixels(6));
-            using var fill = new SolidBrush(selected ? ThemeManager.AccentHover : ThemeManager.MenuHighlight);
-            e.Graphics.FillPath(fill, path);
-            if (selected && lvwFolders.Focused)
-            {
-                using var border = new Pen(Color.FromArgb(150, ThemeManager.AccentText));
-                e.Graphics.DrawPath(border, path);
-            }
-        }
-        int iconSize = AppearancePixels(18);
+        using var fill = new SolidBrush(selected ? ThemeManager.ActiveSelection
+            : hovered ? ThemeManager.MenuHighlight : ThemeManager.Surface);
+        e.Graphics.FillRectangle(fill, new Rectangle(0, e.Bounds.Top,
+            lvwFolders.ClientSize.Width, e.Bounds.Height));
+        int iconSize = AppearancePixels(16);
         var icon = new Rectangle(e.Bounds.Left + AppearancePixels(12),
             e.Bounds.Top + (e.Bounds.Height - iconSize) / 2, iconSize, iconSize);
-        DrawFolderGlyph(e.Graphics, icon);
+        if (_folderIcon is not null)
+        {
+            e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            e.Graphics.DrawImage(_folderIcon, icon);
+        }
         int textLeft = icon.Right + AppearancePixels(10);
         var text = new Rectangle(textLeft, e.Bounds.Top,
             Math.Max(1, e.Bounds.Right - AppearancePixels(10) - textLeft), e.Bounds.Height);
         TextRenderer.DrawText(e.Graphics, item.Text, lvwFolders.Font, text,
-            ThemeManager.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter
+            selected ? ThemeManager.ActiveSelectionText : ThemeManager.Text,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis
                 | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
     }
 
-    private static void DrawFolderGlyph(Graphics graphics, Rectangle bounds)
+    private static Bitmap? LoadFolderIcon(int pixelSize)
     {
-        float x = bounds.Left, y = bounds.Top, unit = bounds.Width / 18F;
-        using var back = new SolidBrush(ThemeManager.IsDark
-            ? Color.FromArgb(100, 155, 195) : Color.FromArgb(86, 151, 203));
-        using var front = new SolidBrush(ThemeManager.DetailsFolderIcon);
-        using var tab = new GraphicsPath();
-        tab.AddPolygon([
-            new PointF(x, y + 3F * unit), new PointF(x + 6F * unit, y + 3F * unit),
-            new PointF(x + 8F * unit, y + 5F * unit), new PointF(x + 17F * unit, y + 5F * unit),
-            new PointF(x + 17F * unit, y + 15F * unit), new PointF(x, y + 15F * unit),
-        ]);
-        graphics.FillPath(back, tab);
-        using GraphicsPath body = CreateSoftRectangle(new RectangleF(x, y + 6F * unit,
-            18F * unit, 10F * unit), 1.5F * unit);
-        graphics.FillPath(front, body);
+        var info = new NativeMethods.SHFILEINFOW();
+        try
+        {
+            // A generic directory avoids opening folders or invoking per-path
+            // icon handlers while still using Explorer's actual, untinted icon.
+            uint flags = NativeMethods.SHGFI_ICON | NativeMethods.SHGFI_USEFILEATTRIBUTES;
+            if (pixelSize <= 16) flags |= NativeMethods.SHGFI_SMALLICON;
+            if (NativeMethods.SHGetFileInfoW("folder", NativeMethods.FILE_ATTRIBUTE_DIRECTORY,
+                    ref info, (uint)Marshal.SizeOf<NativeMethods.SHFILEINFOW>(), flags) == IntPtr.Zero
+                || info.hIcon == IntPtr.Zero)
+            {
+                AppLog.Warn(null, nameof(BreadcrumbFolderPopup), "Windows did not return its standard folder icon.");
+                return null;
+            }
+            using Icon icon = Icon.FromHandle(info.hIcon);
+            return icon.ToBitmap();
+        }
+        catch (Exception ex) when (ex is ArgumentException or ExternalException)
+        {
+            AppLog.Warn(ex, nameof(BreadcrumbFolderPopup), "Could not load the Windows folder icon.");
+            return null;
+        }
+        finally
+        {
+            if (info.hIcon != IntPtr.Zero) NativeMethods.DestroyIcon(info.hIcon);
+        }
     }
 
     private void lvwFolders_MouseMove(object? sender, MouseEventArgs e)
@@ -185,5 +201,50 @@ internal sealed partial class BreadcrumbFolderPopup
     private sealed class FolderListView : ListView
     {
         internal FolderListView() => DoubleBuffered = true;
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == 0x204E /* WM_REFLECT_NOTIFY */ && message.LParam != IntPtr.Zero
+                && Marshal.PtrToStructure<NotificationHeader>(message.LParam).Code == -12 /* NM_CUSTOMDRAW */)
+            {
+                var draw = Marshal.PtrToStructure<FolderCustomDraw>(message.LParam);
+                if (draw.Header.Code == -12 /* NM_CUSTOMDRAW */
+                    && draw.Stage == 0x00010001 /* CDDS_ITEMPREPAINT */
+                    && draw.DeviceContext != IntPtr.Zero && draw.Item < (nuint)VirtualListSize)
+                {
+                    int index = (int)draw.Item;
+                    using Graphics graphics = Graphics.FromHdc(draw.DeviceContext);
+                    // Details views can supply an empty custom-draw rectangle.
+                    // Use the same native row geometry as scrolling/hit testing.
+                    OnDrawItem(new DrawListViewItemEventArgs(graphics, Items[index],
+                        GetItemRect(index), index, (ListViewItemStates)draw.ItemState));
+                    // We painted the entire row. Prevent the themed list from
+                    // adding its own selection background and focus outline.
+                    message.Result = (IntPtr)0x0004; // CDRF_SKIPDEFAULT
+                    return;
+                }
+            }
+            base.WndProc(ref message);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NotificationHeader
+        {
+            internal IntPtr Window;
+            internal nuint Id;
+            internal int Code;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FolderCustomDraw
+        {
+            internal NotificationHeader Header;
+            internal uint Stage;
+            internal IntPtr DeviceContext;
+            internal NativeMethods.RECT Bounds;
+            internal nuint Item;
+            internal uint ItemState;
+            internal IntPtr ItemParameter;
+        }
     }
 }

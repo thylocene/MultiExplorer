@@ -8,6 +8,23 @@ namespace MultiExplorer.Tests;
 public sealed class OperationPerformanceGraphTests
 {
     [Fact]
+    public Task HiddenAndPausedGraphsStopTheirTimerAsync() => OnStaAsync(() =>
+    {
+        using var graph = new Host.OperationPerformanceGraph();
+        _ = graph.Handle;
+        var timer = (System.Windows.Forms.Timer)typeof(Host.OperationPerformanceGraph)
+            .GetField("_animationTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(graph)!;
+        Assert.True(timer.Enabled);
+        graph.SetPaused(true);
+        Assert.False(timer.Enabled);
+        graph.Visible = false;
+        graph.SetPaused(false);
+        Assert.False(timer.Enabled);
+        graph.Visible = true;
+        Assert.True(timer.Enabled);
+    });
+
+    [Fact]
     public Task ProgressUpdate_DoesNotJumpThePaintedEdgeAsync() => OnStaAsync(() =>
     {
         using var graph = new Host.OperationPerformanceGraph { Size = new Size(643, 123) };

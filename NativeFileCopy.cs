@@ -94,7 +94,7 @@ internal static class NativeFileCopy
             }
             if (temporary is null) return;
             if (cancellationRequested()) throw new OperationCanceledException();
-            File.Move(temporary, destination, overwrite: true);
+            CommitReplacement(temporary, destination);
         }
         finally
         {
@@ -115,6 +115,74 @@ internal static class NativeFileCopy
                     System.Diagnostics.Trace.TraceWarning($"Could not remove incomplete copy '{temporary}': {ex.Message}");
                 }
             }
+        }
+    }
+
+    internal static void CommitReplacement(string temporary, string destination, string? recoveryPath = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(temporary);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        // Retain the destination's DACL and compression, and keep its previous
+        // contents recoverable until every part of the replacement succeeds.
+        // ReplaceFile cannot rename a read-only replacement. Temporarily clear
+        // that bit on our staging file and restore it on the completed copy.
+        FileAttributes replacementAttributes = File.GetAttributes(temporary);
+        if ((replacementAttributes & FileAttributes.ReadOnly) != 0)
+            File.SetAttributes(temporary, replacementAttributes & ~FileAttributes.ReadOnly);
+        string recovery = recoveryPath ?? temporary + ".recovery";
+        bool committed = false;
+        try
+        {
+            try
+            {
+                File.Replace(temporary, destination, recovery);
+            }
+            catch (FileNotFoundException) when (File.Exists(temporary) && !Path.Exists(destination))
+            {
+                // Never overwrite a new arrival after the reviewed file vanished.
+                File.Move(temporary, destination, overwrite: false);
+            }
+            File.SetAttributes(destination, replacementAttributes);
+            committed = true;
+        }
+        catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException)
+            && File.Exists(recovery))
+        {
+            throw new IOException($"The replacement could not be completed. The previous destination was kept at '{recovery}'.", ex);
+        }
+        finally
+        {
+            if (committed && File.Exists(recovery))
+            {
+                try { File.Delete(recovery); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.TraceWarning($"Could not remove completed-copy backup '{recovery}': {ex.Message}");
+                }
+            }
+        }
+    }
+
+    internal static void MatchReplacementCompression(string destination, string staged)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        ArgumentException.ThrowIfNullOrWhiteSpace(staged);
+        FileAttributes targetAttributes;
+        try { targetAttributes = File.GetAttributes(destination); }
+        catch (FileNotFoundException) { return; }
+        bool compressed = (targetAttributes & FileAttributes.Compressed) != 0;
+        FileAttributes stagedAttributes = File.GetAttributes(staged);
+        if (compressed == ((stagedAttributes & FileAttributes.Compressed) != 0)) return;
+        bool readOnly = (stagedAttributes & FileAttributes.ReadOnly) != 0;
+        if (readOnly) File.SetAttributes(staged, stagedAttributes & ~FileAttributes.ReadOnly);
+        try
+        {
+            using SafeFileHandle handle = File.OpenHandle(staged, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+            SetCompression(handle, compressed, destination);
+        }
+        finally
+        {
+            if (readOnly) File.SetAttributes(staged, File.GetAttributes(staged) | FileAttributes.ReadOnly);
         }
     }
 
@@ -167,17 +235,22 @@ internal static class NativeFileCopy
             FileAccess.ReadWrite, FileShare.ReadWrite);
         try
         {
-            ushort format = compressed ? (ushort)1 : (ushort)0; // DEFAULT / NONE
-            if (!DeviceIoControl(handle, FsctlSetCompression, in format, sizeof(ushort),
-                IntPtr.Zero, 0, out _, IntPtr.Zero))
-            {
-                int error = Marshal.GetLastWin32Error();
-                throw new IOException($"Could not preserve compression for '{destination}': {new Win32Exception(error).Message}",
-                    unchecked((int)(0x80070000u | (uint)error)));
-            }
+            SetCompression(handle, compressed, destination);
             return handle;
         }
         catch { handle.Dispose(); throw; }
+    }
+
+    private static void SetCompression(SafeFileHandle handle, bool compressed, string destination)
+    {
+        ushort format = compressed ? (ushort)1 : (ushort)0; // DEFAULT / NONE
+        if (!DeviceIoControl(handle, FsctlSetCompression, in format, sizeof(ushort),
+            IntPtr.Zero, 0, out _, IntPtr.Zero))
+        {
+            int error = Marshal.GetLastWin32Error();
+            throw new IOException($"Could not preserve compression for '{destination}': {new Win32Exception(error).Message}",
+                unchecked((int)(0x80070000u | (uint)error)));
+        }
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]

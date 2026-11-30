@@ -23,6 +23,10 @@ findings, measured performance and subsequent 1.8.79 fixes for findings 1–4.
 Two independent explorer panels sit side-by-side, separated by a draggable splitter. Each panel is
 backed by a native Windows Shell view, preserving File Explorer navigation, shell extensions,
 thumbnails, file icons, and context menus.  
+
+Fluent Polish uses calm light and dark surfaces, neutral tabs and a blue active-pane indicator.
+Each pane keeps its own tabs, command bar, address bar and navigation. Soft file selections retain
+readable text, with a quieter neutral selection in the inactive pane. Compact view remains available.
 By default, main file lists start with **Date modified** sorted newest first, with folders above
 files. Column headers change the sort column or direction. Breadcrumb subfolder menus retain
 alphabetical ordering.
@@ -169,13 +173,22 @@ and replacement files use the same fast pipeline without changing folder compres
 default. Turn it off to use Windows copying for compressed destinations; ordinary fast copying
 can stay enabled. Saving applies to new copies without restarting and preserves running copies'
 original choice. The child switch remembers its choice while the master fast-copy switch is off. Compressed
-source items continue through Windows copying. Windows handles unsupported items and filesystem
-capabilities. Replacements are staged beside the destination; cancelling or failing the current
-replacement keeps the previous destination file. Fast copies have no Windows Undo.
+source items continue through Windows copying. In mixed eligible batches, ordinary neighbours use
+fast copying while special items or subtrees use Windows, with one combined progress record.
+Small and large files share the existing worker limits without large-file waits occupying small-file
+workers. Mixed copies have no Windows Undo record. Windows handles unsupported items and filesystem
+capabilities. Native and mixed-operation Shell replacements are staged beside the destination;
+cancelling or failing an in-progress transfer keeps the previous destination file. Files inside
+merged special folders receive the same protection. Commit errors retain a recovery copy when
+needed and identify its path. Shell error prompts belong to the progress window. Fast copies
+have no Windows Undo.
 
 Version 1.8.120 reduces Keep both preparation work for repeated original names and avoids redundant
 path lookups in stream-policy checks. The [copy tuning results](docs/COPY_TUNING_2026-11-10.md)
 record verified local measurements, retained transfer limits and validation scope.
+
+The [1.8.164 mixed-copy measurements](docs/COPY_ROUTING_2026-11-24.md) compare the saved copy
+helper with the Debug update, including ordinary-file controls and the limits of the measured gains.
 
 **Use fast same-drive moves (Windows Undo unavailable)** is off by default. Eligible moves use
 renames on the same local fixed drive. Conflicts, folder merges, special items, network locations
@@ -383,6 +396,24 @@ move; Escape cancels it.
 View modes and icon sizes are remembered per folder. Main file lists initially sort by Date modified
 descending with folders first; headers can change sorting.
 
+Recent local folders can reuse their prepared rows, sort order and column widths while their
+snapshots remain valid. First visits and changed folders still require reading their contents.
+The recent-folder budget is twelve folders and 400,000 prepared entries per pane, with a bounded
+inactive snapshot budget. Large grouped and checkbox lists also create native rows on demand;
+group headings are visual rows and are excluded from file selections and operations.
+When a different folder needs preparation, Details retains a captured viewport until the new
+contents are ready, followed by a short reveal. Files from that captured frame cannot be selected
+or activated. Clicking, typing or scrolling ends the reveal immediately. The animation follows
+the Smooth scrolling setting. Returning from a large folder to a small one reuses the virtual
+list and graphics surface, avoiding repeated window recreation.
+
+Mouse-wheel movement eases into place in file lists, navigation trees, overflowing tabs and
+breadcrumbs, text views, grids and scrolling dialogs. The ungrouped DirectX Details view uses pixel
+motion between rows. Standard controls retain their row or line increments, and native view modes
+and preview engines retain their own scrolling capabilities. **Smooth scrolling** in Settings →
+Appearance is enabled by default independently of Windows animations. High contrast uses direct
+scrolling. Keyboard navigation, scrollbar dragging and zoom gestures retain their direct behavior.
+
 **Settings → Appearance → Use DirectX rendering for the file list (GPU-accelerated rows)** enables
 DirectX 11 row drawing. It is off by default. Headers, scrollbars, selection and menus keep their
 behavior; standard drawing is used if the graphics device cannot be used. Initial startup rows are
@@ -395,7 +426,10 @@ These display options apply only to the active tab. Each tab retains its own cho
 lifetime of the current MultiExplorer instance; changing them does not alter another tab, the other
 pane, or Windows File Explorer:
 
-- **Navigation pane**: left-side folder tree
+- **Navigation pane (Ctrl+B)**: show or hide the active explorer's left-side folder tree.
+  Click inside the left or right explorer to choose which side Ctrl+B affects.
+  **Ctrl+Shift+B** toggles the navigation panes on both sides together: if either
+  is open, both collapse; press again to restore both. Inactive tabs keep their state.
 - **Compact view**: reduced row height in Details mode
 - **Item check boxes**: selection checkboxes on every item
 - **File name extensions**: show/hide file extensions
@@ -518,6 +552,8 @@ system tray rather than exiting. The tray icon provides:
 | **F1**                                    | Open MultiExplorer Help                                                            |
 | **Ctrl+Q**                                | Exit MultiExplorer                                                                 |
 | **Ctrl+P**                                | Show or hide the preview pane in the active file pane                              |
+| **Ctrl+B**                                | Show or hide the navigation pane in the active explorer                            |
+| **Ctrl+Shift+B**                          | Show or hide the navigation panes on both sides together                           |
 | **Ctrl+,**                                | Open MultiExplorer Settings                                                        |
 | **Ctrl+Shift+N**                          | Create a new folder                                                                |
 | **Ctrl+N / Ctrl+T**                       | Open a new tab in the active pane                                                  |
@@ -704,6 +740,7 @@ and table checks remain enabled.
 | `QuickLookEnabled`                           | bool       | `false`    | Legacy QuickLook preference, used when FileViewer is not configured                    |
 | `ApplicationTheme`                           | string     | `"Light"`  | Selected `Light` or `Dark` application appearance                                      |
 | `UseDirect3DRendering`                       | bool       | `false`    | Draw Details rows with DirectX 11                                                      |
+| `SmoothScrollingEnabled`                    | bool       | `true`     | Ease mouse-wheel scrolling in supported controls; independent of Windows animations     |
 | `UseFastLocalCopy`                           | bool       | `true`     | Fast supported local/network copies without Windows Undo                               |
 | `UseFastLocalMove`                           | bool       | `false`    | Fast supported same-drive moves without Windows Undo                                   |
 | `BrowseArchivesAsFolders`                    | bool       | `false`    | Browse supported archives in tabs                                                      |

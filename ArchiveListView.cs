@@ -68,7 +68,7 @@ internal sealed class ArchiveListView : ListView
             HorizontalAlignment.Center => TextFormatFlags.HorizontalCenter,
             _ => TextFormatFlags.Left,
         };
-        TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? string.Empty, Font, text, ThemeManager.Text,
+        TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? string.Empty, Font, text, ThemeManager.MutedText,
             alignment | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
@@ -87,7 +87,7 @@ internal sealed class ArchiveListView : ListView
         if (e.Item is not { } item || e.SubItem is not { } subItem) return;
         Color background = GetItemBackColor(item);
         Color foreground = item.Selected
-            ? _hasInputFocus ? Color.White : ThemeManager.InactiveSelectionText
+            ? _hasInputFocus ? ThemeManager.ActiveSelectionText : ThemeManager.InactiveSelectionText
             : ThemeManager.Text;
         e.Graphics.FillRectangle(GdiResourceCache.GetSolid(background), e.Bounds);
         Rectangle text = Rectangle.Inflate(e.Bounds, -LogicalToDeviceUnits(6), 0);

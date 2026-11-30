@@ -173,48 +173,47 @@ internal sealed class FileSearchService(int maximumContentReaders = 2) : IFileSe
                     await pause.WaitAsync(token).ConfigureAwait(false);
                     try
                     {
-                        foreach (FileSystemInfo item in new DirectoryInfo(folder)
-                                     .EnumerateFileSystemInfos("*", enumeration))
+                        FileMetadataTimestamps timestamps = options.Dates is { IsEnabled: true }
+                            ? FileMetadataTimestamps.All : FileMetadataTimestamps.None;
+                        foreach (FileSystemMetadata item in FileSystemMetadata.Enumerate(folder, enumeration, token, timestamps))
                         {
                             await pause.WaitAsync(token).ConfigureAwait(false);
                             try
                             {
-                                if ((item.Attributes & FileAttributes.ReparsePoint) != 0
-                                    && item.LinkTarget is not null)
+                                if (item.HasLinkTarget())
                                 {
-                                    state.Skip($"Link skipped: {item.FullName}");
+                                    state.Skip($"Link skipped: {item.FullPath}");
                                     continue;
                                 }
-                                if (item is DirectoryInfo)
+                                if (item.IsDirectory)
                                 {
-                                    if (options.Recursive) folders.Push(item.FullName);
+                                    if (options.Recursive) folders.Push(item.FullPath);
                                     continue;
                                 }
-                                if (item is not FileInfo file) continue;
                                 // A drive-wide search can reach our own spill files.
                                 // Never feed generated hit excerpts back into the search.
-                                if (SearchHitArchive.IsTemporaryHitFile(file.FullName)) continue;
-                                long size = file.Length;
-                                bool matches = options.FileName.Matches(file.Name);
+                                if (SearchHitArchive.IsTemporaryHitFile(item.FullPath)) continue;
+                                long size = item.Length;
+                                bool matches = options.FileName.Matches(item.Name);
                                 state.Check(size, matches);
                                 if (!matches) continue;
-                                if (options.Dates is { } restrictions && !restrictions.Matches(file))
+                                if (options.Dates is { } restrictions && !restrictions.Matches(item))
                                 {
                                     state.ExcludeByDate();
                                     continue;
                                 }
                                 if (options.Content is null)
-                                    state.Found(new(file.FullName, size, 0, []));
+                                    state.Found(new(item.FullPath, size, 0, []));
                                 else
                                 {
                                     state.ChangePending(1);
-                                    await pending.Writer.WriteAsync(new(file.FullName, size), token)
+                                    await pending.Writer.WriteAsync(new(item.FullPath, size), token)
                                         .ConfigureAwait(false);
                                 }
                             }
                             catch (Exception ex) when (IsFileError(ex))
                             {
-                                state.Error(item.FullName, ex);
+                                state.Error(item.FullPath, ex);
                             }
                         }
                     }

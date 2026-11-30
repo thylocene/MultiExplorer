@@ -1,0 +1,179 @@
+{
+  "Project": "C:\\Projects\\Multiexplorer",
+  "Date": "2026-11-20",
+  "Retention": "Latest installer/source companion only, as selected by the user.",
+  "BeforeBytes": 16760723390,
+  "AfterBytes": 3798150743,
+  "LogicalBytesRemoved": 12962572647,
+  "BeforeGiB": 15.61,
+  "AfterGiB": 3.537,
+  "GiBRemoved": 12.072,
+  "FilesBefore": 51629,
+  "FilesAfter": 14836,
+  "RemovedTargets": [
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\bin\\Release",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 2375310871
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Tests\\bin",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 1036904585
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.ViewerHost\\bin",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 1977067480
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.OperationHost\\bin\\Release",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 164208035
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\obj\\Debug",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 4511406
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\obj\\Release",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 21832921
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Tests\\obj\\Debug",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 5569571
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.ViewerHost\\obj\\Debug",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 1100324
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.ViewerHost\\obj\\Release",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 1089024
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.OperationHost\\obj\\Debug",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 1188365
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.OperationHost\\obj\\Release",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 2104858
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\obj\\Release",
+      "Kind": "Directory",
+      "Reason": "Rebuildable output or compiler/installer cache",
+      "Bytes": 840042428
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Office-Sources-1.8.144.zip",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 591117178
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Office-Sources-1.8.146.zip",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 591117178
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Office-Sources-1.8.148.zip",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 591117178
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Office-Sources-1.8.151.zip",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 591117178
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Office-Sources-1.8.156.zip",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 591117178
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Office-Sources-1.8.157.zip",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 591117178
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Setup-1.8.144.msi",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 435462144
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Setup-1.8.146.msi",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 435511296
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Setup-1.8.148.msi",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 435580928
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Setup-1.8.151.msi",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 419540992
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Setup-1.8.156.msi",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 419643392
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Setup-1.8.157.msi",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 419606528
+    },
+    {
+      "Path": "C:\\Projects\\Multiexplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Setup.msi",
+      "Kind": "File",
+      "Reason": "Superseded installer/source bundle or duplicate unversioned MSI",
+      "Bytes": 419602432
+    }
+  ],
+  "ProtectedFilesVerified": 14835,
+  "ProtectedHashesSizesAndTimestampsMatch": true,
+  "RetainedDebugVersion": "1.8.162",
+  "RetainedInstallerVersion": "1.8.163",
+  "VendorSourcesAndRuntimesPreserved": true,
+  "NuGetRestoreMetadataPreserved": true,
+  "DiskAvailableSpaceDeltaBytes": 12629200896,
+  "IntegrityVerificationTiming": "All retained files were verified before updating maintenance documentation and the transfer manifest.",
+  "MaintenanceFilesUpdated": [
+    "docs\\DECISIONS.md",
+    "BUILD_SUMMARY.txt",
+    "RELEASE_SOURCE_FILES.txt",
+    "docs\\maintenance\\2026-11-20-disk-cleanup.json"
+  ]
+}

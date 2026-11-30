@@ -48,4 +48,17 @@ internal sealed class VirtualListItemCache
         _items.Clear();
         _insertionOrder.Clear();
     }
+
+    internal void RemoveRange(int first, int last)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(first);
+        ArgumentOutOfRangeException.ThrowIfLessThan(last, first);
+        int count = _insertionOrder.Count;
+        for (int index = 0; index < count; index++)
+        {
+            int item = _insertionOrder.Dequeue();
+            if (item >= first && item <= last) _items.Remove(item);
+            else _insertionOrder.Enqueue(item);
+        }
+    }
 }

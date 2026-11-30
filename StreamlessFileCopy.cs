@@ -17,6 +17,41 @@ internal static class StreamlessFileCopy
         ArgumentNullException.ThrowIfNull(reportProgress);
         ArgumentNullException.ThrowIfNull(cancellationRequested);
 
+        if (cancellationRequested()) throw new OperationCanceledException();
+        string? temporary = overwrite ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(destination))!,
+            $".multiexplorer-copy-{Guid.NewGuid():N}.tmp") : null;
+        try
+        {
+            CopyCore(source, temporary ?? destination, reportProgress, cancellationRequested);
+            if (temporary is null) return;
+            if (cancellationRequested()) throw new OperationCanceledException();
+            File.Move(temporary, destination, overwrite: true);
+        }
+        finally
+        {
+            if (temporary is not null)
+            {
+                try
+                {
+                    if (File.Exists(temporary))
+                    {
+                        FileAttributes attributes = File.GetAttributes(temporary);
+                        if ((attributes & FileAttributes.ReadOnly) != 0)
+                            File.SetAttributes(temporary, attributes & ~FileAttributes.ReadOnly);
+                        File.Delete(temporary);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.TraceWarning($"Could not remove incomplete WSL copy '{temporary}': {ex.Message}");
+                }
+            }
+        }
+    }
+
+    private static void CopyCore(string source, string destination,
+        Action<ulong> reportProgress, Func<bool> cancellationRequested)
+    {
         Exception? callbackFailure = null;
         CopyFile2ProgressRoutine callback = (message, _) =>
         {
@@ -38,8 +73,7 @@ internal static class StreamlessFileCopy
         var parameters = new CopyFile2ExtendedParameters
         {
             Size = (uint)Marshal.SizeOf<CopyFile2ExtendedParameters>(),
-            CopyFlags = CopyFileSkipAlternateStreams
-                | (overwrite ? 0 : CopyFileFailIfExists),
+            CopyFlags = CopyFileSkipAlternateStreams | CopyFileFailIfExists,
             ProgressRoutine = callback,
         };
 

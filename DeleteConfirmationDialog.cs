@@ -110,6 +110,18 @@ internal sealed class DeleteConfirmationDialog : Form
         Shown += (_, _) => ThemeManager.ApplyNativeWindow(Handle);
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        OperationConfirmationWindow.Register(Handle);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        OperationConfirmationWindow.Unregister(Handle);
+        base.OnHandleDestroyed(e);
+    }
+
     internal static string CreateQuestion(
         FileOperationKind operation,
         int itemCount)

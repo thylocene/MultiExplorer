@@ -19,7 +19,9 @@ internal sealed record SettingsDialogState(
     bool ArchiveAppendDateTime = true,
     bool? WindowsLongPathsEnabled = null,
     string? FileViewer = null,
-    bool UseFastCopyForCompressedDestinations = true);
+    bool UseFastCopyForCompressedDestinations = true,
+    bool AllowMultipleViewerWindows = false,
+    bool SmoothScrollingEnabled = true);
 
 internal sealed partial class SettingsForm : Form
 {
@@ -46,10 +48,12 @@ internal sealed partial class SettingsForm : Form
     internal FileViewerMode SelectedFileViewer => rdoQuickLook.Checked ? FileViewerMode.QuickLook
         : rdoBuiltInViewer.Checked ? FileViewerMode.BuiltIn : FileViewerMode.Disabled;
     internal bool QuickLookEnabled => SelectedFileViewer == FileViewerMode.QuickLook;
+    internal bool AllowMultipleViewerWindows => chkMultipleViewerWindows.Checked;
     internal bool ConfirmFileAndFolderDeletions => chkConfirmDeletions.Checked;
     internal bool OpenExplorerWhenTabDroppedOutside => chkOpenDroppedTabs.Checked;
     internal bool SortFoldersWithFilesByName => chkSortFoldersWithFiles.Checked;
     internal bool UseDirect3DRendering => chkDirect3DRendering.Checked;
+    internal bool SmoothScrollingEnabled => chkSmoothScrolling.Checked;
     internal bool BrowseArchivesAsFolders => chkBrowseArchives.Checked;
     internal bool ArchiveAppendDateTime => chkArchiveAppendDateTime.Checked;
     internal bool UseFastLocalCopy => chkFastLocalCopy.Checked;
@@ -81,10 +85,13 @@ internal sealed partial class SettingsForm : Form
         rdoQuickLook.Checked = viewer == FileViewerMode.QuickLook;
         rdoBuiltInViewer.Checked = viewer == FileViewerMode.BuiltIn;
         rdoViewerDisabled.Checked = viewer == FileViewerMode.Disabled;
+        chkMultipleViewerWindows.Checked = state.AllowMultipleViewerWindows;
+        UpdateViewerWindowAvailability();
         chkConfirmDeletions.Checked = state.ConfirmFileAndFolderDeletions;
         chkOpenDroppedTabs.Checked = state.OpenExplorerWhenTabDroppedOutside;
         chkSortFoldersWithFiles.Checked = state.SortFoldersWithFilesByName;
         chkDirect3DRendering.Checked = state.UseDirect3DRendering;
+        chkSmoothScrolling.Checked = state.SmoothScrollingEnabled;
         chkBrowseArchives.Checked = state.BrowseArchivesAsFolders;
         chkArchiveAppendDateTime.Checked = state.ArchiveAppendDateTime;
         chkFastLocalCopy.Checked = state.UseFastLocalCopy;
@@ -112,6 +119,10 @@ internal sealed partial class SettingsForm : Form
     }
 
     private void chkFastLocalCopy_CheckedChanged(object? sender, EventArgs e) => UpdateCompressedCopyAvailability();
+
+    private void rdoBuiltInViewer_CheckedChanged(object? sender, EventArgs e) => UpdateViewerWindowAvailability();
+
+    private void UpdateViewerWindowAvailability() => chkMultipleViewerWindows.Enabled = rdoBuiltInViewer.Checked;
 
     private void UpdateCompressedCopyAvailability() =>
         chkFastCompressedDestinations.Enabled = chkFastLocalCopy.Checked;
@@ -213,6 +224,23 @@ internal sealed partial class SettingsForm : Form
         // Explorer's combo theme leaves the closed selection field white.
         if (ThemeManager.IsDark)
             NativeMethods.SetWindowTheme(comboBox.Handle, "DarkMode_CFD", null);
+    }
+
+    private void cmbTheme_DrawItem(object? sender, DrawItemEventArgs e)
+    {
+        if (sender is not ComboBox comboBox || e.Index < 0 || e.Index >= comboBox.Items.Count)
+            return;
+
+        bool selected = (e.State & DrawItemState.Selected) != 0;
+        Color background = selected ? ThemeManager.MenuHighlight : ThemeManager.Window;
+        Color foreground = selected ? ThemeManager.MenuHighlightText : ThemeManager.Text;
+        using var brush = new SolidBrush(background);
+        e.Graphics.FillRectangle(brush, e.Bounds);
+        TextRenderer.DrawText(e.Graphics, comboBox.GetItemText(comboBox.Items[e.Index]),
+            e.Font, Rectangle.Inflate(e.Bounds, -4, 0), foreground,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        e.DrawFocusRectangle();
     }
 
     private void SettingsForm_DpiChanged(object? sender, DpiChangedEventArgs e) =>

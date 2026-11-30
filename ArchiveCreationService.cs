@@ -90,6 +90,40 @@ internal sealed class ArchiveCreationService(Func<string, string?>? resolveWrite
         }
     }
 
+    internal static string SuggestQuickDestination(IReadOnlyList<string> sources, ArchiveCreationOptions options,
+        CancellationToken cancellationToken = default, string? outputFolder = null, TimeProvider? timeProvider = null,
+        bool appendDateTime = true)
+    {
+        string destination = SuggestDestination(sources, options, cancellationToken, outputFolder,
+            timeProvider, appendDateTime);
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            VerifyOutputDirectoryWritable(Path.GetDirectoryName(destination)!);
+        }
+        catch (UnauthorizedAccessException) when (outputFolder is null && sources.Count == 1
+            && Directory.Exists(sources[0]))
+        {
+            // Tree/search selections normally use their parent. A top-level
+            // folder can be writable even when its drive root rejects new files.
+            // Keep the archive with that selected folder instead of requiring
+            // permission to write in its protected parent.
+            cancellationToken.ThrowIfCancellationRequested();
+            destination = SuggestDestination(sources, options, cancellationToken,
+                NormalizeSource(sources[0]), timeProvider, appendDateTime);
+            VerifyOutputDirectoryWritable(Path.GetDirectoryName(destination)!);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return destination;
+    }
+
+    private static void VerifyOutputDirectoryWritable(string directory)
+    {
+        string probePath = Path.Combine(directory, $".MultiExplorer-write-{Guid.NewGuid():N}.tmp");
+        using var probe = new FileStream(probePath, FileMode.CreateNew, FileAccess.Write,
+            FileShare.None, bufferSize: 1, FileOptions.DeleteOnClose);
+    }
+
     private async Task CreateCoreAsync(string[] sources, string destination,
         ArchiveCreationOptions options, bool overwrite, IProgress<ArchiveCreationProgress>? progress,
         CancellationToken cancellationToken)

@@ -69,7 +69,7 @@ public sealed partial class PanelView
             ArchiveCreationOptions options = ArchiveCreationOptions.Default(format);
             bool appendDateTime = _archivePreferences?.AppendDateTime ?? true;
             // Quick commands never read or update ArchiveLastOutputFolder.
-            string destination = await Task.Run(() => ArchiveCreationService.SuggestDestination(
+            string destination = await Task.Run(() => ArchiveCreationService.SuggestQuickDestination(
                 sources, options, cancellation.Token, currentFolder, appendDateTime: appendDateTime), cancellation.Token).ConfigureAwait(false);
             cancellation.Token.ThrowIfCancellationRequested();
             await RunFilterUiAsync(() => window.SetDestination(destination)).ConfigureAwait(false);

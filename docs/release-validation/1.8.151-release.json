@@ -1,0 +1,46 @@
+{
+  "Release": {
+    "Version": "1.8.151",
+    "Msi": "C:\\Projects\\MultiExplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Setup-1.8.151.msi",
+    "MsiBytes": 419540992,
+    "MsiSha256": "6C747712994E5D8FF02D14A1549C20E41BE3F940BCDB2E266AF780A7B3865CE8",
+    "ProductCode": "{5DC4BBE8-CC0A-4458-BE9B-C230FE0C9B22}",
+    "UpgradeCode": "{C1965219-E757-47A2-AA69-F84F693B94DC}",
+    "BinaryFileVersion": "9818.40002.1.8",
+    "IdentityVersion": "1.8.9818.40002",
+    "FileCount": 7401,
+    "InstalledFileBytes": 1185458947,
+    "PreviousMsiBytes": 435580928,
+    "MsiBytesSaved": 16039936,
+    "InstalledFileBytesSaved": 47584058,
+    "PreviewPlugins": 25,
+    "ForeignViewerFiles": 0,
+    "OfficeSources": "C:\\Projects\\MultiExplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Office-Sources-1.8.151.zip",
+    "OfficeSourcesBytes": 591117178,
+    "OfficeSourcesSha256": "D69074B3D5399BC1D95FC5DA78244D69A01344AF83C5B757C300584715A970FD",
+    "PayloadFilesCompared": 7398,
+    "InstallerChecksPassed": 18,
+    "PreservedDebugVersion": "1.8.150",
+    "PreservedDebugFiles": 7070,
+    "SigningCertificate": "151CB8F9322FCBCEF4125636E8A7E88279A12D42",
+    "OnlineTimestamp": false
+  },
+  "SupportFilesVerified": 3,
+  "HelpVerified": true,
+  "DebugPreserved": {
+    "Files": 7070,
+    "Changed": [],
+    "Passed": true
+  },
+  "TransferManifest": {
+    "Files": 7714,
+    "Bytes": 6269303072.0,
+    "GB": 6.27,
+    "GiB": 5.84
+  },
+  "ReleaseOnly": true,
+  "ApplicationLaunched": false,
+  "InstallerExecuted": false,
+  "CertificateTrust": "Existing self-signed root; no trust-store changes",
+  "EvidenceRoot": "C:\\Users\\piscda\\AppData\\Local\\Temp\\MultiExplorer.Msi151.80eff82f8d2c4dedb634182e39897dcd"
+}

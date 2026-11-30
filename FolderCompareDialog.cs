@@ -415,7 +415,7 @@ internal sealed partial class FolderCompareDialog : Form
         _grid.DefaultCellStyle.BackColor = ThemeManager.Window;
         _grid.DefaultCellStyle.ForeColor = ThemeManager.Text;
         _grid.DefaultCellStyle.SelectionBackColor = ThemeManager.ActiveSelection;
-        _grid.DefaultCellStyle.SelectionForeColor = Color.White;
+        _grid.DefaultCellStyle.SelectionForeColor = ThemeManager.ActiveSelectionText;
         _grid.AlternatingRowsDefaultCellStyle.BackColor = ThemeManager.Surface;
     }
 

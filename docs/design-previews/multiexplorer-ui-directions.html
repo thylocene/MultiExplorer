@@ -1,0 +1,250 @@
+<style>
+  #me-ui-directions { width:100%; }
+  #me-ui-directions .me-window {
+    --me-bg:light-dark(#ffffff,#1e232b); --me-chrome:light-dark(#f3f5f8,#272d36);
+    --me-nav:light-dark(#f7f8fa,#242a32); --me-text:light-dark(#232b36,#e7ecf3);
+    --me-muted:light-dark(#647080,#a5b0bf); --me-line:light-dark(#e3e7ed,#363e49);
+    --me-hover:light-dark(#edf0f5,#303946); --me-accent:#287ec0;
+    --me-accent-text:light-dark(var(--me-accent),color-mix(in srgb,var(--me-accent) 58%,#fff));
+    --me-selection:color-mix(in srgb,var(--me-accent) 12%,var(--me-bg));
+    --me-row-height:35px; --me-radius:7px;
+    box-sizing:border-box; display:flex; flex-direction:column; height:650px;
+    width:100%; min-width:0; overflow:hidden; color:var(--me-text); background:var(--me-bg);
+    border:1px solid var(--me-line); border-radius:10px;
+    font:13px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+    color-scheme:inherit;
+  }
+  #me-ui-directions .me-window * { box-sizing:border-box; }
+  #me-ui-directions .me-window button { font:inherit; color:inherit; border:0; background:transparent; }
+  #me-ui-directions .me-window button:focus-visible { outline:2px solid var(--me-accent); outline-offset:-2px; }
+  #me-ui-directions .me-window button:hover { background:var(--me-hover); }
+  #me-ui-directions .me-window i[data-lucide], #me-ui-directions .me-window svg { width:16px; height:16px; flex-shrink:0; display:inline-block; vertical-align:middle; }
+  #me-ui-directions .me-titlebar { height:41px; flex-shrink:0; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:0 12px; background:var(--me-chrome); }
+  #me-ui-directions .me-appname { display:flex; align-items:center; gap:9px; font-weight:600; }
+  #me-ui-directions .me-appname > i, #me-ui-directions .me-appname > svg { color:var(--me-accent-text); }
+  #me-ui-directions .me-caption { display:flex; align-items:center; gap:25px; color:var(--me-muted); }
+  #me-ui-directions .me-caption i, #me-ui-directions .me-caption svg { width:13px; height:13px; }
+  #me-ui-directions .me-layout { min-height:0; flex:1; display:flex; }
+  #me-ui-directions .me-panes { min-width:0; flex:1; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:1px; background:var(--me-line); }
+  #me-ui-directions .me-pane { min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--me-bg); }
+  #me-ui-directions .me-tabs { display:flex; align-items:center; gap:3px; height:42px; padding:5px 8px 0; flex-shrink:0; background:var(--me-chrome); }
+  #me-ui-directions .me-tab { height:35px; min-width:0; max-width:155px; display:flex; align-items:center; gap:9px; padding:0 11px; border-radius:7px 7px 0 0; }
+  #me-ui-directions .me-tab-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #me-ui-directions .me-tab .me-close { width:11px; height:11px; color:var(--me-muted); }
+  #me-ui-directions .me-tab[aria-selected="true"] { background:var(--me-bg); box-shadow:inset 0 -2px var(--me-line); font-weight:600; }
+  #me-ui-directions .me-pane[data-focused="true"] .me-tab[aria-selected="true"] { box-shadow:inset 0 -2px var(--me-accent); }
+  #me-ui-directions .me-add-tab { padding:7px; border-radius:6px; }
+  #me-ui-directions .me-tools { display:flex; align-items:center; flex-wrap:wrap; gap:2px; padding:6px 10px; min-height:44px; flex-shrink:0; border-bottom:1px solid var(--me-line); }
+  #me-ui-directions .me-tool { display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:7px 8px; min-height:31px; border-radius:var(--me-radius); white-space:nowrap; }
+  #me-ui-directions .me-tool.me-icon { width:31px; padding:7px; }
+  #me-ui-directions .me-tool-separator { height:17px; margin:0 5px; border-left:1px solid var(--me-line); }
+  #me-ui-directions .me-tools .me-flex { flex:1; }
+  #me-ui-directions .me-pathrow { display:flex; align-items:center; gap:4px; min-height:49px; padding:7px 9px; flex-shrink:0; }
+  #me-ui-directions .me-path { display:flex; align-items:center; flex:1; min-width:0; gap:7px; height:33px; padding:0 9px; border:1px solid var(--me-line); border-radius:var(--me-radius); white-space:nowrap; }
+  #me-ui-directions .me-path span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  #me-ui-directions .me-path svg, #me-ui-directions .me-path i { width:13px; height:13px; color:var(--me-muted); }
+  #me-ui-directions .me-pane[data-focused="true"] .me-path { border-bottom-color:var(--me-accent); }
+  #me-ui-directions .me-content { display:flex; flex:1; min-height:0; }
+  #me-ui-directions .me-nav { width:132px; flex-shrink:0; padding:12px 6px; background:var(--me-nav); }
+  #me-ui-directions .me-nav-caption { color:var(--me-muted); font-size:11px; font-weight:600; margin:13px 9px 5px; }
+  #me-ui-directions .me-nav-caption:first-child { margin-top:0; }
+  #me-ui-directions .me-place { display:flex; gap:9px; align-items:center; width:100%; min-height:32px; padding:7px 8px; margin:2px 0; border-radius:6px; text-align:left; }
+  #me-ui-directions .me-place .me-place-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #me-ui-directions .me-place[data-current="true"] { background:var(--me-hover); font-weight:600; }
+  #me-ui-directions .me-place i, #me-ui-directions .me-place svg { color:var(--me-muted); width:15px; height:15px; }
+  #me-ui-directions .me-files { flex:1; min-width:0; padding:0 9px; }
+  #me-ui-directions .me-table { width:100%; border-spacing:0 3px; table-layout:fixed; font-size:12px; }
+  #me-ui-directions .me-table th { height:30px; font-weight:400; color:var(--me-muted); text-align:left; border-bottom:1px solid var(--me-line); }
+  #me-ui-directions .me-table th:first-child { padding-left:9px; }
+  #me-ui-directions .me-table .me-modified { width:67px; }
+  #me-ui-directions .me-table .me-size { width:49px; text-align:right; padding-right:8px; }
+  #me-ui-directions .me-table td { height:var(--me-row-height); padding:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #me-ui-directions .me-table td:first-child { border-radius:6px 0 0 6px; }
+  #me-ui-directions .me-table td:last-child { border-radius:0 6px 6px 0; }
+  #me-ui-directions .me-table tbody tr:hover td { background:var(--me-hover); }
+  #me-ui-directions .me-table tbody tr[data-selected="true"] td { background:var(--me-selection); }
+  #me-ui-directions .me-table tbody tr[data-selected="true"] td:first-child { box-shadow:inset 2px 0 var(--me-accent); }
+  #me-ui-directions .me-pane[data-focused="false"] .me-table tbody tr[data-selected="true"] td { background:var(--me-hover); }
+  #me-ui-directions .me-pane[data-focused="false"] .me-table tbody tr[data-selected="true"] td:first-child { box-shadow:none; }
+  #me-ui-directions .me-file-button { width:100%; min-width:0; height:var(--me-row-height); padding:0 8px; display:flex; align-items:center; gap:8px; text-align:left; }
+  #me-ui-directions .me-file-name { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #me-ui-directions .me-file-button i, #me-ui-directions .me-file-button svg { color:var(--me-muted); width:16px; height:16px; }
+  #me-ui-directions .me-file-button .me-folder { color:light-dark(#b78928,#d7b767); fill:color-mix(in srgb,currentColor 15%,transparent); }
+  #me-ui-directions .me-table td.me-modified, #me-ui-directions .me-table td.me-size { color:var(--me-muted); font-variant-numeric:tabular-nums; }
+  #me-ui-directions .me-pane-status { min-height:32px; padding:7px 12px; flex-shrink:0; display:flex; align-items:center; justify-content:space-between; gap:9px; color:var(--me-muted); font-size:12px; border-top:1px solid var(--me-line); }
+  #me-ui-directions .me-pane-status span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #me-ui-directions .me-pane[data-focused="true"] .me-pane-status .me-focus-status { color:var(--me-accent-text); }
+  #me-ui-directions .me-global-status { min-height:30px; display:flex; gap:20px; align-items:center; justify-content:space-between; padding:5px 12px; background:var(--me-chrome); color:var(--me-muted); font-size:11px; flex-shrink:0; }
+  #me-ui-directions .me-global-status > span { display:flex; align-items:center; gap:6px; }
+  #me-ui-directions .me-shared-nav { width:145px; border-right:1px solid var(--me-line); }
+  #me-ui-directions .me-calm .me-tools { padding:7px 13px; gap:3px; background:var(--me-bg); }
+  #me-ui-directions .me-calm .me-tab { border-radius:6px; height:31px; }
+  #me-ui-directions .me-calm .me-tabs { height:46px; padding:7px 8px; background:var(--me-bg); }
+  #me-ui-directions .me-calm .me-tab[aria-selected="true"] { background:var(--me-hover); box-shadow:none; }
+  #me-ui-directions .me-calm .me-pane[data-focused="true"] .me-tab[aria-selected="true"] { background:var(--me-selection); box-shadow:inset 0 -2px var(--me-accent); }
+  #me-ui-directions .me-calm .me-pathrow { padding-top:1px; min-height:42px; }
+  #me-ui-directions .me-calm .me-path { border-color:transparent; background:var(--me-nav); }
+  #me-ui-directions .me-calm .me-files { padding:0 11px; }
+  #me-ui-directions .me-calm .me-table .me-modified { width:73px; }
+  #me-ui-directions .me-calm .me-table .me-size { width:56px; }
+  #me-ui-directions .me-hide-nav .me-nav { display:none; }
+  @media (max-width:880px) and (min-width:681px) {
+    #me-ui-directions .me-polish .me-content > .me-nav { width:98px; }
+    #me-ui-directions .me-place { padding-left:5px; gap:6px; font-size:12px; }
+    #me-ui-directions .me-table .me-modified { display:none; }
+    #me-ui-directions .me-shared-nav { width:125px; }
+  }
+  @media (max-width:680px) {
+    #me-ui-directions .me-window { height:auto; min-height:1110px; }
+    #me-ui-directions .me-panes { display:flex; flex-direction:column; gap:1px; }
+    #me-ui-directions .me-pane { flex:1; min-height:512px; }
+    #me-ui-directions .me-layout { flex-direction:column; }
+    #me-ui-directions .me-content > .me-nav { width:105px; padding-left:3px; padding-right:3px; }
+    #me-ui-directions .me-shared-nav { width:auto; padding:4px 8px; display:flex; flex-wrap:wrap; gap:3px; border-right:0; border-bottom:1px solid var(--me-line); }
+    #me-ui-directions .me-shared-nav .me-nav-caption, #me-ui-directions .me-shared-nav .me-device-place { display:none; }
+    #me-ui-directions .me-shared-nav .me-place { width:auto; margin:0; font-size:12px; }
+    #me-ui-directions .me-global-status { gap:8px; flex-wrap:wrap; }
+    #me-ui-directions .me-calm .me-tools { padding:6px; }
+    #me-ui-directions .me-calm .me-tool { padding:7px 6px; }
+    #me-ui-directions .me-calm .me-tool-separator { margin:0 2px; }
+    #me-ui-directions .me-table .me-modified { display:none; }
+    #me-ui-directions .me-calm .me-table .me-modified { display:table-cell; }
+  }
+  @media (max-width:390px) {
+    #me-ui-directions .me-content > .me-nav { width:94px; }
+    #me-ui-directions .me-place { padding:7px 4px; font-size:11px; gap:5px; }
+    #me-ui-directions .me-polish .me-table .me-size { display:none; }
+    #me-ui-directions .me-tools { padding:5px 6px; }
+    #me-ui-directions .me-tab { max-width:130px; padding:0 8px; }
+    #me-ui-directions .me-calm .me-tool-label { display:none; }
+    #me-ui-directions .me-calm .me-table .me-modified { width:65px; }
+  }
+  @media (pointer:coarse) {
+    #me-ui-directions .me-window button { min-height:44px; }
+    #me-ui-directions .me-window .me-tab { height:44px; }
+    #me-ui-directions .me-window .me-tabs { height:52px; }
+    #me-ui-directions .me-window .me-file-button { min-height:44px; }
+    #me-ui-directions .me-window .me-table td { height:44px; }
+    #me-ui-directions .me-window { height:auto; min-height:700px; }
+  }
+</style>
+<div id="me-ui-directions">
+  <div class="viz-carousel" aria-label="MultiExplorer visual directions">
+    <section data-variant="Fluent polish" aria-label="Fluent polish concept">
+      <div class="me-window me-polish" id="me-fluent-window" aria-label="Fluent polish appearance"></div>
+    </section>
+    <section data-variant="Calm workspace" aria-label="Calm workspace concept" hidden>
+      <div class="me-window me-calm" id="me-calm-window" aria-label="Calm workspace appearance"></div>
+    </section>
+  </div>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('me-ui-directions');
+  const icon = (name, extra = '') => `<i data-lucide="${name}" class="${extra}" aria-hidden="true"></i>`;
+  const leftFiles = [
+    ['Client work','folder','19 Nov','—'], ['Design references','folder','18 Nov','—'],
+    ['Images','folder','18 Nov','—'], ['Notes','folder','17 Nov','—'],
+    ['Release notes.txt','file-text','Today','12 KB'], ['Readme.md','file-text','19 Nov','4 KB'],
+    ['Budget.xlsx','sheet','18 Nov','86 KB'], ['Archive.zip','file-archive','17 Nov','2.4 MB']
+  ];
+  const rightFiles = [
+    ['Completed projects','folder','19 Nov','—'], ['Documents','folder','18 Nov','—'],
+    ['Photos','folder','18 Nov','—'], ['Reference','folder','16 Nov','—'],
+    ['Project brief.pdf','file-text','19 Nov','428 KB'], ['Meeting notes.docx','file-text','18 Nov','34 KB'],
+    ['Assets.zip','file-archive','17 Nov','8.6 MB'], ['Readme.txt','file-text','16 Nov','3 KB']
+  ];
+  const tool = (name, label, showLabel = false) => `<button class="me-tool ${showLabel ? '' : 'me-icon'} cursor-interaction" type="button" aria-label="${label}" data-tooltip="${label}">${icon(name)}${showLabel ? `<span class="me-tool-label">${label}</span>` : ''}</button>`;
+  const tools = shared => `<div class="me-tools" aria-label="${shared ? 'Shared' : 'Pane'} file commands">
+    ${shared ? tool('folder-plus','New folder',true) + '<span class="me-tool-separator"></span>' : ''}
+    ${tool('scissors','Cut')}${tool('copy','Copy',shared)}${tool('clipboard-paste','Paste',shared)}
+    <span class="me-tool-separator"></span>${tool('text-cursor-input','Rename')}${tool('trash-2','Delete')}
+    ${shared ? '<span class="me-flex"></span>' : ''}${tool('list','View',true)}${tool('ellipsis','More commands')}
+  </div>`;
+  const navigation = shared => `<nav class="me-nav ${shared ? 'me-shared-nav' : ''}" aria-label="Folder navigation">
+    <div class="me-nav-caption">Favourites</div>
+    ${[['house','Home'],['monitor','Desktop'],['download','Downloads'],['file-text','Documents'],['image','Pictures']].map(([glyph,label]) => `<button class="me-place cursor-interaction" type="button" data-place="${label}" data-tooltip="${label}" data-current="${label === 'Documents'}">${icon(glyph)}<span class="me-place-label">${label}</span></button>`).join('')}
+    <div class="me-nav-caption">This PC</div>
+    ${[['hard-drive','Local disk (C:)'],['hard-drive','Data (D:)']].map(([glyph,label]) => `<button class="me-place me-device-place cursor-interaction" type="button" data-place="${label}" data-tooltip="${label}">${icon(glyph)}<span class="me-place-label">${label}</span></button>`).join('')}
+  </nav>`;
+  function pane(side, shared) {
+    const left = side === 'left';
+    const folder = left ? 'Projects' : 'Archive';
+    const files = left ? leftFiles : rightFiles;
+    return `<section class="me-pane" data-side="${side}" data-focused="${left}" aria-label="${left ? 'Left' : 'Right'} file pane">
+      <div class="me-tabs" role="tablist" aria-label="${side} folder tabs">
+        <button class="me-tab cursor-interaction" role="tab" aria-selected="true" type="button" data-folder="${folder}">${icon('folder')}<span class="me-tab-label">${folder}</span>${icon('x','me-close')}</button>
+        <button class="me-tab cursor-interaction" role="tab" aria-selected="false" type="button" data-folder="${left ? 'Downloads' : 'Photos'}"><span class="me-tab-label">${left ? 'Downloads' : 'Photos'}</span></button>
+        <button class="me-add-tab cursor-interaction" type="button" aria-label="New folder tab">${icon('plus')}</button>
+      </div>
+      ${shared ? '' : tools(false)}
+      <div class="me-pathrow">${tool('arrow-left','Back')}${tool('arrow-up','Up')}
+        <div class="me-path" aria-label="Folder path">${icon('hard-drive')}<span>Documents</span>${icon('chevron-right')}<span class="me-current-folder">${folder}</span></div>
+      </div>
+      <div class="me-content">${shared ? '' : navigation(false)}
+        <div class="me-files"><table class="me-table" aria-label="${folder} files">
+          <thead><tr><th scope="col">Name ↑</th><th scope="col" class="me-modified">Modified</th><th scope="col" class="me-size">Size</th></tr></thead>
+          <tbody>${files.map(([name,glyph,date,size],index) => `<tr data-selected="${left && index === 4}"><td><button class="me-file-button cursor-interaction" type="button" data-file="${name}" aria-pressed="${left && index === 4}">${icon(glyph,glyph === 'folder' ? 'me-folder' : '')}<span class="me-file-name">${name}</span></button></td><td class="me-modified">${date}</td><td class="me-size">${size}</td></tr>`).join('')}</tbody>
+        </table></div>
+      </div>
+      <div class="me-pane-status" aria-live="polite"><span class="me-file-count">8 items${left ? ' · 1 selected' : ''}</span><span class="me-focus-status">${left ? 'Active pane' : 'Ready'}</span></div>
+    </section>`;
+  }
+  const concepts = [
+    {element:root.querySelector('#me-fluent-window'), shared:false, state:{accent:'#287ec0',rowHeight:35,theme:'System',navigation:true}},
+    {element:root.querySelector('#me-calm-window'), shared:true, state:{accent:'#397fa4',rowHeight:38,theme:'System',navigation:true}}
+  ];
+  concepts.forEach(({element,shared,state}) => {
+    element.innerHTML = `<header class="me-titlebar"><span class="me-appname">${icon('panels-top-left')}MultiExplorer</span><span class="me-caption" aria-hidden="true">${icon('minus')}${icon('square')}${icon('x')}</span></header>
+      ${shared ? tools(true) : ''}<div class="me-layout">${shared ? navigation(true) : ''}<div class="me-panes">${pane('left',shared)}${pane('right',shared)}</div></div>
+      <footer class="me-global-status"><span>${icon('columns-2')}Two panes</span><span>Ctrl+B Navigation · Space Preview</span></footer>`;
+    function focusPane(paneElement) {
+      element.querySelectorAll('.me-pane').forEach(item => {
+        const focused = item === paneElement;
+        item.dataset.focused = String(focused);
+        item.querySelector('.me-focus-status').textContent = focused ? 'Active pane' : 'Ready';
+      });
+    }
+    element.addEventListener('click', event => {
+      const currentPane = event.target.closest('.me-pane');
+      if (currentPane) focusPane(currentPane);
+      const file = event.target.closest('[data-file]');
+      if (file) {
+        currentPane.querySelectorAll('tbody tr').forEach(row => {
+          const selected = row === file.closest('tr');
+          row.dataset.selected = String(selected);
+          row.querySelector('button').setAttribute('aria-pressed',String(selected));
+        });
+        currentPane.querySelector('.me-file-count').textContent = '8 items · 1 selected';
+      }
+      const tab = event.target.closest('[data-folder]');
+      if (tab) {
+        currentPane.querySelectorAll('[data-folder]').forEach(item => item.setAttribute('aria-selected',String(item === tab)));
+        currentPane.querySelector('.me-current-folder').textContent = tab.dataset.folder;
+      }
+      const place = event.target.closest('[data-place]');
+      if (place) {
+        const nav = place.closest('.me-nav');
+        nav.querySelectorAll('[data-place]').forEach(item => item.dataset.current = String(item === place));
+        const target = currentPane || element.querySelector('.me-pane[data-focused="true"]');
+        target.querySelector('.me-current-folder').textContent = place.dataset.place;
+      }
+    });
+    function renderAppearance() {
+      element.style.setProperty('--me-accent',state.accent);
+      element.style.setProperty('--me-row-height',`${state.rowHeight}px`);
+      element.style.colorScheme = state.theme === 'System' ? 'inherit' : state.theme.toLowerCase();
+      element.classList.toggle('me-hide-nav',!state.navigation);
+    }
+    renderAppearance();
+    if (globalThis.Tweak) {
+      const tweak = new Tweak({container:element,onChange:renderAppearance});
+      tweak.addColorPicker(state,'accent',{label:'Accent colour',reference:'--me-accent'});
+      tweak.addSlider(state,'rowHeight',{label:'File row height',min:29,max:42,step:1,unit:'px',reference:'--me-row-height'});
+      tweak.addSelect(state,'theme',{label:'Appearance',options:['System','Light','Dark']});
+      tweak.addToggle(state,'navigation',{label:'Show navigation'});
+    }
+  });
+  if (globalThis.lucide) lucide.createIcons({attrs:{width:16,height:16}});
+})();
+</script>

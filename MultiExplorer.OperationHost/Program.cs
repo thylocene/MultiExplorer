@@ -76,6 +76,7 @@ internal static class Program
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             using var context = new OperationBrokerContext(exitWhenIdle);
+            using var scrolling = new SmoothWheelMessageFilter();
             Application.Run(context);
             return 0;
         }
@@ -92,6 +93,7 @@ internal static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using var context = new ApplicationContext();
+        using var scrolling = new SmoothWheelMessageFilter();
         using var dispatcher = new Control();
         _ = dispatcher.Handle;
         FileOperationState? result = null;

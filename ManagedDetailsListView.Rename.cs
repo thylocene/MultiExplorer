@@ -151,7 +151,7 @@ internal sealed partial class ManagedDetailsListView
             || _boundGroupColumn != _groupColumn
             || _boundGroupAscending != _groupAscending
             || _boundRowImageSize != _rowHeightImageList.ImageSize
-            || VirtualMode != ShouldVirtualizeRows(displayEntries.Length,
+            || !VirtualMode && ShouldVirtualizeRows(displayEntries.Length,
                 _groupColumn is not null, CheckBoxes)
             || (!VirtualMode && ShowGroups != (_groupColumn is not null)))
             return false;
@@ -171,6 +171,8 @@ internal sealed partial class ManagedDetailsListView
             _displayEntries = displayEntries;
             return true;
         }
+
+        if (VirtualMode && _groupColumn is null && TryUpdateMetadataRows(displayEntries)) return true;
 
         if (_pendingRenameSourcePath is not { } originalPath
             || _pendingSelectionPath is not { } renamedPath)
@@ -242,11 +244,32 @@ internal sealed partial class ManagedDetailsListView
 
     private bool HaveSameRowAppearance(ManagedFileItem left, ManagedFileItem right)
     {
+        if (left == right) return true;
         if (left.FullPath != right.FullPath || left.Attributes != right.Attributes
             || left.Extension != right.Extension || left.IsDirectory != right.IsDirectory)
             return false;
         foreach (ColumnDefinition column in _visibleColumns)
             if (left.GetDisplayValue(column) != right.GetDisplayValue(column)) return false;
+        return true;
+    }
+
+    private bool TryUpdateMetadataRows(ManagedFileItem[] displayEntries)
+    {
+        int first = -1, last = -1;
+        for (int index = 0; index < displayEntries.Length; index++)
+        {
+            if (_displayEntries[index].FullPath != displayEntries[index].FullPath) return false;
+            if (HaveSameRowAppearance(_displayEntries[index], displayEntries[index])) continue;
+            if (first < 0) first = index;
+            last = index;
+        }
+        _displayEntries = displayEntries;
+        if (first < 0) return true;
+        _displayGeneration++;
+        _contentColumnWidths = null;
+        _hoveredItemIndex = -1;
+        _virtualItemCache.RemoveRange(first, last);
+        if (IsHandleCreated) RedrawItems(first, last, invalidateOnly: true);
         return true;
     }
 

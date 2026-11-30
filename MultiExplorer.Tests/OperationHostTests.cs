@@ -95,6 +95,8 @@ public sealed class OperationHostTests
             Assert.NotNull(state);
             Assert.Equal(FileOperationStatus.Completed, state!.Status);
             Assert.Equal(fast, state.UsedFastCopy);
+            Assert.Equal(!fast, state.ByteProgressIsEstimated);
+            Assert.InRange(state.ProgressTimestampMilliseconds, 1, Environment.TickCount64);
             Assert.True(state.TotalBytes > 0);
             Assert.Equal(6, state.TotalItems);
             Assert.Equal(6, state.CompletedItems);
@@ -739,6 +741,41 @@ public sealed class OperationHostTests
                 FileOperationStore.DirectoryOverrideEnvironmentVariable,
                 previousOperationDirectory);
             if (Directory.Exists(testRoot)) Directory.Delete(testRoot, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData((int)FileOperationStatus.Running)]
+    [InlineData((int)FileOperationStatus.Paused)]
+    public void RetentionCleanup_PreservesOldControlsForLiveOperation(int status)
+    {
+        string root = Directory.CreateTempSubdirectory("MultiExplorer.LiveOperationControls.").FullName;
+        string? previous = Environment.GetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, root);
+            Guid id = Guid.NewGuid();
+            FileOperationStore.WriteState(new FileOperationState
+            {
+                Id = id, Kind = FileOperationKind.Copy, Status = (FileOperationStatus)status,
+                HostProcessId = Environment.ProcessId, CreatedUtc = DateTime.UtcNow.AddDays(-2),
+                UpdatedUtc = DateTime.UtcNow,
+            });
+            FileOperationStore.RequestPause(id);
+            FileOperationStore.RequestCancellation(id);
+            File.SetLastWriteTimeUtc(FileOperationStore.PausePath(id), DateTime.UtcNow.AddDays(-2));
+            File.SetLastWriteTimeUtc(FileOperationStore.CancelPath(id), DateTime.UtcNow.AddDays(-2));
+
+            OperationManager.CleanupExpiredOperationArtifacts();
+
+            Assert.True(FileOperationStore.IsPauseRequested(id));
+            Assert.True(FileOperationStore.IsCancellationRequested(id));
+            Assert.Equal((FileOperationStatus)status, FileOperationStore.TryReadState(FileOperationStore.StatePath(id))!.Status);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, previous);
+            Directory.Delete(root, recursive: true);
         }
     }
 

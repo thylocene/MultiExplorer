@@ -110,11 +110,11 @@ public sealed class OfficeDocumentRendererTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
-    [Fact]
+    [OptionalFact("MULTIEXPLORER_OFFICE_SAMPLE")]
+    [Trait("Category", "Performance")]
     public async Task ExampleDocument_ReportsColdWarmAndRepeatedPreviewTimes()
     {
-        string? sample = Environment.GetEnvironmentVariable("MULTIEXPLORER_OFFICE_SAMPLE");
-        if (string.IsNullOrWhiteSpace(sample)) return;
+        string sample = OptionalTestEnvironment.Require("MULTIEXPLORER_OFFICE_SAMPLE");
         byte[] original = await File.ReadAllBytesAsync(sample);
         await using var renderer = new OfficeDocumentRenderer(EngineDirectory);
         var timer = Stopwatch.StartNew();

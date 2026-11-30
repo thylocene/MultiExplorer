@@ -1,0 +1,95 @@
+MULTIEXPLORER 1.8.143 DEBUG TESTING
+17 November 2026
+
+Run from the complete standard Debug folder:
+C:\Projects\MultiExplorer\bin\Debug\net8.0-windows10.0.18362.0\MultiExplorer.exe
+
+FILE REPLACEMENT AND ARCHIVE PERMISSIONS
+
+Keep the previous destination's recovery file until replacement attributes have
+been restored successfully. If that last step fails, the reported recovery path
+now exists and contains the previous destination bytes. The source remains intact.
+
+Archive overwrites use the same staged commit path to retain the destination's
+protected access rules. A new destination still uses a non-overwriting move, so
+a file arriving after the existence check is not silently replaced. Extraction
+timestamps, checked decompression, cancellation and link checks remain in place.
+
+MARKDOWN PREVIEW RESOURCES
+
+Retain at most eight prepared snapshots and eight MiB of snapshot files, with an
+exception for the displayed page and next prepared page when these are larger.
+Keep navigation registrations only while owned by cached documents, snapshots
+or the displayed page. Retry removal when an external viewer releases a locked file.
+
+Activate a page after its provider accepts it. A failed preview request therefore
+keeps the displayed page's files and links available. Revisiting an evicted source
+or heading recreates its snapshot; recent stable paths still work with QuickLook.
+
+The original 40-document reproduction now retains eight snapshots, eight source
+records and eight navigation registrations, using 2,100,016 bytes on disk. Before
+the fix it retained forty of each and 10,499,870 bytes. Both runs used approximately
+256 KiB local documents. Final cache disposal removes the temporary directory.
+
+OPTIONAL TESTS AND CLEANUP
+
+The eleven prerequisite-dependent tests now report Skipped, with a reason, when
+their environment or fixture is absent. Categories distinguish Performance,
+Diagnostic and Integration cases. Set prerequisites before discovery. Execution
+checks them again, producing an error if they changed rather than silently passing.
+
+Optional prerequisites:
+- Folder copy benchmark: MULTIEXPLORER_COPY_DIRECTORY_BENCHMARK=1
+- Local copy benchmark: MULTIEXPLORER_COPY_BENCHMARK=1
+- Compressed copy benchmark: MULTIEXPLORER_COMPRESSED_COPY_BENCHMARK=1 and a local
+  temporary MULTIEXPLORER_COPY_BENCHMARK_REPORT directory.
+- Two idle diagnostics: MULTIEXPLORER_IDLE_CURSOR_DIAGNOSTIC=1
+- Two Office sample checks: MULTIEXPLORER_OFFICE_SAMPLE pointing to a local fixture.
+- Device metadata check: MULTIEXPLORER_DEVICE_METADATA_FIXTURES pointing to a local
+  fixture manifest.
+- Network cases: MULTIEXPLORER_NETWORK_COPY_TEST_ROOT must name a disposable share
+  explicitly designated for the current task. The network benchmark also requires
+  MULTIEXPLORER_NETWORK_COPY_BENCHMARK=1. No network share was used for this validation.
+
+Removed the unused startup form and its five cases, obsolete smoothing and its
+two cases, and the unused menu helper chain. The five quit-shortcut cases now
+exercise the active shortcut resolver. Legitimate test seams remain available.
+
+VALIDATION
+
+- Standard Debug build: zero warnings and zero errors.
+- Targeted regressions: 619 passed, 11 expected skips, zero remaining failures,
+  across 630 cases. These results combine the main run with the final screenshot
+  rerun using stable test-case IDs.
+- One explicitly enabled local folder-copy benchmark ran and passed, confirming
+  that optional tests execute when their prerequisite is present.
+- Discovery: 2,630 cases; no obsolete startup/smoothing/quit-wrapper cases remain.
+- Reproduced all three original bugs against the new assembly and checked recovery
+  contents, identical protected DACLs, extraction timestamps, bounded snapshots
+  and registrations, and final cache-directory deletion.
+- Tests cover displayed links during a stable-path rewrite, rejected old links,
+  document/heading churn, Back navigation regeneration and the snapshot byte limit.
+- Existing viewer, multiple-window, input, menu, copy/conflict, archive, graph and
+  settings checks passed. Network integration was skipped without a designated share.
+
+The initial test invocation omitted its optional screenshot output directory;
+ten checks failed while saving captures. After creating that directory, all ten
+passed against the unchanged Debug build. All application regression failures
+have been resolved in the final results above.
+
+SUGGESTED MANUAL CHECK
+
+With multiple viewer windows enabled, open several files and close them independently.
+Follow Markdown file links through more than eight pages, then use Back/Forward and
+heading links. Confirm that the active page remains usable while another file loads.
+Preview an Office document and perform normal copy/extract overwrite operations in
+a disposable local folder. Automated tests cover the protected-permission failures.
+
+Evidence directory:
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.AuditFixes.6372b3b00d7643c28326b158d9f58bfc
+
+Final summary:
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.AuditFixes.6372b3b00d7643c28326b158d9f58bfc\validation-summary.json
+
+Original-reproduction results:
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.AuditFixes.6372b3b00d7643c28326b158d9f58bfc\runtime-probes.json

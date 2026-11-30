@@ -12,13 +12,17 @@ internal sealed class OperationBrokerContext : ApplicationContext
     private readonly OperationProgressForm _progressForm;
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private readonly bool _exitWhenIdle;
+    private readonly OperationBrokerPoller _poller;
+    private readonly CancellationTokenSource _pollCancellation = new();
+    private Task? _refreshTask;
     private bool _hasScanned;
     private bool _shutdownRequested;
     private bool _disposed;
 
-    internal OperationBrokerContext(bool exitWhenIdle)
+    internal OperationBrokerContext(bool exitWhenIdle, OperationBrokerPoller? poller = null)
     {
         _exitWhenIdle = exitWhenIdle;
+        _poller = poller ?? new OperationBrokerPoller();
         _progressForm = new OperationProgressForm();
         _progressForm.CancellationRequested += OnCancellationRequested;
         _progressForm.PauseRequested += OnPauseRequested;
@@ -33,91 +37,76 @@ internal sealed class OperationBrokerContext : ApplicationContext
         _refreshTimer.Start();
     }
 
-    private void OnRefreshTimerTick(object? sender, EventArgs e)
+    private async void OnRefreshTimerTick(object? sender, EventArgs e)
     {
+        try { await RefreshAsync(); }
+        catch (OperationCanceledException) when (_disposed || _shutdownRequested) { Debug.WriteLine("Broker polling stopped."); }
+        catch (Exception ex) { Debug.WriteLine($"Could not refresh operation progress: {ex}"); }
+    }
+
+    internal Task RefreshAsync()
+    {
+        if (_disposed) return Task.CompletedTask;
         if (_shutdownRequested)
         {
             ExitThread();
-            return;
+            return Task.CompletedTask;
         }
-
-        ScanRequests();
-        RefreshProgressWindow();
-
-        if (_exitWhenIdle
-            && _hasScanned
-            && _activeOperations.Count == 0
-            && !HasPendingRequests())
-            ExitThread();
+        if (_refreshTask is { IsCompleted: false }) return _refreshTask;
+        HashSet<Guid> completedIds = _activeOperations
+            .Where(static operation => operation.Value.Task.IsCompleted)
+            .Select(static operation => operation.Key).ToHashSet();
+        _refreshTask = PollAndPublishAsync(_activeOperations.Keys.ToHashSet(), completedIds, _pollCancellation.Token);
+        return _refreshTask;
     }
 
-    private void ScanRequests()
+    private async Task PollAndPublishAsync(IReadOnlySet<Guid> activeIds, IReadOnlySet<Guid> completedIds,
+        CancellationToken cancellationToken)
     {
-        _hasScanned = true;
+        OperationBrokerSnapshot result = await Task.Run(() => _poller.Read(activeIds, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_progressForm.InvokeRequired) { Publish(result, completedIds); return; }
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
-            Directory.CreateDirectory(FileOperationStore.DirectoryPath);
-            foreach (string requestPath in Directory.EnumerateFiles(
-                         FileOperationStore.DirectoryPath, "*.request.json"))
+            _progressForm.BeginInvoke((MethodInvoker)(() =>
             {
-                FileOperationRequest request;
                 try
                 {
-                    request = FileOperationStore.ReadRequest(requestPath);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Publish(result, completedIds);
+                    completion.TrySetResult();
                 }
-                catch (Exception ex) when (ex is IOException
-                                           or UnauthorizedAccessException
-                                           or System.Text.Json.JsonException)
-                {
-                    Debug.WriteLine(
-                        $"Could not read operation request '{requestPath}': {ex}");
-                    continue;
-                }
-
-                if (_activeOperations.ContainsKey(request.Id))
-                    continue;
-
-                FileOperationState? previousState = FileOperationStore.TryReadState(
-                    FileOperationStore.StatePath(request.Id));
-                if (previousState != null)
-                {
-                    if (previousState.IsTerminal)
-                    {
-                        FileOperationStore.RemoveTransientArtifacts(request.Id);
-                    }
-                    else
-                    {
-                        TryWriteFailure(request, new InvalidOperationException(
-                            "The previous operation host stopped before completing the operation."));
-                    }
-                    continue;
-                }
-
-                if (FileOperationStore.HasStartupAcknowledgementTimedOut(
-                        request.CreatedUtc, DateTime.UtcNow))
-                {
-                    TryWriteFailure(request, new TimeoutException(
-                        "The file-operation request expired before an operation host acknowledged it."));
-                    continue;
-                }
-
-                FileOperationState queuedState = CreateQueuedState(request);
-                if (!FileOperationStore.TryWriteInitialState(queuedState))
-                    continue;
-
-                if (ThemeManager.Current != request.Theme)
-                {
-                    ThemeManager.SetCurrent(request.Theme);
-                    _progressForm.ApplyTheme();
-                }
-                _activeOperations.Add(request.Id, new OperationWorker(
-                    request, ExecuteOperationAsync(request, _progressForm), Stopwatch.GetTimestamp()));
-            }
+                catch (Exception ex) { completion.TrySetException(ex); }
+            }));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (InvalidOperationException) when (_disposed || cancellationToken.IsCancellationRequested)
         {
-            Debug.WriteLine($"Could not scan operation requests: {ex}");
+            cancellationToken.ThrowIfCancellationRequested();
+            return;
         }
+        await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private void Publish(OperationBrokerSnapshot result, IReadOnlySet<Guid> completedIds)
+    {
+        if (_disposed || _shutdownRequested) return;
+        _hasScanned = true;
+        foreach (FileOperationRequest request in result.NewRequests)
+        {
+            if (_activeOperations.ContainsKey(request.Id)) continue;
+            if (ThemeManager.Current != request.Theme)
+            {
+                ThemeManager.SetCurrent(request.Theme);
+                _progressForm.ApplyTheme();
+            }
+            _activeOperations.Add(request.Id, new OperationWorker(
+                request, ExecuteOperationAsync(request, _progressForm), Stopwatch.GetTimestamp()));
+        }
+        RefreshProgressWindow(result.States, completedIds);
+        if (_exitWhenIdle && _hasScanned && _activeOperations.Count == 0 && !result.HasPendingRequests)
+            ExitThread();
     }
 
     private static async Task ExecuteOperationAsync(
@@ -136,22 +125,22 @@ internal sealed class OperationBrokerContext : ApplicationContext
                 showNativeProgressDialog: false,
                 ownerWindow);
             if (state.IsTerminal)
-                FileOperationStore.RemoveTransientArtifacts(request.Id);
+                await Task.Run(() => FileOperationStore.RemoveTransientArtifacts(request.Id));
         }
         catch (Exception ex)
         {
-            TryWriteFailure(request, ex, stage);
+            await Task.Run(() => OperationBrokerPoller.WriteFailure(request, ex, stage));
         }
     }
 
-    private void RefreshProgressWindow()
+    private void RefreshProgressWindow(IReadOnlyDictionary<Guid, FileOperationState?> states,
+        IReadOnlySet<Guid> completedIds)
     {
         var visibleStates = new List<FileOperationState>(_activeOperations.Count);
         var failures = new List<(FileOperationRequest Request, FileOperationState State)>();
         foreach ((Guid id, OperationWorker worker) in _activeOperations.ToArray())
         {
-            FileOperationState? state = FileOperationStore.TryReadState(
-                FileOperationStore.StatePath(id));
+            states.TryGetValue(id, out FileOperationState? state);
             // Time each worker independently, excluding broker startup. Quick
             // operations finish without creating progress rows or showing a
             // window; the file work itself is never delayed.
@@ -165,7 +154,9 @@ internal sealed class OperationBrokerContext : ApplicationContext
             else if (state is null && showProgress)
                 visibleStates.Add(CreateQueuedState(worker.Request));
 
-            if (worker.Task.IsCompleted)
+            // A worker can finish after this poll read its state. Keep it until
+            // a poll started after completion so its final state is presented.
+            if (completedIds.Contains(id))
             {
                 _activeOperations.Remove(id);
             }
@@ -182,21 +173,8 @@ internal sealed class OperationBrokerContext : ApplicationContext
         _progressForm.UpdateOperations(visibleStates, placement);
     }
 
-    private static FileOperationState CreateQueuedState(FileOperationRequest request)
-    {
-        var state = new FileOperationState
-        {
-            Id = request.Id,
-            Kind = request.Kind,
-            Status = FileOperationStatus.Queued,
-            TotalItems = request.Sources.Length,
-            HostProcessId = Environment.ProcessId,
-            CreatedUtc = request.CreatedUtc,
-            UpdatedUtc = DateTime.UtcNow,
-        };
-        FileOperationPresentation.ApplyRequestContext(state, request);
-        return state;
-    }
+    private static FileOperationState CreateQueuedState(FileOperationRequest request) =>
+        OperationBrokerPoller.CreateQueuedState(request);
 
     private void OnCancellationRequested(object? sender, Guid operationId)
     {
@@ -255,57 +233,24 @@ internal sealed class OperationBrokerContext : ApplicationContext
         _progressForm.BeginInvoke((MethodInvoker)ExitThread);
     }
 
-    private static bool HasPendingRequests()
-    {
-        try
-        {
-            return Directory.Exists(FileOperationStore.DirectoryPath)
-                && Directory.EnumerateFiles(
-                    FileOperationStore.DirectoryPath, "*.request.json").Any();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Debug.WriteLine($"Could not check pending operation requests: {ex}");
-            return true;
-        }
-    }
-
-    private static void TryWriteFailure(
-        FileOperationRequest request, Exception exception,
-        string? failureStage = null)
-    {
-        try
-        {
-            var state = new FileOperationState
-            {
-                Id = request.Id,
-                Kind = request.Kind,
-                Status = FileOperationStatus.Failed,
-                TotalItems = request.Sources.Length,
-                Error = exception.Message,
-                FailureStage = failureStage,
-                FailureExceptionType = exception.GetType().FullName,
-                Result = exception.HResult,
-                HostProcessId = Environment.ProcessId,
-                CreatedUtc = request.CreatedUtc,
-                UpdatedUtc = DateTime.UtcNow,
-            };
-            FileOperationPresentation.ApplyRequestContext(state, request);
-            FileOperationStore.WriteState(state);
-            FileOperationStore.RemoveTransientArtifacts(request.Id);
-        }
-        catch (Exception cleanupException)
-        {
-            Debug.WriteLine(
-                $"Could not publish operation failure state: {cleanupException}");
-        }
-    }
-
     protected override void ExitThreadCore()
+    {
+        DisposeResources();
+        base.ExitThreadCore();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) DisposeResources();
+        base.Dispose(disposing);
+    }
+
+    private void DisposeResources()
     {
         if (!_disposed)
         {
             _disposed = true;
+            _pollCancellation.Cancel();
             _refreshTimer.Stop();
             _refreshTimer.Dispose();
             _progressForm.CancellationRequested -= OnCancellationRequested;
@@ -313,9 +258,9 @@ internal sealed class OperationBrokerContext : ApplicationContext
             _progressForm.ResumeRequested -= OnResumeRequested;
             _progressForm.ShutdownRequested -= OnShutdownRequested;
             _progressForm.Dispose();
+            _pollCancellation.Dispose();
         }
 
-        base.ExitThreadCore();
     }
 
     private sealed record OperationWorker(

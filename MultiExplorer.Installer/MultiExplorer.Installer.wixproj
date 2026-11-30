@@ -4,6 +4,8 @@
     <OutputName>MultiExplorer-Setup</OutputName>
     <!-- Skip WiX ICE checks; Build-Installer.ps1 still validates the MSI payload. -->
     <SuppressValidation>True</SuppressValidation>
+    <!-- Binder symbols belong to build diagnostics, not the installer distribution. -->
+    <SuppressPdbOutput Condition="'$(Configuration)' == 'Release'">true</SuppressPdbOutput>
     <!-- Direct project builds use today's date; Build-Installer.ps1 can override it. -->
     <BuildDate Condition="'$(BuildDate)' == ''">$([System.DateTime]::Today.ToString('yyyy-MM-dd'))</BuildDate>
     <!-- Release builds supply a monotonically increasing AppX identity version so

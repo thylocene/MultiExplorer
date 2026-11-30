@@ -104,10 +104,11 @@ public sealed class IdleCursorTests(ITestOutputHelper output)
         static FieldInfo Field(string name) => typeof(MainForm).GetField(name, Instance)!;
     }
 
-    [Fact]
+    [OptionalFact("MULTIEXPLORER_IDLE_CURSOR_DIAGNOSTIC=1")]
+    [Trait("Category", "Diagnostic")]
     public async Task DiagnoseFullWindowIdleAsync()
     {
-        if (Environment.GetEnvironmentVariable("MULTIEXPLORER_IDLE_CURSOR_DIAGNOSTIC") != "1") return;
+        OptionalTestEnvironment.Require("MULTIEXPLORER_IDLE_CURSOR_DIAGNOSTIC", "1");
         DirectoryInfo folder = Directory.CreateTempSubdirectory("MultiExplorer.FullIdleCursor.");
         string? previousStore = Environment.GetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable);
         Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, Path.Combine(folder.FullName, "operations"));
@@ -175,10 +176,11 @@ public sealed class IdleCursorTests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
+    [OptionalFact("MULTIEXPLORER_IDLE_CURSOR_DIAGNOSTIC=1")]
+    [Trait("Category", "Diagnostic")]
     public async Task DiagnoseIdleShellQueriesAsync()
     {
-        if (Environment.GetEnvironmentVariable("MULTIEXPLORER_IDLE_CURSOR_DIAGNOSTIC") != "1") return;
+        OptionalTestEnvironment.Require("MULTIEXPLORER_IDLE_CURSOR_DIAGNOSTIC", "1");
         DirectoryInfo folder = Directory.CreateTempSubdirectory("MultiExplorer.IdleCursor.");
         try
         {

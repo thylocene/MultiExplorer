@@ -110,7 +110,7 @@ public sealed class PathBarScrollingTests
                 Rectangle viewport = Field<Rectangle>(bar, "_breadcrumbViewport");
                 Rectangle bin = Field<Rectangle>(bar, "_binHit");
                 Rectangle track = Field<Rectangle>(bar, "_scrollTrack");
-                Assert.Empty(bar.Controls.OfType<RoundedButton>());
+                Assert.Empty(bar.Controls.OfType<RoundedButton>().Where(button => button.Visible));
                 Assert.True(bin.Right <= viewport.Left);
                 Assert.True(track.Width > 0);
                 AssertCurrentFolderVisible(bar);

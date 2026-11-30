@@ -141,7 +141,7 @@ public sealed class ExplorerResumeThemeTests(ITestOutputHelper output)
                                 int pane = index;
                                 await threads[pane].InvokeAsync(() => correct &=
                                     NativeMethods.SendMessageI(trees[pane], 0x111F, IntPtr.Zero, IntPtr.Zero)
-                                        == (IntPtr)ColorRef(ThemeManager.Window)
+                                        == (IntPtr)ColorRef(ThemeManager.NavigationPane)
                                     && NativeMethods.SendMessageI(trees[pane], 0x1120, IntPtr.Zero, IntPtr.Zero)
                                         == (IntPtr)ColorRef(ThemeManager.Text));
                             }

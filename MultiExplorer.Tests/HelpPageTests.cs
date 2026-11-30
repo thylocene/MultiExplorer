@@ -6,6 +6,49 @@ namespace MultiExplorer.Tests;
 public sealed class HelpPageTests
 {
     [Fact]
+    public async Task OpenHelpPageAsync_DisplaysPageInBuiltInViewer()
+    {
+        var viewer = new RecordingHelpViewer();
+
+        await PanelInitialLoadingTests.RunOnStaAsync(async _ =>
+        {
+            using var pane = new PanelView(null, helpViewer: viewer);
+
+            pane.ExecuteCommand(CommandBar.Cmd.Help);
+            await viewer.Opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            string helpPath = Assert.Single(viewer.Paths);
+            Assert.Equal(PanelView.HelpFileName, Path.GetFileName(helpPath));
+            Assert.True(File.Exists(helpPath));
+        });
+    }
+
+    [Fact]
+    public async Task PackagedHelpPage_RendersInBundledHtmlViewer()
+    {
+        string testRoot = CreateTestDirectory();
+        string helpPath = Path.Combine(AppContext.BaseDirectory, PanelView.HelpFileName);
+
+        try
+        {
+            await PanelInitialLoadingTests.RunOnStaAsync(async form =>
+            {
+                await using var viewer = new BundledFileViewerSession(
+                    stateDirectory: Path.Combine(testRoot, "viewer-state"),
+                    offscreen: true);
+
+                await viewer.ToggleAsync(form, helpPath);
+
+                Assert.Contains("HtmlViewer", viewer.CurrentPreview!.Renderer);
+            });
+        }
+        finally
+        {
+            Directory.Delete(testRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ResolveHelpPagePathAsync_PrefersInstalledHelpFile()
     {
         string testRoot = CreateTestDirectory();
@@ -82,6 +125,7 @@ public sealed class HelpPageTests
         [
             ("Win + Shift + E", "system tray"),
             ("F1", "Help"),
+            ("Ctrl + Shift + K", "keyboard shortcuts"),
             ("F2", "Rename"),
             ("F4", "address bar"),
             ("F5", "Refresh"),
@@ -120,6 +164,7 @@ public sealed class HelpPageTests
         }
 
         Assert.DoesNotContain(rows, row => row.Shortcut == "Alt + Down");
+        Assert.Equal(rows, KeyboardShortcutCatalog.Entries.Select(entry => (entry.Shortcut, entry.Action)));
     }
 
     private static string NormalizeHelpText(string markup)
@@ -137,5 +182,24 @@ public sealed class HelpPageTests
             Path.GetTempPath(), "MultiExplorer.Tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
         return path;
+    }
+
+    private sealed class RecordingHelpViewer : IBuiltInFileViewer
+    {
+        internal List<string> Paths { get; } = [];
+        internal TaskCompletionSource Opened { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task ToggleAsync(Control owner, string path,
+            CancellationToken cancellationToken = default)
+        {
+            Paths.Add(path);
+            Opened.TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public void ApplyTheme() { }
+        public void Close() { }
+        public void Dispose() { }
     }
 }

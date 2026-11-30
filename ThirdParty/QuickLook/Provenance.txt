@@ -24,6 +24,9 @@ Source\BuildCompatibility.props and .targets, with GitVersion.cs.txt and
 RebuildRenderer.ps1. They support SDK resource generation and unify shared
 System.Memory/Buffers/Numerics/Unsafe dependency versions across all plug-ins.
 Built using .NET SDK 10.0.402 for .NET Framework 4.6.2; application is x64.
+Managed runtime rebuilt on 13 November 2026 from the source checksum above using
+the supplied compatibility inputs. All 26 projects built successfully; managed
+source and native bridges are unchanged. No CLR remote-loading trust override is used.
 
 The separate GPL host's complete source is in Source\MultiExplorer.ViewerHost
 and Source\ViewerHostMessage.cs. It loads IViewer plug-ins directly and embeds

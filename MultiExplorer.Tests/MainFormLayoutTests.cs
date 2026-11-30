@@ -54,7 +54,15 @@ public class MainFormLayoutTests
             MainForm.GetApplicationShortcut(message, (IntPtr)Keys.Return, Keys.Alt));
     }
 
+    [Fact]
+    public void GetApplicationShortcut_LeavesAltShiftEnterForTheFileList()
+    {
+        Assert.Null(MainForm.GetApplicationShortcut(
+            0x0104, (IntPtr)Keys.Return, Keys.Alt | Keys.Shift));
+    }
+
     [Theory]
+    [InlineData((int)Keys.B, CommandBar.Cmd.ShowNavPane)]
     [InlineData((int)Keys.D, CommandBar.Cmd.SelectNone)]
     [InlineData((int)Keys.I, CommandBar.Cmd.InvertSelection)]
     [InlineData(0x4F, CommandBar.Cmd.FolderOptions)]
@@ -71,6 +79,16 @@ public class MainFormLayoutTests
     {
         Assert.Equal(expected,
             MainForm.GetApplicationShortcut(0x0100, (IntPtr)virtualKey, Keys.Control));
+    }
+
+    [Fact]
+    public void GetApplicationShortcut_MapsCtrlShiftBToBothNavigationPanes()
+    {
+        Assert.Equal(CommandBar.Cmd.ToggleNavigationPanes,
+            MainForm.GetApplicationShortcut(0x0100, (IntPtr)Keys.B,
+                Keys.Control | Keys.Shift));
+        Assert.Null(MainForm.GetApplicationShortcut(0x0101, (IntPtr)Keys.B,
+            Keys.Control | Keys.Shift));
     }
 
     [Fact]
@@ -104,6 +122,9 @@ public class MainFormLayoutTests
     }
 
     [Theory]
+    [InlineData((int)Keys.B, Keys.None)]
+    [InlineData((int)Keys.B, Keys.Control | Keys.Shift | Keys.Alt)]
+    [InlineData((int)Keys.B, Keys.Control | Keys.Alt)]
     [InlineData((int)Keys.D, Keys.Control | Keys.Shift)]
     [InlineData((int)Keys.I, Keys.Control | Keys.Shift)]
     [InlineData(0x4F, Keys.Control | Keys.Shift)]
@@ -132,11 +153,11 @@ public class MainFormLayoutTests
     [InlineData(0x0100, 0x51, Keys.Control | Keys.Alt, false)]
     [InlineData(0x0100, 0x50, Keys.Control, false)]
     [InlineData(0x0101, 0x51, Keys.Control, false)]
-    public void IsQuitShortcut_MatchesOnlyCtrlQ(
+    public void GetApplicationShortcut_ExitsOnlyForCtrlQ(
         int message, int virtualKey, Keys modifiers, bool expected)
     {
         Assert.Equal(expected,
-            MainForm.IsQuitShortcut(message, (IntPtr)virtualKey, modifiers));
+            MainForm.GetApplicationShortcut(message, (IntPtr)virtualKey, modifiers) == CommandBar.Cmd.Exit);
     }
 
     [Theory]

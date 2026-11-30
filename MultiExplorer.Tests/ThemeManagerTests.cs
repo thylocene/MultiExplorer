@@ -46,12 +46,36 @@ public sealed class ThemeManagerTests
         });
     }
 
-    [Fact]
-    public void ActiveTabPalette_UsesLightLimeWithDarkText()
+    [Theory]
+    [InlineData(ApplicationTheme.Light)]
+    [InlineData(ApplicationTheme.Dark)]
+    public void ActiveTabPalette_KeepsTabsAndSelectionsReadable(ApplicationTheme theme)
     {
-        Assert.Equal(Color.FromArgb(224, 255, 192),
-            ThemeManager.ActiveTabBackground);
-        Assert.Equal(Color.FromArgb(25, 25, 25), ThemeManager.ActiveTabText);
+        ApplicationTheme previous = ThemeManager.Current;
+        try
+        {
+            ThemeManager.SetCurrent(theme);
+            Assert.True(Contrast(ThemeManager.ActiveTabText, ThemeManager.ActiveTabBackground) >= 7);
+            Assert.Equal(ThemeManager.Text, ThemeManager.ActiveTabText);
+            Assert.NotEqual(ThemeManager.ActiveSelection, ThemeManager.InactiveSelection);
+            Assert.True(Contrast(ThemeManager.ActiveSelectionText, ThemeManager.ActiveSelection) >= 7);
+            Assert.True(Contrast(ThemeManager.InactiveSelectionText, ThemeManager.InactiveSelection) >= 7);
+            Assert.True(Contrast(ThemeManager.MutedText, ThemeManager.Window) >= 4.5);
+        }
+        finally { ThemeManager.SetCurrent(previous); }
+    }
+
+    private static double Contrast(Color first, Color second)
+    {
+        static double Linear(byte channel)
+        {
+            double value = channel / 255d;
+            return value <= .04045 ? value / 12.92 : Math.Pow((value + .055) / 1.055, 2.4);
+        }
+        static double Luminance(Color color) =>
+            .2126 * Linear(color.R) + .7152 * Linear(color.G) + .0722 * Linear(color.B);
+        double a = Luminance(first), b = Luminance(second);
+        return (Math.Max(a, b) + .05) / (Math.Min(a, b) + .05);
     }
 
     [Fact]

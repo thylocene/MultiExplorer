@@ -19,7 +19,7 @@ namespace MultiExplorer;
 /// The native ExplorerBrowser remains alive underneath it for navigation, shell
 /// integration, and the other native view modes.
 /// </summary>
-internal sealed partial class ManagedDetailsListView : ListView
+internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTarget
 {
     private const int MaximumAutomaticNameWidth = 520;
     private const int AdditionalRowPadding = 5;
@@ -31,6 +31,8 @@ internal sealed partial class ManagedDetailsListView : ListView
     private const string DropDescriptionFormat = "DropDescription";
     internal const int VirtualizationThreshold = 512;
     private CancellationTokenSource? _loadCancellation;
+    private readonly Func<string, CancellationToken, Task<DirectorySnapshot>> _snapshotLoader;
+    private CancellationTokenSource? _folderSizeCalculationCancellation;
     private readonly System.Windows.Forms.Timer _fileSystemChangeDebounce;
     private readonly ImageList _rowHeightImageList;
     private readonly DragDropFeedbackWindow _dragFeedbackWindow = new();
@@ -63,6 +65,10 @@ internal sealed partial class ManagedDetailsListView : ListView
     private string? _pendingRenamePath;
     private string? _pendingSelectionPath;
     private string? _pendingRenameSourcePath;
+    
+    // Issue #5: Cache row background color during painting to avoid redundant lookups
+    private Color _cachedRowBackColor;
+    private int _cachedRowBackColorItemIndex = -1;
     private DateTime _suppressFolderRefreshUntilUtc;
     private long _lastBlankAreaClickTick;
     private Point _lastBlankAreaClickPoint;
@@ -119,8 +125,12 @@ internal sealed partial class ManagedDetailsListView : ListView
     internal event EventHandler? VisibleColumnsChanged;
     internal event EventHandler? ColumnOrderChanged;
 
-    internal ManagedDetailsListView()
+    internal ManagedDetailsListView() : this(DirectorySnapshotCache.GetAsync) { }
+
+    internal ManagedDetailsListView(Func<string, CancellationToken, Task<DirectorySnapshot>> snapshotLoader)
     {
+        ArgumentNullException.ThrowIfNull(snapshotLoader);
+        _snapshotLoader = snapshotLoader;
         View = View.Details;
         FullRowSelect = true;
         HideSelection = false;
@@ -172,11 +182,18 @@ internal sealed partial class ManagedDetailsListView : ListView
             _fileSystemChangeDebounce.Stop();
             Reload(_showHiddenItems);
         };
+        InitializeComponent();
     }
 
-    internal string? SelectedPath => SelectedIndices.Count == 0
-        ? null
-        : GetPathAt(SelectedIndices[0]);
+    internal string? SelectedPath
+    {
+        get
+        {
+            foreach (int index in SelectedIndices)
+                if (GetPathAt(index) is { } path) return path;
+            return null;
+        }
+    }
 
     internal bool HasCompletedLoad(string path) =>
         !string.IsNullOrWhiteSpace(path)
@@ -186,6 +203,8 @@ internal sealed partial class ManagedDetailsListView : ListView
     internal bool HasLoadedDirectory(string path) =>
         !string.IsNullOrWhiteSpace(path)
         && string.Equals(path, _successfulLoadPath, StringComparison.OrdinalIgnoreCase);
+
+    internal int FileItemCount => _entries.Count;
 
     internal IReadOnlyList<string> SelectedPaths
     {
@@ -378,6 +397,8 @@ internal sealed partial class ManagedDetailsListView : ListView
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
+        FinishNavigationPresentation();
+        ResetSmoothWheel();
         _responsiveColumnWidthsPending = false;
         Interlocked.Exchange(ref _folderSnapshotUiUpdatePending, 0);
         _columnLayoutGeneration++;
@@ -392,6 +413,10 @@ internal sealed partial class ManagedDetailsListView : ListView
 
     protected override void WndProc(ref Message message)
     {
+        if (HandleNavigationPresentationInput(ref message)) return;
+        PrepareSmoothWheelInput(ref message);
+        if (HandleVirtualFeatureInput(ref message)) return;
+        TranslateVirtualCheckboxMouse(ref message);
         if (_headerMenuRenderer?.TryHandleMessage(ref message) == true) return;
         if (_columnDragFeedback?.ProcessListMessage(ref message) == true) return;
         try
@@ -407,6 +432,13 @@ internal sealed partial class ManagedDetailsListView : ListView
             throw;
         }
         if (message.Msg == WmPaint) SynchronizeDirect3DSurface();
+        if (message.Msg == 0x0100) CorrectVirtualGroupFocus((Keys)message.WParam.ToInt32());
+        if (message.Msg is 0x0202 or 0x0205 or 0x0215) ResetSmoothWheel();
+        if (message.Msg == 0x0205)
+        {
+            _smoothContextMenuLocation = null;
+            _smoothContextMenuHitLocation = null;
+        }
         if (message.Msg is 0x0100 /* WM_KEYDOWN */
             or 0x0114 /* WM_HSCROLL */ or 0x0115 /* WM_VSCROLL */
             or 0x020A /* WM_MOUSEWHEEL */ or 0x020E /* WM_MOUSEHWHEEL */
@@ -528,14 +560,15 @@ internal sealed partial class ManagedDetailsListView : ListView
 
     internal void CancelDirectoryLoad()
     {
+        FinishNavigationPresentation();
+        CancelNavigationPreparation();
+        CancelFolderSizeCalculation();
         CancelNavigationSelection();
         CancelRenameContinuation();
         _loadCancellation?.Cancel();
         _populateGeneration++;
         _fileSystemChangeDebounce.Stop();
-        _folderWatchSubscription?.Dispose();
-        _folderWatchSubscription = null;
-        _watchedFolderPath = null;
+        ReleaseFolderWatches();
         _completedLoadPath = string.Empty;
         _successfulLoadPath = string.Empty;
         _pendingSelectionPath = null;
@@ -563,8 +596,6 @@ internal sealed partial class ManagedDetailsListView : ListView
             _synchronizingItemChecks = true;
             try
             {
-                if (showItemCheckBoxes)
-                    DisableVirtualMode();
                 CheckBoxes = showItemCheckBoxes;
                 PopulateItems(previousSelections);
             }
@@ -587,30 +618,36 @@ internal sealed partial class ManagedDetailsListView : ListView
         if (SelectedIndices.Count == 0) return;
 
         // Clearing the selection can leave a focus marker on an unselected row.
-        int itemIndex = FocusedItem is { Selected: true } focusedItem
+        int itemIndex = FocusedItem is { Selected: true } focusedItem && !IsGroupHeader(focusedItem.Index)
             ? focusedItem.Index
-            : SelectedIndices[0];
+            : FindDisplayEntry(SelectedPath ?? string.Empty);
         string? path = GetPathAt(itemIndex);
         if (path is not null)
             BeginInlineRename(path);
     }
 
-    internal void CreateNewFolderAndBeginRename()
+    internal void CreateNewFolderAndBeginRename() => _ = CreateNewFolderAsync();
+
+    private async Task CreateNewFolderAsync()
     {
-        if (string.IsNullOrWhiteSpace(_folderPath) || !Directory.Exists(_folderPath)) return;
-
-        string name = "New folder";
-        string path = Path.Combine(_folderPath, name);
-        for (int suffix = 2; Directory.Exists(path) || File.Exists(path); suffix++)
-        {
-            name = $"New folder ({suffix})";
-            path = Path.Combine(_folderPath, name);
-        }
-
+        string folder = _folderPath;
+        if (string.IsNullOrWhiteSpace(folder)) return;
         try
         {
-            Directory.CreateDirectory(path);
-            BeginRenameCreatedItem(path);
+            string? path = await Task.Run(() =>
+            {
+                if (!Directory.Exists(folder)) return null;
+                string candidate = Path.Combine(folder, "New folder");
+                for (int suffix = 2; Directory.Exists(candidate) || File.Exists(candidate); suffix++)
+                    candidate = Path.Combine(folder, $"New folder ({suffix})");
+                Directory.CreateDirectory(candidate);
+                return candidate;
+            });
+            if (path is not null) await RunOnUiThreadAsync(() =>
+            {
+                if (!IsDisposed && string.Equals(folder, _folderPath, StringComparison.OrdinalIgnoreCase)) BeginRenameCreatedItem(path);
+                else DirectorySnapshotCache.Invalidate(folder);
+            });
         }
         catch (Exception ex)
         {
@@ -686,6 +723,7 @@ internal sealed partial class ManagedDetailsListView : ListView
 
     internal void ApplyTheme()
     {
+        FinishNavigationPresentation();
         BackColor = ThemeManager.Window;
         ForeColor = ThemeManager.Text;
         if (IsHandleCreated)
@@ -733,8 +771,13 @@ internal sealed partial class ManagedDetailsListView : ListView
     {
         if (disposing && !_ownedResourcesDisposed)
         {
+            CancelFolderSizeCalculation();
             CancelRenameContinuation();
             _ownedResourcesDisposed = true;
+            FinishNavigationPresentation();
+            _navigationAnimation?.Dispose();
+            _smoothWheel?.Dispose();
+            CancelNavigationPreparation();
             ClipboardCutState.Changed -= OnClipboardCutStateChanged;
             CancellationTokenSource? loadCancellation = Interlocked.Exchange(
                 ref _loadCancellation, null);
@@ -743,7 +786,7 @@ internal sealed partial class ManagedDetailsListView : ListView
             lock (_preparedDirectoryGate) _preparedDirectories.Clear();
             _preparedRows = null;
             _fileSystemChangeDebounce.Dispose();
-            _folderWatchSubscription?.Dispose();
+            ReleaseFolderWatches();
             TearDownDirect3DOverlay();
             _dragFeedbackWindow.Dispose();
             _columnDragFeedback.Dispose();
@@ -774,6 +817,8 @@ internal sealed partial class ManagedDetailsListView : ListView
         // Control's base constructor can raise FontChanged before this class has
         // created the backing image list.
         if (_rowHeightImageList is null) return;
+        FinishNavigationPresentation();
+        ResetSmoothWheel();
 
         int rowHeight = Math.Max(
             LogicalToDeviceUnits(GetMinimumRowHeight(_compactMode)),
@@ -798,6 +843,10 @@ internal sealed partial class ManagedDetailsListView : ListView
 
     private void StartLoad(string path, bool showHiddenItems)
     {
+        if (_navigationFrameLoading) _navigationPresentationPath = path;
+        else FinishNavigationPresentation();
+        ResetSmoothWheel();
+        CancelFolderSizeCalculation();
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
         _populateGeneration++;
@@ -823,14 +872,15 @@ internal sealed partial class ManagedDetailsListView : ListView
     {
         if (_folderWatchSubscription is not null
             && string.Equals(_watchedFolderPath, path, StringComparison.OrdinalIgnoreCase)) return;
-        _folderWatchSubscription?.Dispose();
+        if (_folderWatchSubscription is { } previous
+            && !_recentFolderWatches.Any(item => ReferenceEquals(item.Watch, previous))) previous.Dispose();
         _folderWatchSubscription = null;
         _watchedFolderPath = path;
 
         try
         {
-            _folderWatchSubscription = DirectorySnapshotCache.Watch(
-                path, OnFolderSnapshotChanged);
+            _folderWatchSubscription = ExplorerHost.IsNetworkPath(path)
+                ? CreateFolderWatch(path) : RetainLocalFolderWatch(path);
         }
         catch (Exception ex) when (ex is ArgumentException or IOException
             or UnauthorizedAccessException or NotSupportedException)
@@ -943,18 +993,43 @@ internal sealed partial class ManagedDetailsListView : ListView
         CancellationToken cancellationToken)
     {
         PreparedDirectoryRows prepared;
+        DisplaySortState requestedSort = CaptureSortState();
+        bool changingDirectory = !string.Equals(path, _displayedDirectoryPath, StringComparison.OrdinalIgnoreCase);
         try
         {
-            DirectorySnapshot snapshot = await DirectorySnapshotCache.GetAsync(
-                path, cancellationToken);
+            if (string.Equals(path, _navigationPreparationPath, StringComparison.OrdinalIgnoreCase)
+                && _navigationPreparationTask is { IsCompleted: false } preparation)
+            {
+                await EnsureNavigationPresentationAsync(path, cancellationToken);
+                await preparation.WaitAsync(cancellationToken);
+            }
+            Task<DirectorySnapshot> snapshotRead = _snapshotLoader(path, cancellationToken);
+            if (!snapshotRead.IsCompleted) await EnsureNavigationPresentationAsync(path, cancellationToken);
+            DirectorySnapshot snapshot = await snapshotRead;
+            bool reused = false;
+            await RunOnUiThreadAsync(() => reused = TryBindPreparedDirectory(
+                snapshot, showHiddenItems, showFileExtensions, columns, cancellationToken));
+            if (reused) return;
+            await EnsureNavigationPresentationAsync(path, cancellationToken);
             prepared = await Task.Run(
-                () => PrepareDirectoryRows(
+                () =>
+                {
+                    PreparedDirectoryRows rows = PrepareDirectoryRows(
                     snapshot,
                     showHiddenItems,
                     showFileExtensions,
                     columns,
-                    cancellationToken),
+                    cancellationToken);
+                    if (changingDirectory && requestedSort.GroupColumn is null
+                        && snapshot.Items.Count <= MaximumPreparedDirectoryItems
+                        && columns.All(static column => column.PropertyKey is null))
+                        rows.GetDisplayOrder([], requestedSort);
+                    return rows;
+                },
                 cancellationToken);
+            await RunOnUiThreadAsync(() => reused = TryBindPreparedDirectory(
+                snapshot, showHiddenItems, showFileExtensions, columns, cancellationToken));
+            if (reused) return;
         }
         catch (OperationCanceledException)
         {
@@ -1017,6 +1092,7 @@ internal sealed partial class ManagedDetailsListView : ListView
 
         _completedLoadPath = path;
         ApplyNavigationSelection(path);
+        RevealNavigationPresentation(HasLoadedDirectory(path));
         DirectoryLoadCompleted?.Invoke(this, path);
         ContinueRenameAfterLoad();
     }
@@ -1046,7 +1122,14 @@ internal sealed partial class ManagedDetailsListView : ListView
         // FinishRename applies the latest entries once the native editor closes.
         if (_renameInProgress || IsInlineRenameActive()) return;
         displayEntries = PreserveRenameDisplayOrder(displayEntries);
-        if (TryUpdateExistingRows(displayEntries)) return;
+        if (_groupColumn is { } grouping && VirtualMode && displayEntries.Length < VirtualizationThreshold
+            && !displayEntries.Any(static row => row.GroupHeader is not null))
+            displayEntries = AddVirtualGroupHeaders(displayEntries, grouping);
+        bool changingDirectory = !string.Equals(_displayedDirectoryPath, _folderPath, StringComparison.OrdinalIgnoreCase);
+        if (!changingDirectory
+            && TryUpdateExistingRows(displayEntries)) return;
+        ResetSmoothWheel();
+        _displayedDirectoryPath = _folderPath;
 
         // Capture scroll and focus anchors against the rows currently on screen,
         // before the new order replaces them.
@@ -1075,7 +1158,8 @@ internal sealed partial class ManagedDetailsListView : ListView
         bool useVirtualMode = ShouldVirtualizeRows(
             _displayEntries.Count,
             grouping: _groupColumn is not null,
-            checkBoxes: CheckBoxes);
+            checkBoxes: CheckBoxes)
+            || VirtualMode;
 
         BeginUpdate();
         try
@@ -1084,12 +1168,9 @@ internal sealed partial class ManagedDetailsListView : ListView
             _virtualItemCache.Clear();
             if (useVirtualMode)
             {
-                if (VirtualMode)
+                if (!VirtualMode)
                 {
-                    VirtualListSize = 0;
-                }
-                else
-                {
+                    base.CheckBoxes = false;
                     Items.Clear();
                     Groups.Clear();
                     ShowGroups = false;
@@ -1097,6 +1178,16 @@ internal sealed partial class ManagedDetailsListView : ListView
                 }
 
                 VirtualListSize = _displayEntries.Count;
+                if (IsHandleCreated)
+                {
+                    var clear = new NativeMethods.LVITEMW
+                    {
+                        mask = NativeMethods.LVIF_STATE,
+                        stateMask = NativeMethods.LVIS_SELECTED | 0x0001 /* LVIS_FOCUSED */,
+                    };
+                    NativeMethods.SendMessageLv(Handle, NativeMethods.LVM_SETITEMSTATE, -1, ref clear);
+                }
+                if (changingDirectory && _displayEntries.Count > 0) TopItem = Items[0];
                 RestoreVirtualSelections(previousSelections);
             }
             else
@@ -1238,9 +1329,7 @@ internal sealed partial class ManagedDetailsListView : ListView
         bool checkBoxes)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(itemCount);
-        return itemCount >= VirtualizationThreshold
-            && !grouping
-            && !checkBoxes;
+        return itemCount >= VirtualizationThreshold;
     }
 
     /// <summary>Snapshot of every field that influences row order, read on the UI
@@ -1410,6 +1499,13 @@ internal sealed partial class ManagedDetailsListView : ListView
 
     private ListViewItem CreateListViewItem(ManagedFileItem entry)
     {
+        if (entry.GroupHeader is { } caption)
+        {
+            string[] cells = new string[_visibleColumns.Count];
+            Array.Fill(cells, string.Empty);
+            cells[0] = caption;
+            return new ListViewItem(cells);
+        }
         var values = _visibleColumns.Select(entry.GetDisplayValue).ToArray();
         return new ListViewItem(values)
         {
@@ -1418,7 +1514,7 @@ internal sealed partial class ManagedDetailsListView : ListView
         };
     }
 
-    private string? GetPathAt(int index) => index >= 0 && index < _displayEntries.Count
+    private string? GetPathAt(int index) => index >= 0 && index < _displayEntries.Count && !IsGroupHeader(index)
         ? _displayEntries[index].FullPath
         : null;
 
@@ -1500,7 +1596,7 @@ internal sealed partial class ManagedDetailsListView : ListView
         SynchronizeDirect3DSurface();
         int selectionLength = GetInitialRenameSelectionLength(
             item.Text,
-            Directory.Exists(path),
+            _displayEntries[itemIndex].IsDirectory,
             _showFileExtensions);
         if (!TrySelectRenameText(selectionLength))
         {
@@ -1523,6 +1619,7 @@ internal sealed partial class ManagedDetailsListView : ListView
             IntPtr.Zero,
             IntPtr.Zero);
         if (editor == IntPtr.Zero) return false;
+        PositionVirtualCheckboxEditor(editor);
 
         NativeMethods.SendMessageI(
             editor,
@@ -1916,8 +2013,15 @@ internal sealed partial class ManagedDetailsListView : ListView
             return _measuredContentWidths;
         }
 
-        int[] widths = ListViewContentSizing.MeasureWidths(this, _displayEntries.Count,
-            (row, column) => _displayEntries[row].GetDisplayValue(_visibleColumns[column]), leading);
+        ColumnWidthMeasurement? previous = _preparedRows?.ColumnWidths;
+        int[] widths = previous is not null && previous.Dpi == DeviceDpi
+            && previous.Leading == leading && previous.RowCount == _displayEntries.Count
+            && ReferenceEquals(previous.Font, Font) && previous.Columns.AsSpan().SequenceEqual(columns)
+                ? previous.Widths
+                : ListViewContentSizing.MeasureWidths(this, _displayEntries.Count,
+                    (row, column) => _displayEntries[row].GetDisplayValue(_visibleColumns[column]), leading);
+        if (_preparedRows is { } prepared)
+            prepared.ColumnWidths = new(DeviceDpi, leading, _displayEntries.Count, Font, columns, widths);
         _measuredContentWidths = widths;
         _measuredDisplayGeneration = _displayGeneration;
         _measuredDpi = DeviceDpi;
@@ -2378,7 +2482,7 @@ internal sealed partial class ManagedDetailsListView : ListView
     private Color GetItemTextColor(ListViewItem item) => !item.Selected
         ? ThemeManager.FileItemText(item.Index >= 0 && item.Index < _displayEntries.Count
             ? _displayEntries[item.Index].Attributes : FileAttributes.Normal)
-        : _hasInputFocus ? Color.White : ThemeManager.InactiveSelectionText;
+        : _hasInputFocus ? ThemeManager.ActiveSelectionText : ThemeManager.InactiveSelectionText;
 
     private void OnItemActivate(object? sender, EventArgs e)
     {
@@ -2389,14 +2493,15 @@ internal sealed partial class ManagedDetailsListView : ListView
     private void OnMouseUp(object? sender, MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Right) return;
-        ListViewHitTestInfo hit = HitTest(e.Location);
+        Point location = _smoothContextMenuLocation ?? e.Location;
+        ListViewHitTestInfo hit = HitTest(_smoothContextMenuHitLocation ?? e.Location);
         if (hit.Item?.Tag is not string path)
         {
-            if (e.Location.Y < Font.Height + LogicalToDeviceUnits(12))
-                RequestHeaderContextMenu(PointToScreen(e.Location));
+            if (location.Y < Font.Height + LogicalToDeviceUnits(12))
+                RequestHeaderContextMenu(PointToScreen(location));
             else
                 BackgroundContextMenuRequested?.Invoke(this,
-                    new ManagedBackgroundContextMenuEventArgs(e.Location));
+                    new ManagedBackgroundContextMenuEventArgs(location));
             return;
         }
 
@@ -2406,7 +2511,7 @@ internal sealed partial class ManagedDetailsListView : ListView
             hit.Item.Selected = true;
         }
         hit.Item.Focused = true;
-        ContextMenuRequested?.Invoke(this, new ManagedContextMenuEventArgs(path, e.Location));
+        ContextMenuRequested?.Invoke(this, new ManagedContextMenuEventArgs(path, location));
     }
 
     private void OnMouseDown(object? sender, MouseEventArgs e)
@@ -2473,6 +2578,27 @@ internal sealed partial class ManagedDetailsListView : ListView
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
+        if (VirtualMode && CheckBoxes && e.KeyCode == Keys.Space && e.Modifiers == Keys.None
+            && ExplorerHost.FileViewer == FileViewerMode.Disabled && FocusedItem is { } checkedItem
+            && !IsGroupHeader(checkedItem.Index))
+        {
+            checkedItem.Selected = !checkedItem.Selected;
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return;
+        }
+        if (e.KeyCode == Keys.Enter && e.Modifiers == (Keys.Alt | Keys.Shift))
+        {
+            string[] selectedFolders = GetSelectedFolderPaths();
+            if (selectedFolders.Length > 0)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                _ = CalculateFolderSizesAsync(selectedFolders, _folderPath);
+                return;
+            }
+        }
+
         CommandBar.Cmd? command = e.KeyCode switch
         {
             Keys.C when e.Modifiers == (Keys.Control | Keys.Shift) =>
@@ -2502,6 +2628,89 @@ internal sealed partial class ManagedDetailsListView : ListView
         CommandRequested?.Invoke(this, value);
         e.Handled = true;
         e.SuppressKeyPress = true;
+    }
+
+    private string[] GetSelectedFolderPaths()
+    {
+        var paths = new List<string>(SelectedIndices.Count);
+        foreach (int index in SelectedIndices)
+            if ((uint)index < (uint)_displayEntries.Count
+                && _displayEntries[index].IsDirectory)
+                paths.Add(_displayEntries[index].FullPath);
+        return paths.ToArray();
+    }
+
+    private async Task CalculateFolderSizesAsync(string[] folderPaths, string folderPath)
+    {
+        CancelFolderSizeCalculation();
+        var cancellation = new CancellationTokenSource();
+        _folderSizeCalculationCancellation = cancellation;
+        try
+        {
+            (Dictionary<string, long> sizes, string[] incompletePaths) = await Task.Run(
+                () => CalculateFolderSizes(folderPaths, cancellation.Token),
+                cancellation.Token);
+            if (cancellation.IsCancellationRequested || IsDisposed || Disposing
+                || !string.Equals(folderPath, _folderPath, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var selected = new HashSet<string>(folderPaths, StringComparer.OrdinalIgnoreCase);
+            _entries = _entries.Select(item =>
+            {
+                if (!item.IsDirectory || !selected.Contains(item.FullPath)) return item;
+                return sizes.TryGetValue(item.FullPath, out long bytes)
+                    ? item with { Size = FormatFileSize(bytes), SizeBytes = bytes }
+                    : item with { Size = string.Empty, SizeBytes = 0 };
+            }).ToArray();
+            _preparedRows = null;
+            await RefreshDisplayAsync();
+
+            if (!cancellation.IsCancellationRequested && incompletePaths.Length > 0)
+                AppLog.Warn(null, nameof(CalculateFolderSizesAsync),
+                    $"Could not fully calculate the sizes of {incompletePaths.Length} selected folder(s); their Size values remain blank.");
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            AppLog.Debug(nameof(CalculateFolderSizesAsync), "Folder-size calculation was canceled.");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn(ex, nameof(CalculateFolderSizesAsync),
+                "Could not calculate the selected folder sizes.");
+        }
+        finally
+        {
+            if (ReferenceEquals(_folderSizeCalculationCancellation, cancellation))
+                _folderSizeCalculationCancellation = null;
+            cancellation.Dispose();
+        }
+    }
+
+    private static (Dictionary<string, long> Sizes, string[] IncompletePaths)
+        CalculateFolderSizes(IReadOnlyList<string> folderPaths, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(folderPaths);
+        var sizes = new Dictionary<string, long>(folderPaths.Count,
+            StringComparer.OrdinalIgnoreCase);
+        var incompletePaths = new List<string>();
+        foreach (string path in folderPaths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SelectedSizeResult result = SelectionSizeCalculator.Calculate([path], cancellationToken);
+            if (result.IsComplete && result.SelectedFolderCount == 1)
+                sizes.Add(path, result.Bytes);
+            else
+                incompletePaths.Add(path);
+        }
+
+        return (sizes, [.. incompletePaths]);
+    }
+
+    private void CancelFolderSizeCalculation()
+    {
+        CancellationTokenSource? cancellation = _folderSizeCalculationCancellation;
+        _folderSizeCalculationCancellation = null;
+        cancellation?.Cancel();
     }
 
     private bool IsInlineRenameActive() =>
@@ -2560,6 +2769,9 @@ internal sealed partial class ManagedDetailsListView : ListView
     protected override void OnBeforeLabelEdit(LabelEditEventArgs e)
     {
         ArgumentNullException.ThrowIfNull(e);
+        if (_navigationFrameLoading || IsGroupHeader(e.Item)) { e.CancelEdit = true; return; }
+        FinishNavigationPresentation();
+        ResetSmoothWheel();
         bool nativeRename = !_renameInProgress;
         base.OnBeforeLabelEdit(e);
         if (e.CancelEdit) return;
@@ -2611,7 +2823,7 @@ internal sealed partial class ManagedDetailsListView : ListView
         string newName = BuildFileSystemName(
             Path.GetFileName(path),
             e.Label,
-            Directory.Exists(path),
+            _displayEntries[e.Item].IsDirectory,
             _showFileExtensions);
         var rename = new ManagedRenameEventArgs(path, newName);
         _stopRenameAfterCommit = false;
@@ -2872,10 +3084,12 @@ internal sealed partial class ManagedDetailsListView : ListView
         OperationManager.Current?.Start(operation, paths, destinationPath);
     }
 
-    private string GetDropDestination(Point clientPoint) =>
-        HitTest(clientPoint).Item?.Tag is string targetPath && Directory.Exists(targetPath)
-            ? targetPath
-            : _folderPath;
+    private string GetDropDestination(Point clientPoint)
+    {
+        int index = HitTest(clientPoint).Item?.Index ?? -1;
+        return (uint)index < (uint)_displayEntries.Count && _displayEntries[index].IsDirectory
+            ? _displayEntries[index].FullPath : _folderPath;
+    }
 
     internal static bool IsRedundantMove(IEnumerable<string> sourcePaths, string destinationPath)
     {
@@ -2964,24 +3178,35 @@ internal sealed partial class ManagedDetailsListView : ListView
                 textBounds, DeviceDpi, _sortAscending);
 
         TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? string.Empty, Font,
-            textBounds, ThemeManager.Text,
+            textBounds, ThemeManager.MutedText,
             GetTextFlags(e.Header?.TextAlign ?? HorizontalAlignment.Left));
     }
 
     private void OnDrawItem(object? sender, DrawListViewItemEventArgs e)
     {
+        if (IsGroupHeader(e.ItemIndex)) { DrawVirtualGroupHeader(e); return; }
         if (Direct3DRenderingActive) return;
         if (e.Item is not { } item) return;
-        ListViewRowBackground.DrawTrailingArea(this, e.Graphics, e.Bounds,
-            GetItemBackColor(item));
+        
+        // Issue #5: Cache the row background color to avoid re-computing in OnDrawSubItem
+        _cachedRowBackColor = GetItemBackColor(item);
+        _cachedRowBackColorItemIndex = e.ItemIndex;
+        
+        ListViewRowBackground.DrawTrailingArea(this, e.Graphics, e.Bounds, _cachedRowBackColor);
     }
 
     private void OnDrawSubItem(object? sender, DrawListViewSubItemEventArgs e)
     {
+        if (IsGroupHeader(e.ItemIndex)) return;
         if (Direct3DRenderingActive) return;
         if (e.Item is not { } item || e.SubItem is not { } subItem) return;
-        Color background = GetItemBackColor(item);
+        
+        // Issue #5: Reuse cached background color instead of re-computing
+        Color background = _cachedRowBackColorItemIndex == e.ItemIndex 
+            ? _cachedRowBackColor 
+            : GetItemBackColor(item);
         Color foreground = GetItemTextColor(item);
+        
         e.Graphics.FillRectangle(GdiResourceCache.GetSolid(background), e.Bounds);
         int textInset = LogicalToDeviceUnits(6);
         Rectangle textBounds = Rectangle.Inflate(e.Bounds, -textInset, 0);
@@ -3157,8 +3382,11 @@ internal sealed partial class ManagedDetailsListView : ListView
         IReadOnlyDictionary<string, string> Properties)
     {
         internal string OriginalOrderName { get; init; } = Name;
+        internal string? GroupHeader { get; init; }
 
-        internal string GetDisplayValue(ColumnDefinition column) => column.Id switch
+        internal string GetDisplayValue(ColumnDefinition column) => GroupHeader is not null
+            ? column.Id == "Name" ? Name : string.Empty
+            : column.Id switch
         {
             "Name" => Name,
             "DateModified" => Modified.ToString("g"),

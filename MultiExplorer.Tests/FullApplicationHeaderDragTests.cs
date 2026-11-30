@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Xunit.Abstractions;
@@ -199,7 +200,7 @@ public sealed class FullApplicationHeaderDragTests(ITestOutputHelper output)
                         completed.TrySetResult();
                     }
                     catch (Exception ex) { completed.TrySetException(ex); }
-                    finally { form.Close(); }
+                    finally { Application.ExitThread(); }
                 };
                 Application.Run(form);
             }
@@ -215,8 +216,12 @@ public sealed class FullApplicationHeaderDragTests(ITestOutputHelper output)
         thread.Start();
         try
         {
-            await completed.Task.WaitAsync(TimeSpan.FromSeconds(45));
-            await exited.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Exception? failure = null;
+            try { await completed.Task.WaitAsync(TimeSpan.FromSeconds(45)); }
+            catch (Exception ex) { failure = ex; }
+            try { await exited.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (Exception ex) { failure ??= ex; }
+            if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
         }
         finally { output.WriteLine(trace.ToString()); }
     }

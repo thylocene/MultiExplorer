@@ -13,6 +13,7 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
     internal event EventHandler? ForwardRequested;
     internal nint PreviewHandle => pnlPreview.Handle;
     internal Size ViewportSize => pnlPreview.ClientSize;
+    internal bool IsLoading => spnLoading.Active;
 
     internal BuiltInFileViewerForm(Control owner)
     {
@@ -32,15 +33,30 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
         _path = path;
         lblFileName.Text = Path.GetFileName(path);
         Text = $"MultiExplorer — Built-in viewer — {lblFileName.Text}";
-        SetStatus("Loading preview…");
+        SetLoading(true, "Loading preview…");
         pnlPreview.Focus();
     }
 
     internal void SetStatus(string text)
     {
+        ArgumentNullException.ThrowIfNull(text);
         if (IsDisposed || Disposing) return;
         if (InvokeRequired) { BeginInvoke(new Action(() => SetStatus(text))); return; }
         lblStatus.Text = text;
+    }
+
+    internal void SetLoading(bool loading, string? status = null)
+    {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired) { BeginInvoke(new Action(() => SetLoading(loading, status))); return; }
+        spnLoading.Active = loading;
+        tlpLoading.Visible = loading;
+        if (loading) tlpLoading.BringToFront();
+        if (status is not null)
+        {
+            lblStatus.Text = status;
+            if (loading) lblLoading.Text = status;
+        }
     }
 
     internal void SetNavigationState(bool canGoBack, bool canGoForward)

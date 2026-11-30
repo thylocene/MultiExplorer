@@ -35,8 +35,6 @@ internal sealed class NativeMenuIconSet(int dpi) : IDisposable
     private const int GlyphRenderScale = 4;
     private const uint MiimBitmap = 0x0080;
     private const uint DibRgbColors = 0;
-    private const uint SiigbfIconOnly = 0x00000004;
-    private const uint SiigbfScaleUp = 0x00000100;
     private readonly int _dpi = Math.Max(96, dpi);
     private readonly List<IntPtr> _bitmapHandles = [];
     private bool _disposed;
@@ -71,17 +69,6 @@ internal sealed class NativeMenuIconSet(int dpi) : IDisposable
             CreateGlyphBitmap(glyph));
     }
 
-    internal bool ApplyFileTypeIcon(IntPtr menu, uint commandId, string path)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (menu == IntPtr.Zero)
-            throw new ArgumentException("A menu handle is required.", nameof(menu));
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-
-        IntPtr bitmap = CreateFileTypeBitmap(path);
-        return ApplyBitmap(menu, commandId, byPosition: false, bitmap);
-    }
-
     private bool ApplyBitmap(IntPtr menu, uint item, bool byPosition,
         IntPtr bitmap)
     {
@@ -99,97 +86,6 @@ internal sealed class NativeMenuIconSet(int dpi) : IDisposable
 
         _bitmapHandles.Add(bitmap);
         return true;
-    }
-
-    private IntPtr CreateFileTypeBitmap(string path)
-    {
-        IntPtr shellBitmap = GetShellFileTypeBitmap(path);
-        if (shellBitmap == IntPtr.Zero)
-            return CreateGlyphBitmap(CompactMenuGlyph.Open);
-
-        try
-        {
-            int iconSize = GetIconPixelSize(_dpi);
-            if (GetObjectBitmap(shellBitmap, Marshal.SizeOf<NativeBitmap>(),
-                    out NativeBitmap source) <= 0
-                || source.Width <= 0 || source.Height == 0)
-                return CreateGlyphBitmap(CompactMenuGlyph.Open);
-
-            int sourceWidth = source.Width;
-            int sourceHeight = Math.Abs(source.Height);
-            int sourceStride = sourceWidth * 4;
-            var sourcePixels = new byte[sourceStride * sourceHeight];
-            var sourceInfo = CreateBitmapInfo(sourceWidth, sourceHeight);
-            IntPtr screenDc = GetDC(IntPtr.Zero);
-            try
-            {
-                if (screenDc == IntPtr.Zero
-                    || GetDIBits(screenDc, shellBitmap, 0, (uint)sourceHeight,
-                        sourcePixels, ref sourceInfo, DibRgbColors) == 0)
-                    return CreateGlyphBitmap(CompactMenuGlyph.Open);
-            }
-            finally
-            {
-                if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
-            }
-
-            int bitmapWidth = GetBitmapPixelWidth(_dpi);
-            IntPtr target = CreateBitmapCanvas(bitmapWidth, iconSize,
-                out IntPtr targetBits);
-            int copyWidth = Math.Min(iconSize, sourceWidth);
-            int copyHeight = Math.Min(iconSize, sourceHeight);
-            int sourceX = Math.Max(0, (sourceWidth - copyWidth) / 2);
-            int sourceY = Math.Max(0, (sourceHeight - copyHeight) / 2);
-            int targetX = Math.Max(0, (iconSize - copyWidth) / 2);
-            int targetY = Math.Max(0, (iconSize - copyHeight) / 2);
-            int targetStride = bitmapWidth * 4;
-            int rowBytes = copyWidth * 4;
-            var row = new byte[rowBytes];
-            for (int y = 0; y < copyHeight; y++)
-            {
-                Buffer.BlockCopy(sourcePixels,
-                    ((sourceY + y) * sourceStride) + (sourceX * 4),
-                    row, 0, rowBytes);
-                Marshal.Copy(row, 0,
-                    IntPtr.Add(targetBits,
-                        ((targetY + y) * targetStride) + (targetX * 4)),
-                    rowBytes);
-            }
-
-            return target;
-        }
-        finally
-        {
-            DeleteObject(shellBitmap);
-        }
-    }
-
-    private IntPtr GetShellFileTypeBitmap(string path)
-    {
-        Guid imageFactoryId = typeof(IShellItemImageFactory).GUID;
-        int result = NativeMethods.SHCreateItemFromParsingName(path, IntPtr.Zero,
-            ref imageFactoryId, out IntPtr factoryPointer);
-        if (result < 0 || factoryPointer == IntPtr.Zero) return IntPtr.Zero;
-
-        IShellItemImageFactory? factory = null;
-        try
-        {
-            factory = (IShellItemImageFactory)
-                Marshal.GetObjectForIUnknown(factoryPointer);
-            int iconSize = GetIconPixelSize(_dpi);
-            var requestedSize = new ShellSize { Width = iconSize, Height = iconSize };
-            result = factory.GetImage(requestedSize,
-                SiigbfIconOnly | SiigbfScaleUp, out IntPtr bitmap);
-            if (result >= 0) return bitmap;
-
-            if (bitmap != IntPtr.Zero) DeleteObject(bitmap);
-            return IntPtr.Zero;
-        }
-        finally
-        {
-            if (factory is not null) Marshal.ReleaseComObject(factory);
-            Marshal.Release(factoryPointer);
-        }
     }
 
     private IntPtr CreateGlyphBitmap(CompactMenuGlyph glyph)
@@ -583,34 +479,6 @@ internal sealed class NativeMenuIconSet(int dpi) : IDisposable
         _bitmapHandles.Clear();
     }
 
-    [ComImport]
-    [Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellItemImageFactory
-    {
-        [PreserveSig]
-        int GetImage(ShellSize size, uint flags, out IntPtr bitmap);
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ShellSize
-    {
-        internal int Width;
-        internal int Height;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct NativeBitmap
-    {
-        internal int Type;
-        internal int Width;
-        internal int Height;
-        internal int WidthBytes;
-        internal ushort Planes;
-        internal ushort BitsPixel;
-        internal IntPtr Bits;
-    }
-
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct MenuItemInfo
     {
@@ -660,15 +528,6 @@ internal sealed class NativeMenuIconSet(int dpi) : IDisposable
     private static extern IntPtr CreateDIBSection(IntPtr deviceContext,
         ref BitmapInfo bitmapInfo, uint usage, out IntPtr bits,
         IntPtr section, uint offset);
-
-    [DllImport("gdi32.dll", EntryPoint = "GetObjectW")]
-    private static extern int GetObjectBitmap(IntPtr bitmap, int bufferSize,
-        out NativeBitmap bitmapData);
-
-    [DllImport("gdi32.dll")]
-    private static extern int GetDIBits(IntPtr deviceContext, IntPtr bitmap,
-        uint startScan, uint scanLines, [Out] byte[] bits,
-        ref BitmapInfo bitmapInfo, uint usage);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetDC(IntPtr window);

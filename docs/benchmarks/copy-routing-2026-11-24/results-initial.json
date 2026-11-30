@@ -1,0 +1,171 @@
+{
+  "Baseline": "1.8.162.0",
+  "Candidate": "1.8.164.0",
+  "Runtime": "8.0.34",
+  "Processors": 16,
+  "Scope": "Synthetic local same-volume workloads, warm caches, one warm-up and three alternating-order measured rounds. Includes preflight, transfer, metadata and progress persistence; excludes fixture creation and hash/timestamp verification. No explicit durability flush, cold-cache, sustained-throughput or network claim.",
+  "Samples": [
+    {
+      "Workload": "SmallFiles",
+      "Engine": "After",
+      "Round": 1,
+      "Files": 1024,
+      "Total": 621.2,
+      "Scan": 2.2836,
+      "Fast": true
+    },
+    {
+      "Workload": "SmallFiles",
+      "Engine": "Before",
+      "Round": 1,
+      "Files": 1024,
+      "Total": 601.0377,
+      "Scan": 1.9587,
+      "Fast": true
+    },
+    {
+      "Workload": "SmallFiles",
+      "Engine": "Before",
+      "Round": 2,
+      "Files": 1024,
+      "Total": 618.6277,
+      "Scan": 1.664,
+      "Fast": true
+    },
+    {
+      "Workload": "SmallFiles",
+      "Engine": "After",
+      "Round": 2,
+      "Files": 1024,
+      "Total": 626.3019,
+      "Scan": 2.6965,
+      "Fast": true
+    },
+    {
+      "Workload": "SmallFiles",
+      "Engine": "After",
+      "Round": 3,
+      "Files": 1024,
+      "Total": 693.895,
+      "Scan": 2.1001,
+      "Fast": true
+    },
+    {
+      "Workload": "SmallFiles",
+      "Engine": "Before",
+      "Round": 3,
+      "Files": 1024,
+      "Total": 598.8143,
+      "Scan": 2.6828,
+      "Fast": true
+    },
+    {
+      "Workload": "MixedWithCompressedFile",
+      "Engine": "After",
+      "Round": 1,
+      "Files": 1024,
+      "Total": 632.4954,
+      "Scan": 3.3048,
+      "Fast": true
+    },
+    {
+      "Workload": "MixedWithCompressedFile",
+      "Engine": "Before",
+      "Round": 1,
+      "Files": 1024,
+      "Total": 11555.4181,
+      "Scan": 2.1294,
+      "Fast": false
+    },
+    {
+      "Workload": "MixedWithCompressedFile",
+      "Engine": "Before",
+      "Round": 2,
+      "Files": 1024,
+      "Total": 11426.8957,
+      "Scan": 3.0921,
+      "Fast": false
+    },
+    {
+      "Workload": "MixedWithCompressedFile",
+      "Engine": "After",
+      "Round": 2,
+      "Files": 1024,
+      "Total": 659.9744,
+      "Scan": 3.0593,
+      "Fast": true
+    },
+    {
+      "Workload": "MixedWithCompressedFile",
+      "Engine": "After",
+      "Round": 3,
+      "Files": 1024,
+      "Total": 661.0489,
+      "Scan": 2.615,
+      "Fast": true
+    },
+    {
+      "Workload": "MixedWithCompressedFile",
+      "Engine": "Before",
+      "Round": 3,
+      "Files": 1024,
+      "Total": 11862.9128,
+      "Scan": 3.1408,
+      "Fast": false
+    },
+    {
+      "Workload": "LargeFilesAheadOfSmallFiles",
+      "Engine": "After",
+      "Round": 1,
+      "Files": 1044,
+      "Total": 711.0581,
+      "Scan": 1.5103,
+      "Fast": true
+    },
+    {
+      "Workload": "LargeFilesAheadOfSmallFiles",
+      "Engine": "Before",
+      "Round": 1,
+      "Files": 1044,
+      "Total": 795.0632,
+      "Scan": 2.7621,
+      "Fast": true
+    },
+    {
+      "Workload": "LargeFilesAheadOfSmallFiles",
+      "Engine": "Before",
+      "Round": 2,
+      "Files": 1044,
+      "Total": 800.4664,
+      "Scan": 2.4722,
+      "Fast": true
+    },
+    {
+      "Workload": "LargeFilesAheadOfSmallFiles",
+      "Engine": "After",
+      "Round": 2,
+      "Files": 1044,
+      "Total": 714.8053,
+      "Scan": 2.5496,
+      "Fast": true
+    },
+    {
+      "Workload": "LargeFilesAheadOfSmallFiles",
+      "Engine": "After",
+      "Round": 3,
+      "Files": 1044,
+      "Total": 842.3025,
+      "Scan": 2.128,
+      "Fast": true
+    },
+    {
+      "Workload": "LargeFilesAheadOfSmallFiles",
+      "Engine": "Before",
+      "Round": 3,
+      "Files": 1044,
+      "Total": 865.7366,
+      "Scan": 2.3413,
+      "Fast": true
+    }
+  ]
+}

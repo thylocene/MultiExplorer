@@ -4,6 +4,753 @@ Durable decisions and conventions, newest first. Record choices that future sess
 consistent — not routine edits. Read this before changing versioning, the installer flow, or
 address-bar behaviour.
 
+## 2026-11-29 - Package the Settings and lifecycle fixes as MSI 1.8.167
+
+The user explicitly requests a new MSI after the tested SettingsForm high-DPI
+layout fix and OperationManager lifecycle cleanup. Build Release only with product
+version 1.8.167, increment the shared patch version, and preserve the previous
+signed 1.8.166 installer and Office-source companion. Keep the standard Debug
+1.8.166 output unchanged; another Debug build is not part of this release task.
+
+Keep the upgrade family, increasing binary and identity versions, pinned runtime
+and complete preview payloads. Reuse the existing MultiExplorer signing certificate
+with cached dependencies and no online timestamp. Verify the extracted MSI against
+the fresh Release publish, check installer launch conditions without installing,
+and supply the matching Office-source companion. Do not install the package or
+change certificate trust stores during validation.
+
+Run native CMS and MSI SIP digest verification only against a disposable local
+temporary copy; the MSI SIP can update compound-container root timestamps. Treat
+the self-signed root trust warning as expected, require no digest mismatch, and
+confirm the delivered MSI hash and modification time remain unchanged.
+
+## 2026-11-24 - Package the tested mixed-copy changes as MSI 1.8.166
+
+The user explicitly requests an updated MSI after the Debug copy-safety fixes.
+Build Release only with product version 1.8.166, packaging the mixed-copy
+performance changes and the tested replacement-safety and Shell-prompt repairs.
+Preserve every file in the standard Debug 1.8.165 output and retain the previous
+signed 1.8.163 installer and Office-source companion during this release task.
+
+Keep the upgrade family, increasing binary and identity versions, pinned runtime
+and complete preview payloads. Reuse the existing MultiExplorer signing certificate
+with cached dependencies. Verify the extracted MSI against the Release publish,
+installer launch conditions and matching Office-source companion. Do not install
+the package or change certificate trust stores during validation.
+
+Run native SIP digest creation only against a disposable local temporary copy:
+the MSI SIP updates the compound-container root timestamp even during digest
+creation. Verify CMS and SIP digests on that copy and check the delivered MSI's
+hash and modification time remain unchanged. A self-signed root trust warning
+does not replace independent cryptographic signature and payload verification.
+
+## 2026-11-24 - Protect mixed-copy replacements and own Shell prompts
+
+The user requests fixes for review findings 1 and 2. Deliver Debug 1.8.165 in the
+standard output and preserve the 1.8.163 MSI. Leave the separate failure-diagnostic
+and pre-existing completion-accounting findings outside this fix.
+
+Shell sub-batches copy into uniquely reserved private sibling directories, never
+overwriting the live destination during payload transfer. These application
+staging locations must share the destination's volume for safe commits; test and
+diagnostic payloads stay under unique local system-temporary folders. Commit only
+after Shell success and a fresh pause/cancellation check. Merge staged directories
+per file, keeping unrelated destination contents. Reject file/folder type changes,
+new unapproved collisions and redirected commit paths without deleting destinations.
+
+Retain existing destination compression and DACLs. Store old-file recovery paths
+outside the staging directory so cleanup cannot erase them after commit errors.
+Read-only replacements move the old file aside without clearing its shared
+attributes, restore it if placement fails and retain a named recovery copy if
+restoration cannot complete. Do not clear ReadOnly on surviving hard links.
+Remove only owned staging content; cleanup failures retain data and a warning.
+Keep Windows-only fallback policy and the existing mixed-copy worker limits.
+
+Capture the progress owner's HWND on the broker UI thread and pass the value
+through FastFileOperation and ShellCopyBatch to IFileOperation.SetOwnerWindow.
+Never access the WinForms owner's Handle from a copy worker. Verify actual locked-
+file dialogs and the cancellation/cross-worker-failure reproductions using local
+temporary fixtures. No new forms, installer or system-policy changes are needed.
+
+## 2026-11-24 - Keep mixed copies fast without increasing worker limits
+
+Deliver Debug 1.8.164 in the standard output directory. The user primarily copies
+mixed file sizes on the same SSD and authorizes the copy-routing and scheduling
+recommendation. Preserve the signed 1.8.163 MSI; another installer requires an
+explicit request after testing.
+
+During preflight, retain outermost items/subtrees requiring Shell semantics and
+their metrics. Eligible ordinary neighbours use CopyFile2 while a bounded Shell
+worker copies the special portions. A wholly special batch, incomplete scans,
+unsupported volumes, directory alternate streams and unsafe roots retain the
+existing whole-Shell path.
+Review happens once before writes. Preserve independently selected descendants
+when Skip or per-file review splits a special subtree. Recheck ordinary entries
+during live traversal; fail changed-to-special items instead of retrying a batch
+after writes. Retain naming reservations, compression, alternate streams,
+native replacement staging and descendant-before-parent metadata finalization.
+
+Keep one operation record and one terminal state. Shell sub-batches publish into
+the combined counters, observe the linked cancellation token and never create a
+partial Windows Undo entry. Mixed progress labels byte totals as estimated. Keep
+the established local/network worker counts and large-file threshold; reserve a
+large-file slot before dequeueing rather than tying up workers waiting for it.
+Bound queued work and keep small and large lanes fair.
+
+Record copy preparation, transfer and finalization-tail timings and native-file
+and Shell-item counts in operation JSON. Validate with disposable local system-
+temporary fixtures and compare the saved pre-change helper against the delivered
+helper with the same harness. Warm-cache measurements do not establish sustained
+physical-disk, cold-cache or network performance. Do not enable unbuffered I/O or
+change filesystem, compression, security or antivirus settings for this work.
+
+## 2026-11-20 - Reclaim generated outputs and retain only the latest installer
+
+- The user explicitly selected latest-only installer retention for this disk cleanup. Keep the
+  signed 1.8.163 MSI and matching Office-source companion; remove older installer/source pairs
+  and the duplicate unversioned MSI. Historical release evidence remains in documentation.
+- Keep the complete standard Debug 1.8.162 output, source and fixtures, bundled vendor runtimes
+  and corresponding source archives. Keep the small operation-host Debug support output.
+- Remove Release publish/build copies, test binaries, duplicate viewer-host builds and configuration
+  subfolders of obj. Preserve root NuGet restore metadata so cached/offline rebuilds remain possible.
+- Verify retained files against hashes, sizes and UTC timestamps before updating maintenance
+  records. Refresh the release-source transfer manifest; do not rebuild during a space cleanup.
+
+## 2026-11-20 - Package Fluent Polish and popup fixes as MSI 1.8.163
+
+- Package the tested Debug 1.8.162 implementation in a fresh self-contained Release build with
+  product version 1.8.163. Include the Fluent Polish refinements and folder-popup repairs.
+- Preserve the entire standard Debug output and historical MSI/source pairs. Keep the upgrade
+  family and increasing binary/identity versions, pinned runtime and all preview payloads.
+- Reuse the existing MultiExplorer signing certificate. Build with cached dependencies, validate
+  the complete extracted payload and installer launch conditions, and supply the verified Office
+  source companion. Do not install the package or change certificate trust stores during checks.
+
+## 2026-11-20 - Repair Find a folder popup painting
+
+- Paint the same rounded popup outline on the form and its covering content panel, using form
+  coordinates for alignment. Keep bottom corner strokes visible without extra layout padding.
+- Paint complete folder rows once and skip the list's native item painting. Use one flat selected
+  fill with matching text; avoid layered native selection/focus outlines and rounded inner fills.
+  Obtain row rectangles from the ListView, since native custom-draw bounds can be empty.
+- Retrieve the standard untinted folder icon through the Windows Shell's generic directory
+  association, cache it per popup scale and release all native icon handles and owned bitmaps.
+- Deliver Debug 1.8.162 in the standard output directory for user testing.
+
+## 2026-11-20 - Define light-mode tabs against the white canvas
+
+- Give light-mode folder tabs a subtle rounded top outline and the selected tab a pale blue
+  fill, including when its pane is unfocused. Retain the blue underline as the pane-focus cue.
+- Keep navigation and file backgrounds white, preserve rollover and keyboard behaviour, and
+  retain the normal dark-theme tab rendering and system colours in high-contrast mode.
+- Deliver Debug 1.8.161 in the standard output directory for user testing.
+
+## 2026-11-20 - Give light mode one continuous white canvas
+
+- Match the native navigation tree, file views, pane headers and surrounding light-mode surfaces
+  to white. Define groups with separators and focus/selection cues instead of contrasting grey
+  background blocks. Keep existing rollover feedback, readable labels and the dark-mode palette.
+- Deliver Debug 1.8.160 in the standard output directory for user testing; defer any MSI until
+  explicitly requested.
+
+## 2026-11-20 - Refine Fluent Polish after user testing
+
+- Paint command bars and idle command buttons on one continuous surface. Draw button fills only
+  for rollover, pressed or checked feedback; apply the same rule to the overflow chevron.
+- Increase light-theme contrast through clearer neutral surfaces and separators, darker labels
+  and richer blue focus and selection cues. Retain the white file canvas and dark-theme palette.
+- Deliver the refinement as Debug 1.8.159 in the standard output directory for further testing.
+
+## 2026-11-19 — Package the performance update as MSI 1.8.156
+
+The user requests an updated MSI after the Debug performance work. Increment
+the shared patch version to 1.8.156 and make a fresh Release-only publish of
+the 1.8.155 implementation. Preserve the standard Debug 1.8.155 output.
+Retain the upgrade family, monotonic binary/identity versions, pinned runtime,
+all preview plug-ins, Office-source companion and existing self-signed certificate.
+Use cached dependencies and the known local signing tool without online
+timestamping. Validate the embedded payload and installer completion conditions
+without launching the application, ExplorerBrowser or mapped-drive probes.
+
+The user also requests removal of unnecessary temporary files. Remove verified
+obsolete local task diagnostics, test fixtures and staging after retaining compact
+release evidence. Preserve source inputs, bundled dependencies, the current Debug
+build and historical signed MSI/source pairs. Never use network storage for cleanup.
+Resolve packaging tools only below the known Program Files Windows SDK roots;
+do not enumerate drives or require CIM access. Always release identity-package
+staging in a finally block, including failed builds.
+
+Release validation matched all 7,398 embedded application files to the fresh
+publish and passed all 18 installer completion checks. All 25 preview plug-ins
+and twelve verified Office-source entries remain. All 7,070 standard Debug
+1.8.155 files retain hashes, sizes and timestamps. The MSI uses the existing
+certificate without a timestamp or trust-store change; its self-signed root
+has the same expected trust status as previous packages. Keep compact release
+and Debug summaries in docs/release-validation after removing temporary evidence.
+
+## 2026-11-19 — Apply the remaining performance opportunities in Debug
+
+Deliver 1.8.155 Debug with compiler optimization for the application and file-operation
+helper, retaining symbols and DEBUG diagnostics. The user explicitly asks for these
+performance changes in another Debug build. Keep the standard Debug output path;
+do not substitute Release binaries or build an MSI. Optimize=false remains a CLI
+override when instruction-level debugging is needed.
+
+Expand recent local caches to twelve folders and 400,000 prepared entries per pane.
+Track inactive watched snapshot sizes and evict older watches when their budget is
+exceeded. Retain change invalidation and the 45-second freshness fallback. Cache
+item-count results per immutable snapshot and visibility combination.
+
+Use virtual rows for large grouped and checkbox views. Keep application-owned
+checkbox visibility separate from WinForms' incompatible native checkbox style;
+continue the existing selection-backed check semantics, including mouse, keyboard,
+sorting and rename positioning. Represent grouped headings as explicit non-file
+rows with no path/tag, paint them separately and skip them during file selection,
+activation and keyboard focus navigation. Keep small native views and GPU fallback.
+
+Suppress redundant native file-selection queries while the managed list owns
+selection; retain navigation-tree selection and native behavior in other views.
+Initialize local filesystem watchers on workers and wait for registration before
+reading snapshots, preserving the watch/read ordering. Validate local navigation
+through a bounded worker scheduler with cancellation and latest-request guards.
+Remove repeated directory probes from Details layout, drag targeting and rename
+setup; use known snapshot metadata. Create new folders off the UI thread and only
+start rename if the original folder remains current. Use local standalone tests
+and actual cache/row bounds; no ExplorerBrowser or mapped-drive probes.
+
+## 2026-11-19 — Hold actual frames and reveal completed folder contents
+
+The user asks for more speed, smoother transitions and animations after rejecting
+the empty loading surface in 1.8.152. Debug 1.8.154 follows the 1.8.153 rollback.
+Keep the current viewport as an immutable DirectX scene or a bounded native GDI
+bitmap while the next folder is prepared. Clear logical paths and block list
+input during this hold, retaining the native count/scrollbar geometry. Never
+show a pending managed list without an actual captured frame. Use the last real
+native bounds only for the same host, size and navigation-pane visibility;
+do not substitute the startup layout during ordinary navigation.
+
+Reveal completed rows with a 120 ms opacity transition, following the independent
+Smooth scrolling preference and high contrast. Load completion and interaction
+do not wait for animation. Input ends an active reveal immediately. Release
+frames on completion, cancellation, handle/font/DPI/theme changes, renderer loss
+and disposal. Capture GDI rows without children to avoid recursive frame images.
+
+Prepare and sort cache-eligible new folders in one background pass, then bind
+the prepared order directly when still current. Preserve the synchronous cached
+revisit path and same-folder refresh behavior. Keep virtual mode for smaller
+ungrouped folders after it has been enabled, avoiding repeated native handles
+and GPU initialization when moving across the virtualization threshold. Grouping
+and item checkboxes retain their existing modes. Use standalone local tests;
+no ExplorerBrowser/MainForm or mapped-drive probes for validation.
+
+## 2026-11-19 — Roll back the rejected Details loading presentation
+
+The user reports that Debug 1.8.152 improves scrolling but worsens folder-loading
+flicker. Deliver Debug 1.8.153 with a focused rollback of its loading presentation:
+remove the early row clear, require a successfully loaded matching folder before
+showing the managed overlay, and restore the startup-only geometry fallback.
+The native view remains responsible for presentation while a different folder
+loads. Keep recent-folder preparation, bounded caching and smooth scrolling.
+This supersedes the empty managed loading surface decision below. Do not claim
+that all native Shell repainting has been eliminated. No MSI until requested
+after user testing. Continue using standalone local-fixture checks.
+
+## 2026-11-19 — Keep Details navigation stable and ease wheel movement
+
+Deliver Debug 1.8.152 before any further MSI. Keep the application-owned Details
+surface above the native file list while a supported filesystem folder loads;
+clear old rows when committing a different folder rather than exposing a second
+list. Retain the last measured file-view geometry while Shell windows are rebuilt.
+Start cancellable preparation for requested local folders alongside native
+navigation, without changing the address bar or accepting a navigation early.
+
+Retain at most four recent local folder watches per pane. Prepared rows remain
+bounded to four folders and 200,000 total items. Reuse only a current snapshot
+and matching display configuration, sort, culture, font and DPI. Preserve the
+last visit's metadata tie order; grouped and Shell-property sorts retain their
+normal preparation rules. Watcher changes invalidate snapshots and the existing
+45-second scan age still applies. Network folders keep their active-only watch
+lifecycle. Cancel preparation and release retained watches when leaving the
+managed file view or closing its owner. Never enumerate drives for this cache.
+
+Install one disposable wheel policy per UI message pump, including the native
+browser STA and file-operation helper. Ease bursts for supported standard lists,
+trees, text views, grids and scroll panels, with pixel offsets in ungrouped
+DirectX Details, breadcrumbs and tab strips. Keep native ranges and row/line
+granularity, use the application's Smooth scrolling preference/high contrast,
+and preserve Ctrl/Alt zoom. Keyboard, scrollbar, mouse and layout changes interrupt motion.
+Adjust Details hit testing to its displayed pixel offset and reset offsets for
+navigation, font/DPI changes, edits and renderer fallback. Preview engines and
+unsupported native controls retain their own scrolling behavior.
+
+Windows reports client-area animations disabled in this environment. The user
+explicitly chose to enable smooth scrolling inside MultiExplorer. Provide an
+independent Smooth scrolling checkbox under Settings > Appearance, default on. Persist it as
+SmoothScrollingEnabled, apply it to existing UI pumps immediately when Settings
+is saved, and carry it with file-operation requests to the helper. Do not change
+Windows animation settings. Inject the motion policy into standalone tests so
+both enabled and disabled behavior can be checked without changing system state.
+
+Use standalone controls and unique local temporary folders for validation. Do
+not launch ExplorerBrowser/MainForm for this work: Shell enumeration can probe
+mapped drives even when a test starts at a local folder. UI/GPU checks need a
+desktop environment because the sandbox does not expose those facilities.
+
+## 2026-11-19 — Package the tested navigation shortcuts as MSI 1.8.151
+
+The user accepted Debug 1.8.150 and requested updated Help and a new MSI.
+Increment the shared patch version to 1.8.151. Expand Help and README to explain
+active-side focus, the per-explorer menu checkmark, both-side mixed visibility
+and preservation of inactive tabs. Package the tested code and viewer-size
+reduction in a fresh Release-only publish; preserve standard Debug 1.8.150.
+
+Retain the existing upgrade family, monotonic binary and identity versions,
+pinned runtime, complete Office-source companion and existing MultiExplorer
+self-signed certificate. Build using cached dependencies without an online
+timestamp, then sign with the known local Windows SDK tool and existing
+certificate. Use local MSI extraction, full payload comparison and completion
+page condition checks. Do not launch Explorer UI or enumerate mapped drives
+for packaging validation. Refresh release and source-transfer records afterward.
+
+Release validation matched all 7,398 embedded application files against the fresh
+publish, verified the three installer support files and passed all 18 completion
+page checks. Loose and embedded Help match the updated source. The signed MSI is
+419,540,992 bytes, 16,039,936 bytes smaller than 1.8.148; installed file bytes fall
+by 47,584,058. All 25 preview plug-ins remain, and no excluded foreign-platform
+viewer libraries are present. The twelve Office-source companion entries match
+their inputs. Binary/identity versions increase and the upgrade family is unchanged.
+
+The MSI uses certificate 151CB8F9322FCBCEF4125636E8A7E88279A12D42 without an online
+timestamp; verification reports the expected untrusted self-signed root, with
+no trust-store changes. All 7,070 retained Debug files preserve their verified
+hashes, sizes and timestamps. No Debug rebuild or application UI launch was used.
+
+## 2026-11-19 — Separate active and both-side navigation shortcuts
+
+Supersede the 1.8.149 shortcut assignment: Ctrl+B toggles only the active
+explorer's active tab through ShowNavPane; Ctrl+Shift+B uses the existing
+both-side command. The latter hides both eligible navigation panes when either
+is visible and restores both when neither is visible. Preserve the shared
+managed/native shortcut resolver, inactive-tab state and browser recreation.
+Ignore per-pane visibility commands when their owning form is hidden or disabled.
+
+View > Show > Navigation pane retains its per-explorer click action and
+checkmark, displays Ctrl+B, and explains Ctrl+Shift+B in its tooltip. Keep key
+dispatch in the application resolver to avoid a second ToolStrip shortcut
+handler. Update Help and README, and deliver standard Debug 1.8.150 for testing.
+No installer was requested.
+
+Validation: standard Debug 1.8.150 built with zero warnings and errors. All
+78 focused checks passed without skips, including independent managed/native
+Ctrl+B toggles, both-side Ctrl+Shift+B toggles, mixed visibility, menu clicks,
+per-pane checkmarks, shortcut labels, disabled-window behavior, pane focus,
+shortcut modifier handling and command-bar theme/overflow behavior. The loose
+Debug Help matches the updated source and documents both shortcuts.
+
+## 2026-11-18 — Toggle both navigation panes with Ctrl+B
+
+Ctrl+B hides both active folder tabs' navigation panes if either is visible,
+and shows both when neither is visible. Use the shared application shortcut
+resolver so managed controls and the native browser STAs forward the same
+command. Route through each pane's existing ShowNavPane command, keeping its
+browser recreation, menu checkmarks and layout updates. Skip loading and archive
+tabs; leave inactive tabs and the per-pane View menu behavior independent.
+Ignore the command while the main window is hidden or disabled. Document the
+shortcut in the sorted Help table and include it in standard Debug 1.8.149.
+
+Validation passed 87 distinct focused checks across the final runs, including
+managed/native Ctrl+B input, repeated browser replacement, mixed visibility,
+disabled-window behavior, audio playback, native 3D import, PDF, images,
+Markdown, seven Office/OpenDocument formats and isolated Office recovery.
+The Debug build has no warnings or errors. Input tests must wait until the
+retiring browser thread has finished before queuing keys to its replacement;
+retired HWNDs can remain attached briefly and still report valid bounds.
+
+## 2026-11-18 — Exclude the remaining foreign-platform viewer libraries
+
+Continue reducing installed size while retaining current functionality. The
+Windows x64 viewer still copied VideoViewer's LAVFilters-x86 directory and
+HelixViewer's Linux/macOS native libraries. The pinned upstream source selects
+LAVFilters-x64 in a 64-bit process and probes Windows-only Assimp paths. Exclude
+the unused LAV architectures and Linux/macOS runtime directories when copying
+vendor content, and remove their stale copies through the shared payload cleanup.
+Keep every plug-in, Windows x64 decoder, Office engine, rendering font, notice
+and source archive. Leave the original vendor payload intact.
+
+Deliver standard Debug 1.8.149 for testing, with payload-selection checks and
+real previews. No installer is requested; MSI 1.8.148 remains the latest package.
+The removed directories have their own existing MSI components, so a later
+major upgrade removes them through normal RemoveExistingProducts handling.
+
+The reduction removes 14 files totaling 47,595,842 bytes (45.4 MiB), about
+3.86 percent of MSI 1.8.148's installed file bytes. All 7,036 retained viewer
+files outside the rebuilt host, its symbols and two updated source files retain
+their hashes. The final 7,040 viewer files still match the size-reduction build
+after adding Ctrl+B. Preserve all 25 preview plug-ins and the vendor inputs.
+Preview validation required desktop access. Download-zone markers on local
+Debug/test copies were backed up and cleared only after their contents matched
+the vendor files; no machine trust policy or vendor input was changed.
+
+## 2026-11-18 — Package the compact folder dropdown as MSI 1.8.148
+
+The user requested an updated MSI after Debug 1.8.147. Increment the shared
+patch version to 1.8.148 and package its compact folder dropdown in a fresh
+Release-only publish. The focused dropdown and This PC validation passed all
+33 checks, including light/dark themes and the supported scaling cases.
+Preserve the standard Debug output and do not create another Debug build.
+
+Keep the existing upgrade family, monotonic binary and identity versions,
+pinned runtime, complete Office-source companion and existing MultiExplorer
+self-signed signing certificate. Validate embedded files against the fresh
+publish and check completion-page launch conditions without installing.
+Refresh the release-source transfer records after packaging.
+
+Release validation matched all 7,412 embedded application files to the fresh
+publish and passed all 18 completion-page checks without installing. Both EXEs
+and assemblies retain the nine source icon frames. The twelve Office-source
+entries match their inputs, and the signed MSI uses the existing certificate
+151CB8F9322FCBCEF4125636E8A7E88279A12D42 with no online timestamp. All 7,084
+retained Debug files preserve their original hashes, sizes and timestamps.
+
+## 2026-11-18 — Compact the pathbar folder dropdown rows
+
+The user prefers the existing folder dropdown styling with less vertical spacing.
+Reduce the minimum row-height spacer from 34 to 26 logical pixels and the extra
+font-height allowance from 12 to 6. Reduce the vertical highlight inset from
+3 to 2 logical pixels so rounded selection and hover backgrounds remain readable.
+Keep the existing font, glyphs, search/header/footer layout and navigation behavior.
+Continue recalculating row metrics on font and DPI changes. Deliver standard Debug
+1.8.147 for testing; another installer requires an explicit request after testing.
+
+## 2026-11-18 — Show the launch choice immediately and package MSI 1.8.146
+
+The user accepted Debug 1.8.145 and requested an updated MSI, then reported that
+Finish was available before the launch checkbox appeared. Author the checkbox
+as initially visible instead of hiding it and waiting for a Show condition.
+Keep a Hide condition for removal or absent launch text, and retain the existing
+checked default, repair/upgrade choice and guarded ShellExecute action.
+
+The installer check must inspect initial Control visibility as well as evaluate
+the final conditions. The earlier MSI passes all seventeen previous checks but
+fails the new initial-visibility check. Preserve the tested Debug output and
+produce only a fresh Release MSI, using shared version 1.8.146, monotonic binary
+and identity versions, the pinned runtime, complete Office-source companion and
+existing MultiExplorer signing certificate. Validate payload, icons and launch
+conditions without installing; refresh the release-source transfer records.
+
+## 2026-11-18 — Match executable icons and complete rejected startup navigation
+
+Use the current 1.8.144 sources for the requested fixes. Both the main executable
+and OperationHost must embed the existing MultiExplorer-Installer.ico, including
+its nine supplied resolutions. Keep the main application's current icon.
+
+Treat synchronous SHParseDisplayName and BrowseToIDList failures as failed
+navigation completions. Windows need not deliver a later failure callback for
+a rejected request; do not leave the other pane waiting for that callback.
+Keep successful navigation asynchronous and native browser startup serialized.
+Retain the 30-second watchdog for genuinely slow content, ignore late timeout
+notifications and record version plus each pane's path and readiness state.
+The user's intermittent timeout has no stage-level evidence yet; validate the
+rejected-request failure independently and retain diagnostics for recurrence.
+
+Deliver standard Debug 1.8.145 for testing. No installer was requested.
+
+## 2026-11-17 — Package the viewer and audit fixes as MSI 1.8.144
+
+The user requested a new MSI after Debug 1.8.143. Increment the shared patch
+version to 1.8.144 and package the multiple-viewer option, recovery retention,
+archive permission preservation, bounded Markdown resources and verified cleanup
+in a fresh Release-only publish. Preserve the tested standard Debug output.
+
+Use the established upgrade family, monotonic binary and identity versions,
+pinned runtime, complete Office-source companion and existing MultiExplorer
+self-signed certificate. Validate embedded files against the fresh publish and
+installer completion/launch conditions without installing. Refresh the source
+transfer records. Debug validation passed 619 checks with eleven expected skips,
+plus one explicitly enabled local benchmark and the original runtime reproductions.
+
+Release validation confirmed all 7,412 application files against the fresh
+publish, the three standard installer support files, seventeen installer-launch
+checks, twelve matching Office-source entries and signature/hash integrity with
+the existing certificate. The loose and embedded Help match the updated source.
+All 7,084 retained Debug files are byte-for-byte unchanged. At the user's request,
+remove the 1.8.139 and 1.8.141 MSI/source-ZIP pairs after successful validation;
+retain the current 1.8.144 pair and vendor source inputs. This cleanup reclaimed
+2,053,105,396 bytes. Refresh transfer records after removing those older artifacts.
+
+## 2026-11-17 — Address the application audit findings
+
+Keep a replacement's recovery file until post-commit attribute restoration has
+succeeded. Reuse this commit path for archive overwrites so the destination's
+protected DACL remains intact. New arrivals must not be overwritten after the
+checked destination disappears; retain atomic staging and cancellation checks.
+
+Bound Markdown snapshots to eight files and eight MiB, except files pinned for
+the displayed page and the next prepared page. Retain links owned by cached
+documents, retained snapshots and the displayed version; retire the remainder.
+Activate a page only after its provider accepts it, preserving the old page on
+an open failure and regenerating evicted files for history navigation. Retry
+cleanup if an external renderer still holds a snapshot open.
+
+Use optional Fact discovery with explicit skip reasons and categories for the
+eleven environment/fixture-gated diagnostics. Assert prerequisites again at
+execution rather than silently passing if they changed. Network integration
+still requires a disposable share designated for the current task.
+
+Remove the inactive startup form and its five cases, unused smoothing and its
+two cases, the redundant quit wrapper and the verified unused menu helper chain.
+Keep quit cases on the active shortcut resolver and retain legitimate test seams
+and interop contracts. Deliver standard Debug 1.8.143 first; no MSI was requested.
+
+## 2026-11-17 — Make multiple built-in viewer windows optional
+
+Persist `AllowMultipleViewerWindows`, default false, under Settings > Integration.
+Apply changes to future previews immediately. Enabled, each Space request opens a
+new viewer window; disabled, reuse the original window for that pane. Existing
+extra windows stay open until explicitly closed. Keep Help and external QuickLook
+behavior independent of this option.
+
+Reuse the original warm renderer for the first window. Give each additional window
+its own renderer session and retire it on close, retaining ownership until async
+cleanup completes so application exit joins all renderers. Share MainForm's Office
+conversion engine across sessions. Additional renderers and displayed content use
+more memory; enabling the option alone must not start extra processes. Deliver
+standard Debug 1.8.142 first; no installer was requested.
+
+## 2026-11-16 — Package the mapped-drive update as MSI 1.8.141
+
+The user explicitly requested an updated MSI after Debug 1.8.140. Increment
+the shared product patch version to 1.8.141 and package the desktop-session
+startup safeguard in a fresh Release-only publish and MSI. The focused Debug
+validation passed 205 checks and confirmed all seven This PC entries in both
+the dropdown and native file view. Preserve that standard Debug output.
+
+Use the established upgrade family, monotonic binary/identity versions,
+pinned runtime, Office-source companion and existing MultiExplorer signing
+certificate. Verify embedded application files against the fresh publish,
+check installer launch conditions without installing, and refresh the
+release-source transfer manifest. Retain native per-folder view preferences.
+
+Release validation matched all 7,412 embedded application files to the fresh
+publish and passed all 17 installer launch checks. Signature integrity passed
+with the existing certificate 151CB8F9322FCBCEF4125636E8A7E88279A12D42;
+signing used cached dependencies without an online timestamp. All 7,084
+standard Debug output files remained byte-for-byte unchanged.
+
+## 2026-11-16 — Use the desktop logon session for mapped drives
+
+The elevated Shell enumeration reproduced only Windows (C:) and storage_sdb;
+the desktop Shell enumerated those plus A:, G:, H:, I: and T:. Drive letters
+are scoped to the logon session. Hand an elevated ordinary application launch
+back to the same user's unelevated desktop before package activation or the
+single-instance mutex. Preserve all arguments and use a relaunch marker to
+prevent loops. Verify desktop user/session identity and token elevation; fall
+back to the original startup if the desktop cannot be used. Keep the explicit
+machine long-path configuration command before this handoff.
+
+Use Explorer's existing desktop automation object, rather than constructing a
+new elevated Shell.Application. Do not remap drives, edit UAC policy or change
+EnableLinkedConnections. Preserve native per-folder view preferences; View >
+Tiles supplies the Shell's capacity bars and free-space text. Deliver standard
+Debug 1.8.140 with local process/argument and native This PC enumeration checks.
+No installer was requested. Network share contents and transfers are outside
+these checks.
+
+## 2026-11-16 — Package the viewer and performance update as MSI 1.8.139
+
+The user explicitly requested an updated MSI after Debug 1.8.138. Increment
+the product patch version to 1.8.139 under the MSI release convention. Package
+the centred blue viewer loading ring, copy-preparation speed correction and
+other 1.8.137 performance changes in a fresh Release-only publish and MSI.
+Preserve the tested standard Debug output; do not build Debug for packaging.
+
+Use the existing upgrade family, monotonic binary/identity versions, pinned
+runtime, Office-source companion and MultiExplorer self-signed certificate.
+Verify the embedded files against the fresh publish and check installer launch
+conditions without installing. The standard/network copy investigations did
+not change application copy policy or introduce a permission-skipping option.
+
+## 2026-11-16 — Centre the viewer loader and prefer copy-preparation speed
+
+The user requests a larger, more prominent loading indicator in the centre of
+the preview. Debug 1.8.138 replaces the footer dots with a blue animated ring
+and loading caption on a responsive layer above the preview surface. Keep the
+renderer HWND and viewport size stable when toggling the layer. Keep header
+and navigation controls available, dispose drawing resources, and stop the
+animation when hidden, finished or closed.
+
+The user prefers speed when elapsed time conflicts with memory allocation.
+The 1.8.137 direct-metadata preflight reduced allocation but its warm
+5,000-file scan measured 2.75 ms versus 2.28 ms. Restore framework
+FileSystemInfo enumeration for preparation and measure the result. Preserve
+live transfer traversal and all conflict, cancellation and replacement checks.
+Retain the other performance changes. Compare elapsed time before accepting
+allocation tradeoffs; preflight measurements do not establish transfer speed.
+
+## 2026-11-16 — Test background broker polling, incremental rows and viewer loading
+
+Implement the four requested performance candidates and the additional built-in
+viewer loading spinner in standard Debug 1.8.137. Keep the tested 1.8.136 MSI;
+another installer requires an explicit request after testing.
+
+Poll operation requests/status on one background worker, skip active request
+deserialization, and marshal publication to the broker UI. Keep durable state,
+startup acknowledgement, abandoned-request checks and modal-dialog ownership.
+Carry bounded metadata deltas into prepared rows and ungrouped cached sorts.
+Preserve metadata ties, selection, focus, scrolling and rename behaviour; unknown
+snapshot bases, grouping and Shell property columns retain the complete path.
+Use snapshot identities rather than previous-snapshot references to avoid chains.
+
+Copy preflight and transfer use enumeration metadata rather than per-child
+FileInfo objects. Retain the live second traversal: retaining old preflight
+metadata must not hide changed files or links. Keep transfer limits, replacement
+checks, native copy policy and folder-finalization semantics. Reuse graph sample,
+point and path buffers; stop hidden/paused timers while preserving graph history.
+
+The viewer's responsive Designer layout owns its spinner. Tie it to conversion,
+open completion and the renderer's busy state, including request identifiers;
+errors, cancellation and disposal must not leave a running indicator. Keep the
+existing light viewer palette and responsive navigation/Close controls.
+
+## 2026-11-16 — Package MSI 1.8.136 and clean obsolete application payloads
+
+The user requested an MSI after testing Debug 1.8.135, plus an audit and deletion
+of stale/unnecessary application files. Build Release only and preserve the
+running standard Debug output. Package the 188 passing progress/operation/theme
+checks through the normal clean-publish, payload-validation and signing flow,
+using the existing MultiExplorer certificate and separate Office-source companion.
+
+Retain preview engines, x64 decoders, rendering fonts, licences and corresponding
+source. Exclude the unused QuickLook.Native32 bridge, vendor symbols, Office
+program crash dumps and generated Python caches from new runtime outputs. Omit
+the viewer's own Release PDB and the installer distribution's WiX symbols.
+Author narrow transactional RemoveFile rules for known obsolete symbols/foreign
+architecture DLLs in engine/plugin folders and Office program crash dumps. These
+can otherwise survive upgrades because directory components retain their GUIDs.
+Back up and hash-verify audited installed leftovers before removing them; leave
+files of uncertain purpose and the tested Debug build in place. Refresh the
+release-source transfer manifest after packaging.
+
+## 2026-11-16 — Measure operation rates independently of graph animation
+
+Stamp published operation snapshots with the worker's monotonic system timestamp.
+Use those report times for copy/move/delete rate samples; repeated UI reads must
+not shift the measurement baseline. Interpolate the two-second window boundary,
+retain its preceding observation, and include unreported idle time so stale work
+decays to zero. Exclude pauses and reset rates when measurement units or estimated
+Shell work totals change. Require one second of observations before showing an ETA,
+and calculate it from the rate measurement rather than the animated curve.
+
+Default byte progress to estimated unless the native fast/WSL copier reports
+actual counts. Mark estimated speeds and remaining sizes with About. Preserve
+the full-history, completion-aligned graph, historical vertical maximum, bounded
+history, and 99-percent cap. Shorten only the speed animation response to 180 ms;
+retain fractional completion motion and all transfer/concurrency policies.
+Deliver standard Debug 1.8.135 for testing; no installer was requested.
+
+## 2026-11-13 — Package the requested performance update as MSI 1.8.134
+
+The user requested an updated MSI after the Debug 1.8.133 performance trial.
+Increment the shared patch version to 1.8.134 and package background operation
+polling, direct Search/Sync metadata enumeration and incremental local folder
+refreshes in a fresh self-contained Release publish. Preserve full-scan fallbacks,
+transfer limits and live Sync/checksum validation. The prior Debug validation
+record remains 67/67 targeted and 321/322 broader checks; the pre-existing
+ListView disposal failure remains unresolved and must not be represented as fixed.
+
+Use the normal Build-Installer.ps1 flow and existing upgrade family, pinned
+runtime and Office-source companion. Reuse the existing CN=MultiExplorer
+certificate (151CB8F9322FCBCEF4125636E8A7E88279A12D42), validate the embedded
+payload and completion-page launch behavior without installing, and refresh
+the release source-transfer manifest. Build Release only and preserve all
+tested Debug 1.8.133 files.
+
+## 2026-11-13 — Try background status reads and incremental local folder metadata
+
+Use a single shared in-flight worker for operation discovery, retention cleanup
+and status reads. Publish completion and progress through the owning main form,
+independently of ambient synchronization contexts. Skip worker creation while
+idle. Retain queued completion notifications while the owning window recreates
+its handle, and publish them on a later UI timer tick. An early user exit must
+await initial discovery before offering active-job
+choices. Disposal cancels pending publication and prevents late UI notifications.
+
+Search and Sync enumerate metadata directly instead of creating FileInfo for
+every ordinary entry. Search retains actual-link exclusion while allowing other
+reparse entries, and reads requested date fields before opening content. Sync
+keeps independent live metadata/checksum validation before any write.
+
+For watched local folders, coalesce up to 256 changed paths and refresh their
+metadata against an immutable snapshot. Use exact native metadata queries and
+preserve unchanged entries. Explicit refresh, watcher errors/overflow, large
+bursts, uncertain names, failed metadata reads, expiration and changes during
+an active refresh fall back to full enumeration. Keep the 45-second full-scan
+age limit even during continuous changes, and reconcile the first watcher with
+changes made while unwatched. Network polling retains full scans and requires
+an explicitly designated disposable share for integration testing.
+
+Deliver standard Debug 1.8.133 for the user's trial, with local correctness,
+race-condition and component measurements. Keep transfer limits and the tested
+Release MSI unchanged; no installer was requested for this performance trial.
+The saved pre-change build also reproduces the historical ListView disposal
+failure during filter re-entry. Image-lifetime and handle-teardown experiments
+did not resolve it and are excluded from this trial; record that test failure
+separately from the new performance checks.
+
+## 2026-11-13 — Package the requested 1.8.132 release MSI
+
+The user requested an updated MSI after Debug 1.8.131, whose 92 focused regressions,
+normal startup and actual Markdown preview passed. Increment the shared product
+version to 1.8.132 and package the viewer, archive, copy-safety, operation-control
+and Help shutdown fixes in a fresh self-contained Release build. Validate every
+embedded application file against the publish output and the installer launch
+conditions without installing. Reuse the available self-signed CN=MultiExplorer
+certificate (151CB8F9322FCBCEF4125636E8A7E88279A12D42) and the existing upgrade family,
+pinned runtime and Office-source companion convention. Preserve the tested Debug
+1.8.131 output; an MSI-only request does not require a new Debug build.
+
+## 2026-11-13 — Preserve replacement files and renderer ownership
+
+Stage streamless replacement copies beside the destination and promote only after
+successful copying and a final cancellation check. Never let CopyFile2 cancellation
+delete the previous destination. Standard fast replacements use File.Replace to
+retain the destination DACL and compression; retain a recovery file if replacement
+fails after the old file has moved. Temporarily clear a read-only staging attribute
+and restore it on the completed destination. Keep live operation hosts' pause and
+cancellation markers regardless of their age, including unreadable state snapshots.
+
+Register the F1 Help viewer through FilePreviewController and the shared shutdown
+coordinator, so application shutdown awaits its renderer. Discover available plug-ins
+without loading their assemblies; use source-derived extension hints and CanHandle
+to load relevant renderers on demand through their declared Plugin entry points.
+Retain full discovery for unknown and content-dependent formats. Log startup stages
+and individual plug-in failures. Preserve the default CLR
+remote-assembly trust policy; rebuild the bundled managed runtime from the recorded,
+checksum-verified source instead of enabling loadFromRemoteSources. Keep existing
+native bridges and the source/licence bundle. Deliver standard Debug 1.8.131 first.
+
+## 2026-11-13 — Keep quick tree compression usable below protected parents
+
+Quick compression of a single navigation-tree or search-result folder still defaults to its
+parent. Check that output folder's file-creation permission on the worker before compressing.
+If it denies access, place the archive inside the selected folder instead, retaining the same
+filename, timestamp and collision rules. Show that destination in the existing progress window.
+Keep captured file-list destinations and Additional options' explicit/remembered destinations
+unchanged. Never overwrite an existing archive or include the new output in its own contents.
+Cover actual denied-parent permissions and successful ZIP/7z/TAR creation with disposable local
+folders. Deliver standard Debug 1.8.130 for testing; no installer was requested.
+
+## 2026-11-12 — Package the requested 1.8.129 release MSI
+
+The user explicitly requested an updated MSI after the Debug 1.8.128 build. Set the shared
+product version and release notes to 1.8.129. Include the F1 Help viewer fix along with the
+1.8.128 dark-theme hover and recursive folder-size changes. Build a fresh self-contained Release
+MSI and verify its embedded payload and installer launch conditions without installing. Reuse the
+existing self-signed CN=MultiExplorer certificate (thumbprint
+4FD0EB6060660E76340A0D350839089CA46CAD55); do not generate another certificate or modify trust
+stores. Preserve the tested standard Debug output. An MSI-only request does not require another
+Debug build.
+
 ## 2026-11-11 — Package the tested preview and Network fixes as MSI 1.8.127
 
 Package the tested Debug 1.8.127 source as a fresh self-contained Release MSI, including the
@@ -11,7 +758,24 @@ Markdown, SVG, preview-lifetime and Network device webpage fixes. Keep the exist
 family, pinned .NET runtime, corresponding Office-source companion and MultiExplorer self-signed
 code-signing certificate. Validate the embedded payload against the fresh publish and check
 installer completion/launch conditions without installing. Preserve the tested standard Debug
-output. An MSI-only request does not require another Debug build or a version increment.
+output. An MSI-only request does not require another Debug build.
+
+## 2026-11-12 — Increment the version for every requested MSI update
+
+For every request to build an updated MSI, increment the product patch version before packaging,
+including MSI-only rebuilds. Keep the application and installer version, release notes and
+versioned MSI name aligned. A separate Debug build is not required for an MSI-only request. This
+supersedes earlier guidance that an MSI-only rebuild need not increment the version.
+
+## 2026-11-12 — Package the requested 1.8.128 release MSI
+
+The user explicitly requested product version 1.8.128 after the 1.8.127 MSI was built. Set the
+shared product version and release notes accordingly, including the dark-mode theme hover contrast
+and on-demand recursive folder-size shortcut. Keep the existing upgrade family, pinned .NET
+runtime and Office-source companion. Build a fresh self-contained Release MSI and validate its
+payload without installing. Reuse the available self-signed CN=MultiExplorer certificate
+(thumbprint 4FD0EB6060660E76340A0D350839089CA46CAD55); do not generate another certificate or
+modify trust stores. An MSI-only request does not require another Debug build.
 
 ## 2026-11-11 — Render referenced SVG images in both Markdown preview providers
 
@@ -2661,3 +3425,95 @@ with the existing self-signed `CN=MultiExplorer` certificate). The versioned MSI
   restore them on text-file navigation. Binary comparison never writes either file or creates a
   merge backup. Allow closing during loading to cancel background I/O.
 - Deliver 1.8.78 Debug for testing and retain the guarded pre-feature rollback snapshot.
+
+## 2026-11-19 - Keep deletion confirmations above operation progress
+
+- Mark each deletion confirmation HWND with a shared window property for its handle lifetime. The
+  separate operation host uses that property to keep progress below visible confirmations without
+  activating either window or interrupting file work. Defer the first progress appearance until the
+  confirmation closes, then resume the normal topmost progress behaviour.
+- Show deletion confirmations with the main form as their modal owner. Enumerating or disabling
+  `Application.OpenForms` cannot control the progress window in the separate operation-host process.
+- Cover recycle-bin and permanent deletion with two-process z-order checks, including refreshes,
+  resizing, focus changes, an initially hidden progress window, and recovery after cancellation.
+
+## 2026-11-19 - Release the confirmation fix as version 1.8.157
+
+- Advance the shared product version to 1.8.157 for the user's request for another installer version.
+  Include the already tested confirmation fix and update the release notes and Help version.
+- Build and sign Release only for this installer request. Preserve the tested Debug binaries and
+  the existing 1.8.156 MSI/source pair; retain full payload and installer-condition validation.
+
+## 2026-11-20 - Implement the selected Fluent Polish direction
+
+- Keep independent pane toolbars and navigation. Order each pane's header as tabs, commands, then
+  address bar. Use neutral surfaces, quiet separators, rounded address outlines and regular Segoe UI
+  address text; preserve breadcrumb, editing, history, scrolling and keyboard behaviour.
+- Replace lime tabs and green focus gutters with a blue active-tab underline and a narrow blue
+  divider cue. Propagate pane focus to the tabs and address bar, including after DPI changes.
+- Pair soft selection fills with shared readable selection text across GDI, Direct3D, filter and
+  archive lists, plus search, comparison and sharing. Retain compact and standard row heights.
+- Apply the navigation surface on each native tree's owning thread and retain its resume repair.
+  Use system colours for the main surfaces and selection cues in Windows high-contrast mode.
+- Deliver version 1.8.158 in the standard Debug directory for user testing. Build an installer only
+  after a subsequent explicit request.
+- Mark native browser hosts as shutting down before disposing their resources. Ignore queued
+  initial-navigation callbacks and navigation-pane restoration after disposal begins.
+
+## 2026-11-30 - Keep tray restoration responsive while Windows recovers
+
+- Before showing a hidden main window, asynchronously await every launched browser STA, including
+  hidden tabs and collapsed panes. Showing or raising a maximized native parent can synchronously
+  enter its children's input queues, so a repaint timeout started after Show cannot prevent a hang.
+- After 150 ms, show a cancellable "Restoring folder views" indicator on a separate STA without
+  Shell children. Keep the original browsers, tabs and paths. Closing the indicator or pressing the
+  global shortcut again cancels the pending restore and leaves the application in its tray.
+- If foreground focus has moved to another window while waiting, cancel the stale restore instead
+  of activating the main window. Once shown, retain the bounded native repaint and dark-mode cloak.
+- Start the three-second browser shutdown budget before native detachment. If native windows remain
+  attached when it expires, cancel exit, restore input, and rearm those views for safe recreation
+  after teardown finishes. If the windows have detached, retain the existing bounded cleanup exit.
+  Shut viewers down only once native detachment succeeds, so an abandoned exit keeps them usable.
+- Allow one pending idle path poll per browser thread. Reject obsolete navigation work and release
+  its pending guard after completion or rejected enqueue; a busy Shell must not accumulate polls.
+- Deliver the standard Debug build for hibernation testing. Do not build an installer yet.
+
+## 2026-11-30 - Show keyboard shortcuts with Ctrl+Shift+K
+
+- Open one nonmodal, owned keyboard-shortcuts popup with Ctrl+Shift+K from managed controls or
+  native Explorer views. Reuse an open popup; Escape dismisses it from either search or the table.
+- Read the rows from the embedded Help page's keyboard-shortcuts table so Help and the popup share
+  one maintained list. Filter locally by shortcut or action without changing pane selection.
+- Use a read-only bound grid with wrapping, automatic row sizing, DPI-scaled spacing and columns,
+  and bounds limited to the current monitor's working area. Close the popup when hiding to tray.
+- Deliver the standard Debug build first; no installer was requested.
+
+## 2026-11-30 - Retain the shortcuts popup for immediate reopening
+
+- Prepare the shortcuts popup and its native handles after the main panes finish their initial
+  presentation. Escape and the close button hide it; retain its data and measured rows until the
+  owning main form is disposed. Disable popup transition animations and buffer table painting.
+- Finish the initial Load/Shown and first paint during preparation using a nonactivating, DWM-cloaked
+  show, then hide it again. This avoids transferring a one-time first-show delay to the first hotkey.
+- Measure wrapped rows only after data, column widths, fonts or DPI metrics change, rather than
+  continuously using DataGridView's automatic sizing during every opening and layout pass.
+- Save the popup's monitor-relative position, size and DPI in AppSettings. Restore those bounds on
+  a new application session, scaling for DPI and fitting disconnected monitors to a current screen.
+  Capture visible popup geometry when saving main settings as well as when dismissing the popup.
+- Reuse DarkGridScrollBar for the native vertical and horizontal bars, including theme changes.
+  Load and own a clone of the embedded MultiExplorer title icon for the popup's full lifetime.
+
+## 2026-11-30 - Match navigation scrollbar backgrounds to the shared palette
+
+- Native navigation trees use ExplorerScrollBarDrawing, matching the file lists and grids, instead
+  of Windows' black dark-mode scrollbar gutter. Preserve native hit testing, scrolling and UIA.
+- Attach and paint the scrollbar face only on the tree's owning thread; destroy it with the HWND.
+  Keep Windows' standard scrollbar in light mode and high contrast.
+
+## 2026-11-30 - Package the tested changes as version 1.8.170
+
+- Advance the shared release version beyond the installed 1.8.169 for the requested updated MSI.
+  Include the tested tray recovery, shortcut popup, scrollbar palette and operation-window icon.
+- Build Release only with Build-Installer.ps1, the existing MultiExplorer signing certificate,
+  complete payload validation and the matching Office-source companion. Preserve Debug binaries
+  and the existing versioned installer artifacts. Do not install the application during packaging.

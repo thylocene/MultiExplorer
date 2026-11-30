@@ -47,6 +47,9 @@ public sealed class AppSettings
     /// <summary>"Normal" or "Maximized".</summary>
     public string WindowState { get; set; } = "Normal";
 
+    /// <summary>Keyboard-shortcuts popup bounds relative to its saved monitor and DPI.</summary>
+    public KeyboardShortcutsPlacement? KeyboardShortcutsPlacement { get; set; }
+
     // ── Splitter ─────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -160,6 +163,7 @@ public sealed class AppSettings
     /// swap-chain overlay instead of the GDI owner-draw path.
     /// </summary>
     public bool UseDirect3DRendering { get; set; } = false;
+    public bool SmoothScrollingEnabled { get; set; } = true;
     public bool BrowseArchivesAsFolders { get; set; } = false;
 
     /// <summary>Use native parallel local/network copies without Windows Shell Undo records.
@@ -182,6 +186,9 @@ public sealed class AppSettings
 
     /// <summary>"Disabled", "BuiltIn" or "QuickLook". Null preserves the legacy QuickLook preference.</summary>
     public string? FileViewer { get; set; }
+
+    /// <summary>Open each built-in file preview in a new window instead of reusing one.</summary>
+    public bool AllowMultipleViewerWindows { get; set; }
 
     internal FileViewerMode SelectedFileViewer =>
         FileViewerSettings.Resolve(FileViewer, QuickLookEnabled);

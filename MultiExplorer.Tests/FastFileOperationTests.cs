@@ -55,6 +55,7 @@ public sealed class FastFileOperationTests : IDisposable
         Assert.Equal("nested content", await File.ReadAllTextAsync(Path.Combine(destination, "source", "nested", "child.txt")));
         Assert.Equal(Host.FileOperationStatus.Completed, state.Status);
         Assert.True(state.UsedFastCopy);
+        Assert.False(state.ByteProgressIsEstimated);
         Assert.Equal(plan.Metrics.ItemCount, state.CompletedItems);
         Assert.Equal(plan.Metrics.TotalBytes, state.BytesCompleted);
         Assert.Equal(state.TotalWork, state.WorkCompleted);

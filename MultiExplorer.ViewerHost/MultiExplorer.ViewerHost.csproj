@@ -5,6 +5,8 @@
     <PlatformTarget>x64</PlatformTarget>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MultiExplorer.ViewerHost</AssemblyName>
     <RootNamespace>MultiExplorer.ViewerHost</RootNamespace>
@@ -26,7 +28,7 @@
     <Reference Include="Microsoft.Web.WebView2.Wpf"><HintPath>..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\QuickLook.Plugin.HtmlViewer\Microsoft.Web.WebView2.Wpf.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="QuickLook.Common"><HintPath>..\ThirdParty\QuickLook\Runtime\QuickLook.Common.dll</HintPath><Private>false</Private></Reference>
     <None Include="..\ThirdParty\QuickLook\Runtime\**\*"
-          Exclude="..\ThirdParty\QuickLook\Runtime\**\runtimes\win-x86\**;..\ThirdParty\QuickLook\Runtime\**\runtimes\win-arm64\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\x86\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\arm64\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\*-x86.dll;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\*-arm64.dll;..\ThirdParty\QuickLook\Runtime\**\*.pdb"
+          Exclude="..\ThirdParty\QuickLook\Runtime\QuickLook.Native32.dll;..\ThirdParty\QuickLook\Runtime\**\runtimes\win-x86\**;..\ThirdParty\QuickLook\Runtime\**\runtimes\win-arm64\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\runtimes\linux*\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\runtimes\osx*\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\LAVFilters-x86\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\LAVFilters-arm64\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\x86\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\arm64\**;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\*-x86.dll;..\ThirdParty\QuickLook\Runtime\QuickLook.Plugin\**\*-arm64.dll;..\ThirdParty\QuickLook\Runtime\**\*.pdb;..\ThirdParty\QuickLook\Runtime\**\__pycache__\**"
           Link="%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\ThirdParty\QuickLook\LICENSE-GPL.txt" Link="LICENSE-GPL.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\ThirdParty\QuickLook\SUPPORTED_FORMATS.md" Link="SUPPORTED_FORMATS.md" CopyToOutputDirectory="PreserveNewest" />
@@ -35,7 +37,7 @@
     <None Include="*.cs;*.csproj;app.manifest" Link="Source\MultiExplorer.ViewerHost\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="ViewerPayload.targets;Optimize-ViewerRuntime.ps1" Link="Source\MultiExplorer.ViewerHost\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\ViewerHostMessage.cs" Link="Source\ViewerHostMessage.cs" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\ThirdParty\LibreOffice\Runtime\**\*" Link="OfficeRenderer\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\ThirdParty\LibreOffice\Runtime\**\*" Exclude="..\ThirdParty\LibreOffice\Runtime\program\*.dmp;..\ThirdParty\LibreOffice\Runtime\**\__pycache__\**" Link="OfficeRenderer\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\ThirdParty\LibreOffice\Provenance.txt" Link="OfficeRenderer\Provenance.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\MultiExplorer.OfficeRenderer\SOURCE.txt" Link="OfficeRenderer\SOURCE.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\MultiExplorer.OfficeRenderer\office_preview.py" Link="OfficeRenderer\office_preview.py" CopyToOutputDirectory="PreserveNewest" />

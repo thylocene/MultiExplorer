@@ -245,8 +245,12 @@ public sealed class FileViewerTests
                 owner.Show();
                 await using var viewer = new BundledFileViewerSession(stateDirectory: Path.Combine(root, "state"), offscreen: true);
                 await viewer.ToggleAsync(owner, path);
-                Assert.Equal(25, viewer.LoadedPlugins.Distinct().Count());
+                Assert.Equal(25, viewer.AvailablePlugins.Distinct().Count());
                 Assert.Contains("MarkdownViewer", viewer.CurrentPreview!.Renderer);
+                string startup = string.Join(Environment.NewLine,
+                    Directory.GetFiles(viewer.StateDirectory, "renderer-*.log").Select(File.ReadAllText));
+                Assert.DoesNotContain("Loading plug-in QuickLook.Plugin.AppViewer.dll", startup);
+                Assert.DoesNotContain("Loading plug-in QuickLook.Plugin.ImageViewer.dll", startup);
                 Assert.Equal("MultiExplorer.ViewerHost.RendererApplication", viewer.CurrentPreview.ApplicationType);
                 Assert.NotNull(viewer.PreviewWindow);
                 Assert.Contains("MultiExplorer — Built-in viewer", viewer.PreviewWindow.Text);
@@ -795,11 +799,11 @@ public sealed class FileViewerTests
         finally { await DeleteRootAsync(root); }
     }
 
-    [Fact]
+    [OptionalFact("MULTIEXPLORER_OFFICE_SAMPLE")]
+    [Trait("Category", "Integration")]
     public async Task ExampleOfficeDocument_OpensAtPageWidthAndReusesTheConversion()
     {
-        string? path = Environment.GetEnvironmentVariable("MULTIEXPLORER_OFFICE_SAMPLE");
-        if (string.IsNullOrWhiteSpace(path)) return;
+        string path = OptionalTestEnvironment.Require("MULTIEXPLORER_OFFICE_SAMPLE");
         string root = NewRoot();
         try
         {

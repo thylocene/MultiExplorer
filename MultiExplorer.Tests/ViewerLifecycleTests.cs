@@ -100,6 +100,24 @@ public sealed class ViewerLifecycleTests
     }
 
     [Fact]
+    public Task HelpViewer_RegistersForAwaitedApplicationShutdown() => OnUiAsync(async () =>
+    {
+        var coordinator = new ViewerShutdownCoordinator();
+        var viewer = new DelayedDisposalViewer();
+        using var pane = new PanelView(null, viewerShutdown: coordinator, helpViewer: viewer);
+        pane.Dispose();
+        Task shutdown = coordinator.ShutdownAsync();
+        try
+        {
+            Assert.False(shutdown.IsCompleted);
+            Assert.Equal(1, viewer.DisposalCalls);
+        }
+        finally { viewer.Complete.TrySetResult(); }
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, viewer.DisposalCalls);
+    });
+
+    [Fact]
     public async Task NormalApplicationExit_RemovesOfficeSnapshotsAndCachedPdfs()
     {
         string root = Directory.CreateTempSubdirectory("MultiExplorer.ViewerExit.Tests.").FullName;

@@ -5,6 +5,19 @@ namespace MultiExplorer.Tests;
 
 public sealed class OperationGraphHistoryTests
 {
+    [Fact]
+    public void ReusableBufferPreservesTheCompactedHistory()
+    {
+        var history = new Host.OperationGraphHistory();
+        var buffer = new Host.OperationGraphSample[Host.OperationGraphHistory.MaximumBuckets + 2];
+        Assert.Equal(0, history.CopySamples(buffer));
+        for (int index = 0; index < 5000; index++) history.Add(index % 17, index % 3 + 1);
+        int count = history.CopySamples(buffer);
+        Assert.Equal(history.GetSamples(), buffer[..count]);
+        history.Clear();
+        Assert.Equal(0, history.CopySamples(buffer));
+    }
+
     [Theory]
     [InlineData(513)]
     [InlineData(4_099)]

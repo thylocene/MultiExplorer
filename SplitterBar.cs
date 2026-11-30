@@ -112,23 +112,15 @@ internal sealed class SplitterBar : Control
 
         g.Clear(ThemeManager.Background);
 
-        // Raised-edge borders
-        using (var hi = new Pen(ThemeManager.Border))
-            g.DrawLine(hi, 0, 0, 0, Height - 1);
-        using (var sh = new Pen(ThemeManager.Border))
-            g.DrawLine(sh, Width - 1, 0, Width - 1, Height - 1);
-
-        // Grip dots, skipping the button zone
-        int btnZoneTop    = cy - BtnGap / 2 - BtnHalfH * 2 - 10;
-        int btnZoneBottom = cy + BtnGap / 2 + BtnHalfH * 2 + 10;
-
+        // A quiet separator and a short grip keep the divider discoverable
+        // without a full-height column of high-contrast dots.
+        using (var separator = new Pen(ThemeManager.Border))
+            g.DrawLine(separator, cx, 0, cx, Height - 1);
         using (var dot = new SolidBrush(ThemeManager.MutedText))
         {
-            for (int y = 6; y < Height - 6; y += 4)
-            {
-                if (y >= btnZoneTop && y <= btnZoneBottom) continue;
-                g.FillRectangle(dot, cx - 1, y, 2, 2);
-            }
+            int start = cy - BtnGap / 2 - BtnHalfH * 2 - LogicalToDeviceUnits(22);
+            for (int index = 0; index < 3; index++)
+                g.FillRectangle(dot, cx - 1, start + LogicalToDeviceUnits(index * 5), 2, 2);
         }
 
         int upperCy = cy - BtnGap / 2 - BtnHalfH;

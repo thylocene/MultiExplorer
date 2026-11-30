@@ -21,6 +21,8 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly List<IViewer> _plugins = [];
+    private readonly Dictionary<string, string> _pluginFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _loadedPluginFiles = new(StringComparer.OrdinalIgnoreCase);
     private NamedPipeClientStream? _pipe;
     private StreamWriter? _writer;
     private PreviewContentWindow? _window;
@@ -69,6 +71,8 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
     {
         try
         {
+            Program.Trace(log, "Renderer dispatcher entered startup.");
+            base.OnStartup(e);
             DispatcherUnhandledException += (_, error) =>
             {
                 error.Handled = true;
@@ -76,15 +80,17 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
                 _ = SendAsync(new() { Type = "Error", RequestId = _openRequest, Error = error.Exception.Message });
             };
             _pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            Program.Trace(log, "Connecting renderer pipe.");
             await _pipe.ConnectAsync(20000, _lifetime.Token);
+            Program.Trace(log, "Renderer pipe connected; discovering bundled plug-ins.");
             _writer = new StreamWriter(_pipe, new UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true };
             using var reader = new StreamReader(_pipe, Encoding.UTF8, true, 4096, leaveOpen: true);
             // Load reusable rendering resources only. Never instantiate QuickLook.App,
             // its preview window, global selection hooks, public pipe or tray services.
-            LoadPlugins();
+            DiscoverPlugins();
             await SendAsync(new()
             {
-                Type = "Ready", Plugins = _plugins.Select(plugin => plugin.GetType().FullName).ToArray(),
+                Type = "Ready", Plugins = _pluginFiles.Keys.Select(name => name + ".Plugin").ToArray(),
                 ApplicationType = GetType().FullName,
             });
             Program.Trace(log, "MultiExplorer content renderer ready.");
@@ -105,22 +111,71 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         }
     }
 
-    private void LoadPlugins()
+    private void DiscoverPlugins()
     {
         string folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "QuickLook.Plugin");
         foreach (string directory in Directory.GetDirectories(folder))
         {
             string file = Path.Combine(directory, Path.GetFileName(directory) + ".dll");
-            if (!File.Exists(file)) continue;
-            foreach (Type type in Assembly.LoadFrom(file).GetExportedTypes()
-                .Where(type => !type.IsAbstract && typeof(IViewer).IsAssignableFrom(type)))
+            if (File.Exists(file)) _pluginFiles.Add(Path.GetFileNameWithoutExtension(file), file);
+        }
+        if (_pluginFiles.Count == 0)
+            throw new IOException("No bundled preview plug-ins were found.");
+    }
+
+    private void LoadPlugins(IEnumerable<string> names)
+    {
+        foreach (string name in names)
+        {
+            if (!_pluginFiles.TryGetValue(name, out string? file) || !_loadedPluginFiles.Add(file)) continue;
+            try
             {
-                var plugin = (IViewer)Activator.CreateInstance(type)!;
+                Program.Trace(log, "Loading plug-in " + Path.GetFileName(file) + ".");
+                Assembly assembly = Assembly.LoadFrom(file);
+                // The bundled contract declares one Plugin entry point per
+                // assembly. Enumerating every exported helper type eagerly
+                // loads unrelated native/graphics dependencies before any preview.
+                Type? entryPoint = assembly.GetType(Path.GetFileNameWithoutExtension(file) + ".Plugin",
+                    throwOnError: false, ignoreCase: false);
+                if (entryPoint is null || entryPoint.IsAbstract || !typeof(IViewer).IsAssignableFrom(entryPoint))
+                    throw new TypeLoadException("The bundled plug-in has no supported Plugin entry point: " + file);
+                var plugin = (IViewer)Activator.CreateInstance(entryPoint)!;
                 if (!IsPluginInstaller(plugin)) plugin.Init();
                 _plugins.Add(plugin);
+                Program.Trace(log, "Plug-in ready: " + entryPoint.FullName + ".");
+            }
+            catch (Exception ex)
+            {
+                // A third-party format boundary must not disable unrelated previews.
+                Program.Trace(log, "Could not load plug-in " + Path.GetFileName(file) + ": " + ex);
             }
         }
         _plugins.Sort((first, second) => second.Priority.CompareTo(first.Priority));
+    }
+
+    private IViewer? SelectPlugin(string path)
+    {
+        // Hints come from the pinned format catalogue. CanHandle remains the
+        // authority, and ambiguous or unknown formats retain full discovery.
+        var candidates = new HashSet<string>(ViewerPluginHints.FindCandidates(path), StringComparer.OrdinalIgnoreCase);
+        LoadPlugins(candidates);
+        IViewer? preferred = _plugins.FirstOrDefault(plugin => candidates.Contains(plugin.GetType().Namespace!) && CanHandle(plugin, path));
+        if (preferred is not null) return preferred;
+        LoadPlugins(_pluginFiles.Keys);
+        if (_plugins.Count == 0)
+            throw new IOException("No bundled preview plug-ins could be loaded. See the renderer log for details.");
+        return _plugins.FirstOrDefault(plugin => CanHandle(plugin, path));
+    }
+
+    private bool CanHandle(IViewer plugin, string path)
+    {
+        if (IsPluginInstaller(plugin)) return false;
+        try { return plugin.CanHandle(path); }
+        catch (Exception ex)
+        {
+            Program.Trace(log, plugin.GetType().Name + " declined preview: " + ex.Message);
+            return false;
+        }
     }
 
     private async Task HandleAsync(ViewerHostMessage message)
@@ -196,7 +251,8 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
                     string title = _window.Context.Title;
                     if (_path is not null && _renderedPath is not null && _path != _renderedPath)
                         title = title.Replace(Path.GetFileName(_renderedPath), Path.GetFileName(_path));
-                    _ = SendAsync(new() { Type = "Status", Path = _path, DocumentText = title, IsBusy = _window.Context.IsBusy });
+                    _ = SendAsync(new() { Type = "Status", RequestId = _openRequest,
+                        Path = _path, DocumentText = title, IsBusy = _window.Context.IsBusy });
                 }
             };
             _window.Show();
@@ -208,15 +264,12 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         _path = message.SourcePath ?? message.Path;
         _renderedPath = message.Path;
         _fragment = message.Fragment;
-        _plugin = _plugins.FirstOrDefault(plugin =>
-        {
-            // Preview plug-in packages as archives; a file viewer must not install them.
-            if (IsPluginInstaller(plugin)) return false;
-            try { return plugin.CanHandle(message.Path); }
-            catch (Exception ex) { Program.Trace(log, plugin.GetType().Name + " declined preview: " + ex.Message); return false; }
-        });
+        _plugin = SelectPlugin(message.Path!); // Validated above; net462 lacks nullable flow annotations.
         if (_plugin is null)
+        {
             _window.Context.ViewerContent = new TextBlock { Text = "A rendered preview is not available for this file type.", Margin = new Thickness(24), TextWrapping = TextWrapping.Wrap };
+            _window.Context.IsBusy = false;
+        }
         else
         {
             if (_plugin.GetType().Namespace?.EndsWith("VideoViewer", StringComparison.Ordinal) == true)
@@ -237,6 +290,7 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         {
             Type = "Opened", RequestId = message.RequestId, Path = _path, SourcePath = _renderedPath,
             Renderer = _plugin?.GetType().FullName ?? "MultiExplorer.FileInformation",
+            IsBusy = _window.Context.IsBusy,
             WindowHandle = _window.NativeHandle.ToInt64(), ApplicationType = GetType().FullName,
         });
         Program.Trace(log, "Rendered inside MultiExplorer: " + message.Path);

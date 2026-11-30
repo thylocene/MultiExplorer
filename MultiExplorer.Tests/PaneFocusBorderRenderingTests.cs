@@ -22,7 +22,7 @@ public sealed class PaneFocusBorderRenderingTests
     [InlineData(false, true, 2.5F)]
     [InlineData(true, false, 2.5F)]
     [InlineData(true, true, 2.5F)]
-    public Task ResizingActivePane_PaintsGreenOnlyBesideDivider(bool dark, bool rightPane, float scale) =>
+    public Task ResizingActivePane_PaintsAccentOnlyBesideDivider(bool dark, bool rightPane, float scale) =>
         OnStaAsync(() =>
         {
             ApplicationTheme previous = ThemeManager.Current;
@@ -54,7 +54,7 @@ public sealed class PaneFocusBorderRenderingTests
                 pane.SetFocusIndicator(true);
                 AssertBackground(pane, rightPane, focused: true);
 
-                // Applying a different theme must not restore a green canvas.
+                // Applying a different theme must keep the canvas neutral.
                 ThemeManager.SetCurrent(dark ? ApplicationTheme.Light : ApplicationTheme.Dark);
                 pane.ApplyTheme();
                 AssertBackground(pane, rightPane, focused: true);

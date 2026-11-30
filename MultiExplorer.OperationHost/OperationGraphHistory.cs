@@ -54,6 +54,24 @@ internal sealed class OperationGraphHistory
         return samples;
     }
 
+    internal int CopySamples(Span<OperationGraphSample> destination)
+    {
+        if (IsEmpty) return 0;
+        if (destination.Length < _buckets.Count + 2)
+            throw new ArgumentException("The sample buffer is too small.", nameof(destination));
+        int count = 0;
+        destination[count++] = _first;
+        foreach (Bucket bucket in _buckets)
+        {
+            double elapsed = bucket.ElapsedTotal / bucket.Count;
+            if (elapsed > _first.ElapsedMilliseconds && elapsed < _latest.ElapsedMilliseconds)
+                destination[count++] = new(bucket.RateTotal / bucket.Count, elapsed);
+        }
+        if (_latest.ElapsedMilliseconds > _first.ElapsedMilliseconds)
+            destination[count++] = _latest;
+        return count;
+    }
+
     internal void Clear()
     {
         _buckets.Clear();

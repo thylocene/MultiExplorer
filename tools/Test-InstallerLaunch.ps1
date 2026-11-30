@@ -29,6 +29,7 @@ function Select-SingleItem($Items, [string]$Description) {
 }
 
 $installerFullPath = (Resolve-Path -LiteralPath $InstallerPath).Path
+$visibilityRules = @()
 if ([IO.Path]::GetExtension($installerFullPath) -eq '.msi') {
     $ConditionSessionMsiPath = $installerFullPath
     $database = [WixToolset.Dtf.WindowsInstaller.Database]::new(
@@ -36,7 +37,14 @@ if ([IO.Path]::GetExtension($installerFullPath) -eq '.msi') {
     try {
         $dialog = Select-SingleItem ($database.ExecuteQuery('SELECT `Action` FROM `InstallUISequence` WHERE `Sequence` = -1')) 'success dialog'
         $dialogSql = $dialog.Replace("'", "''")
-        $showCondition = Select-SingleItem ($database.ExecuteQuery("SELECT ``Condition`` FROM ``ControlCondition`` WHERE ``Dialog_`` = '$dialogSql' AND ``Control_`` = 'OptionalCheckBox' AND ``Action`` = 'Show'")) 'checkbox show condition'
+        $visibilityRows = $database.ExecuteQuery("SELECT ``Action``, ``Condition`` FROM ``ControlCondition`` WHERE ``Dialog_`` = '$dialogSql' AND ``Control_`` = 'OptionalCheckBox'")
+        for ($index = 0; $index -lt $visibilityRows.Count; $index += 2) {
+            if ($visibilityRows[$index] -in @('Show', 'Hide')) {
+                $visibilityRules += [pscustomobject]@{
+                    Action = $visibilityRows[$index]; Condition = $visibilityRows[$index + 1]
+                }
+            }
+        }
         $attributes = Select-SingleItem ($database.ExecuteQuery("SELECT ``Attributes`` FROM ``Control`` WHERE ``Dialog_`` = '$dialogSql' AND ``Control`` = 'OptionalCheckBox'")) 'checkbox attributes'
         $initiallyVisible = ($attributes -band 1) -ne 0
         $launch = $database.ExecuteQuery("SELECT ``Condition``, ``Ordering`` FROM ``ControlEvent`` WHERE ``Dialog_`` = '$dialogSql' AND ``Control_`` = 'Finish' AND ``Event`` = 'DoAction' AND ``Argument`` = 'Wix4ShellExec_X86'")
@@ -62,8 +70,12 @@ elseif ([IO.Path]::GetExtension($installerFullPath) -eq '.wixipl') {
     $symbols = @($document.sections | ForEach-Object { $_.symbols })
     $success = Select-SingleItem ($symbols | Where-Object { $_.type -eq 'WixAction' -and $_.fields[0].data -eq 3 -and $null -ne $_.fields[3] -and $_.fields[3].data -eq -1 }) 'success dialog'
     $dialog = $success.fields[1].data
-    $show = Select-SingleItem ($symbols | Where-Object { $_.type -eq 'ControlCondition' -and $_.fields[0].data -eq $dialog -and $_.fields[1].data -eq 'OptionalCheckBox' -and $_.fields[2].data -eq 'Show' }) 'checkbox show condition'
-    $showCondition = $show.fields[3].data
+    $visibilityRules = @($symbols | Where-Object {
+        $_.type -eq 'ControlCondition' -and $_.fields[0].data -eq $dialog -and
+        $_.fields[1].data -eq 'OptionalCheckBox' -and $_.fields[2].data -in @('Show', 'Hide')
+    } | ForEach-Object {
+        [pscustomobject]@{ Action = $_.fields[2].data; Condition = $_.fields[3].data }
+    })
     $checkbox = Select-SingleItem ($symbols | Where-Object { $_.type -eq 'Control' -and $_.fields[0].data -eq $dialog -and $_.fields[1].data -eq 'OptionalCheckBox' }) 'launch checkbox'
     $initiallyVisible = $checkbox.fields[15].data
     $launch = Select-SingleItem ($symbols | Where-Object { $_.type -eq 'ControlEvent' -and $_.fields[0].data -eq $dialog -and $_.fields[1].data -eq 'Finish' -and $_.fields[2].data -eq 'DoAction' -and $_.fields[3].data -eq 'Wix4ShellExec_X86' }) 'Finish launch action'
@@ -107,7 +119,12 @@ try {
             $session['WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT'] = 'Launch MultiExplorer'
             $session['WIXUI_EXITDIALOGOPTIONALCHECKBOX'] = '1'
             foreach ($property in $case.Properties.Keys) { $session[$property] = $case.Properties[$property] }
-            $visible = $initiallyVisible -or $session.EvaluateCondition($showCondition)
+            $visible = $initiallyVisible
+            foreach ($rule in $visibilityRules) {
+                if ($session.EvaluateCondition($rule.Condition)) {
+                    $visible = $rule.Action -eq 'Show'
+                }
+            }
             $willLaunch = $session.EvaluateCondition($launchCondition)
             $results.Add([pscustomobject]@{
                 Name = $case.Name; Visible = $visible; Launch = $willLaunch
@@ -119,6 +136,7 @@ try {
 }
 finally { [WixToolset.Dtf.WindowsInstaller.Installer]::SetInternalUI($previousUi, [ref]$ownerWindow) | Out-Null }
 $results.Add([pscustomobject]@{ Name = 'Checked by default'; Passed = $checkedByDefault })
+$results.Add([pscustomobject]@{ Name = 'Launch checkbox visible when dialog is created'; Passed = $initiallyVisible })
 $results.Add([pscustomobject]@{ Name = 'Launch before closing Finish dialog'; Passed = $launchOrder -lt $endOrder })
 $results.Add([pscustomobject]@{ Name = 'Success dialog only'; Passed = $successOnly })
 $results.Add([pscustomobject]@{ Name = 'No launch on other dialogs'; Passed = $failureLaunches -eq 0 })

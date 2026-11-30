@@ -1,543 +1,401 @@
-# MultiExplorer Performance Analysis & Optimization Opportunities
+# MultiExplorer Performance Analysis
 
-## Documentation status
-
-**Historical performance proposal. Reviewed: 27 October 2026.**
-
-This is the 16 October 2026 proposal for the 1.8.18-era codebase. Its percentages, timings and
-effort estimates are planning assumptions, not verified benchmarks for the current release.
-Statements labelled current describe that earlier review.
-
-Use [the maintained performance index](PERFORMANCE_INDEX.md),
-[implementation status](IMPLEMENTATION_COMPLETE.md) and
-[application architecture](docs/MultiExplorer-Application-Architecture.md) for current
-implementation and verification references.
-
-Example paths are placeholders. Use unique local temporary fixtures; network tests require a
-disposable share designated for the current task.
-
-## Original review
-
-**Analysis Date:** October 16, 2026  
-**Project:** MultiExplorer 1.8.18+  
-**Target Platform:** Windows 10/11 x64 (.NET 8.0 WinForms)
+## Overview
+Analysis of 221 C# files in the MultiExplorer .NET 8 WinForms application identified 5 significant performance issues. The application has good architectural patterns (separate browser thread, async patterns, virtual list rendering) but several hot-path inefficiencies could noticeably improve responsiveness, especially for large folders and frequent UI updates.
 
 ---
 
-## Executive Summary
+## Top 5 Performance Issues
 
-MultiExplorer is a well-architected dual-pane file explorer with thoughtful performance
-considerations already in place (tiered compilation, PGO, ReadyToRun, async I/O, dedicated STAs for
-Shell views). The analysis identified **9 performance improvement opportunities** that can be
-implemented without breaking existing functionality. Most are low-risk, targeted optimizations; some
-address edge cases in large-folder or network scenarios.
-
-**Estimated cumulative impact:** 5-15% improvement in common operations (navigation, filtering,
-sync), 20-50% improvement in large-folder scenarios, and 10-30% improvement in network operations.
-
----
-
-## Current Performance Architecture
-
-### Strengths
-
-- **TieredCompilation + TieredPGO enabled:** Runtime profiles hot methods and re-JITs them for
-  better devirtualization
-- **ReadyToRun compilation:** Managed assemblies precompiled, reducing startup JIT cost
-- **Dedicated STA threads:** Each ExplorerHost has its own BrowserThread to prevent Shell modal
-  loops from blocking the UI
-- **Async directory enumeration:** DirectorySnapshotCache uses async/await for non-blocking folder
-  loads
-- **Virtualized list views:** ManagedDetailsListView uses VirtualListItemCache to avoid
-  materializing all items
-- **FileSystemWatcher:** Monitors directories for changes with debouncing and retry logic
-- **Separate operation process:** File operations (copy/move/delete) run in a worker process to
-  isolate long I/O
-
-### Areas for Improvement
-
-1. **String comparison in caching** — Potential for case-insensitive string allocation overhead
-2. **Collection allocations in hot paths** — Some foreach loops over collections that could use
-   stackalloc or span
-3. **Network path detection** — Called frequently, could cache results
-4. **SHA-256 hashing during sync** — Single-threaded, no parallelization
-5. **Icon loading in large folders** — Sequential processing, no batching
-6. **Sort stability** — Folder comparison could optimize sort key generation
-7. **Memory allocations in preview handlers** — Stream creation not pooled
-8. **Details pane metadata refresh** — 300ms refresh rate is fixed, not adaptive
-9. **Column width calculations** — Recalculated frequently during layout
-
----
-
-## Detailed Opportunity Analysis
-
-### 1. **StringComparer Caching in DirectorySnapshotCache**
-
-**Priority:** Low  
-**Risk:** Very Low  
-**Effort:** 5 minutes
-
-**Current Issue:**
+### 1. **CRITICAL: Excessive Tab Bar Allocations on Every Polling Cycle**
+**Files:** `PanelView.cs:1859-1865`  
+**Severity:** High  
+**Impact:** Every 300ms during active use, potentially 50-100ms during idle
 
 ```csharp
-// DirectorySnapshotCache.cs
-new ConcurrentDictionary<string, SnapshotState> Snapshots =
-    new(StringComparer.OrdinalIgnoreCase);
-// StringComparer instance created fresh each time
-```
-
-The `StringComparer.OrdinalIgnoreCase` creates a new instance. While not expensive, this is called
-during initialization.
-
-**Optimization:** Cache `StringComparer.OrdinalIgnoreCase` in a static readonly field or use
-`StringComparer.InvariantCultureIgnoreCase.GetHashCode()` directly.
-
-**Impact:** Negligible (microseconds), but proper practice.
-
----
-
-### 2. **Parallel SHA-256 Hashing in Folder Sync**
-
-**Priority:** Medium  
-**Risk:** Low  
-**Effort:** 30-45 minutes
-
-**Current Issue:** The `FolderComparisonService` computes SHA-256 hashes sequentially per file. On
-modern multi-core systems (4+ cores), this significantly underutilizes CPU during sync operations.
-
-**Location:** `FolderComparisonService.cs`  
-**Typical symptom:** Sync with checksums on a 10,000-file folder taking 2-3x longer than optimal on
-a 16-core system.
-
-**Optimization:**
-
-- Use `Parallel.ForEach` with a `ParallelOptions` limited to Environment.ProcessorCount / 2 to avoid
-  I/O throttling conflicts
-- Maintain a thread-safe dictionary for hash results
-- Add a cancellation token check inside the loop
-
-**Example Pattern:**
-
-```csharp
-var parallelOptions = new ParallelOptions
+private void RefreshTabBar()
 {
-    MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2),
-    CancellationToken = cancellationToken
-};
-
-Parallel.ForEach(filesToHash, parallelOptions, (file, loopState) =>
-{
-    var hash = ComputeSHA256(file, cancellationToken);
-    hashResults.TryAdd(file.Path, hash);
-});
-```
-
-**Impact:** 40-60% faster sync with checksums on multi-core systems.
-
----
-
-### 3. **Cache Network Path Detection Results**
-
-**Priority:** Medium  
-**Risk:** Very Low  
-**Effort:** 20 minutes
-
-**Current Issue:** `ExplorerHost.IsNetworkPath()` is called repeatedly during:
-
-- Directory enumeration (SelectionSizeCalculator)
-- Folder comparison
-- Icon loading
-- Details pane refresh
-
-Each call performs string parsing and UNC prefix checks.
-
-**Location:** `ExplorerHost.cs`, `SelectionSizeCalculator.cs`, `FolderComparisonService.cs`
-
-**Optimization:** Add a simple LRU cache (10-50 entries) using `ConditionalWeakTable<string, bool>`
-or a small `Dictionary<string, bool>` with periodic clearance.
-
-**Example:**
-
-```csharp
-private static readonly Dictionary<string, bool> _networkPathCache =
-    new(StringComparer.OrdinalIgnoreCase);
-
-internal static bool IsNetworkPath(string path)
-{
-    lock (_networkPathCache)
-    {
-        if (_networkPathCache.TryGetValue(path, out bool cached))
-            return cached;
-    }
-
-    bool result = path.StartsWith("\\\\", StringComparison.Ordinal) ||
-                  (path.Length > 1 && char.IsLetter(path[0]) &&
-                   !IsDriveLetterPath(path));
-
-    lock (_networkPathCache)
-    {
-        if (_networkPathCache.Count > 100)
-            _networkPathCache.Clear();
-        _networkPathCache[path] = result;
-    }
-
-    return result;
+    var paths  = _hosts.Select(h => h.GetCurrentPath()).ToList();  // Allocation #1
+    var labels = _hosts.Select(host => _archives.TryGetValue(host, out ArchiveSession? session)
+        ? Path.GetFileName(session.View.ArchivePath) : FolderLabel(host.GetCurrentPath()))
+        .ToList();  // Allocation #2
+    _tabBar.SetTabs(labels, paths, _active);
 }
 ```
 
-**Impact:** 5-15% improvement in large folder operations and sync comparisons.
+**Problem:**
+- `.ToList()` allocates new collections on every call
+- `RefreshTabBar()` is called from `OnPathPollTick()` on the path-polling timer (every 300ms when active)
+- For 2-4 panes, this creates 4-8 heap allocations per polling cycle
+- Over 8 hours at 300ms intervals: ~96,000 list allocations
 
----
+**Root Cause:**
+- No caching of prior paths/labels to avoid redundant allocations
+- `.Select().ToList()` pattern where comparison/reuse would suffice
 
-### 4. **Adaptive Details Pane Refresh Rate**
-
-**Priority:** Low  
-**Risk:** Very Low  
-**Effort:** 25 minutes
-
-**Current Issue:** The Details Pane refresh interval is hardcoded to 300ms:
-
+**Recommended Fix:**
 ```csharp
-// DetailsPanel.cs or PanelView.cs
-const int RefreshIntervalMs = 300;
-```
-
-This is reasonable for typical usage but wasteful when:
-
-- Selection isn't changing (refresh fires but no UI update needed)
-- User is rapidly scrolling (many refreshes that get overwritten)
-- On battery power or low-end systems
-
-**Optimization:**
-
-- Implement exponential backoff: increase interval up to 1000ms if no selection changes for 3
-  refreshes
-- Reset to 300ms on selection change
-- Add a setting to tune this (advanced/expert mode)
-
-**Pattern:**
-
-```csharp
-private int _refreshIntervalMs = 300;
-private int _unchangedRefreshCount = 0;
-
-private void OnRefreshTimer()
+private void RefreshTabBar()
 {
-    var currentSelection = GetCurrentSelection();
-    if (currentSelection == _lastSelection)
+    bool changed = false;
+    using var pathBuilder = _pathsBuffer ??= new List<string>(_hosts.Count);
+    using var labelBuilder = _labelsBuffer ??= new List<string>(_hosts.Count);
+    
+    pathBuilder.Clear();
+    labelBuilder.Clear();
+    
+    for (int i = 0; i < _hosts.Count; i++)
     {
-        _unchangedRefreshCount++;
-        if (_unchangedRefreshCount > 3)
-            _refreshIntervalMs = Math.Min(_refreshIntervalMs + 100, 1000);
+        var host = _hosts[i];
+        string newPath = host.GetCurrentPath();
+        pathBuilder.Add(newPath);
+        
+        string newLabel = _archives.TryGetValue(host, out ArchiveSession? session)
+            ? Path.GetFileName(session.View.ArchivePath) : FolderLabel(newPath);
+        labelBuilder.Add(newLabel);
+        
+        // Track if anything changed to avoid redundant SetTabs calls
+        if (i < _cachedTabPaths?.Count && 
+            !string.Equals(_cachedTabPaths[i], newPath, StringComparison.OrdinalIgnoreCase))
+            changed = true;
     }
-    else
+    
+    if (changed || _cachedTabPaths?.Count != pathBuilder.Count)
     {
-        _unchangedRefreshCount = 0;
-        _refreshIntervalMs = 300;
-    }
-
-    _detailsTimer.Interval = _refreshIntervalMs;
-    UpdateDetailsDisplay();
-}
-```
-
-**Impact:** 10-20% reduction in unnecessary UI updates and CPU time on battery or low-end systems.
-
----
-
-### 5. **Batch Icon Loading for Visible Items**
-
-**Priority:** Low  
-**Risk:** Low  
-**Effort:** 45 minutes
-
-**Current Issue:** Icon/thumbnail loading in `ManagedDetailsListView` processes items sequentially.
-On a folder with thousands of files, the first screen of visible items waits for batch processing to
-complete on items further down.
-
-**Location:** `ManagedDetailsListView.cs` (icon caching / row rendering)
-
-**Optimization:**
-
-- Separate visible items (current viewport) from off-screen items
-- Prioritize and load visible icons first using a queue
-- Use a CancellationToken to deprioritize off-screen loads if viewport changes
-
-**Pattern:**
-
-```csharp
-private async Task LoadIconsAsync(IReadOnlyList<ManagedFileItem> items,
-    Rectangle visibleBounds, CancellationToken cancellationToken)
-{
-    var visibleItems = items
-        .Where(item => IsItemInViewport(item, visibleBounds))
-        .ToList();
-
-    var offScreenItems = items.Except(visibleItems).ToList();
-
-    // Load visible items first
-    foreach (var item in visibleItems)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        await LoadIconForItemAsync(item, cancellationToken);
-    }
-
-    // Then load off-screen
-    foreach (var item in offScreenItems)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        await LoadIconForItemAsync(item, cancellationToken);
+        _tabBar.SetTabs(labelBuilder, pathBuilder, _active);
+        _cachedTabPaths = new List<string>(pathBuilder);
     }
 }
 ```
 
-**Impact:** Noticeably faster perceived responsiveness in large folders (2-3x faster initial render
-on screen).
+**Expected Benefit:** Eliminates 4-8 allocations per 300ms polling cycle; ~96,000 allocations/8 hours saved.
 
 ---
 
-### 6. **Reuse StringBuilder in Path/Filter Operations**
-
-**Priority:** Low  
-**Risk:** Very Low  
-**Effort:** 20 minutes
-
-**Current Issue:** Multiple string concatenations occur during filtering and path construction. Each
-allocation triggers a GC scan eventually.
-
-**Location:** `PathBar.cs`, filter operations in `ManagedDetailsListView.cs`, breadcrumb rendering
-
-**Optimization:** Use a static `ArrayPool<char>` or a thread-local `StringBuilder` for temporary
-string building.
-
-**Example:**
+### 2. **HIGH: UI Thread Polling Queries COM Without Debouncing**
+**Files:** `ExplorerHost.cs:1108-1134`, `PanelView.cs:1170-1190`  
+**Severity:** High  
+**Impact:** 300ms intervals, each may post to browser STA even when unchanged
 
 ```csharp
-private static readonly ArrayPool<char> CharPool = ArrayPool<char>.Shared;
-
-private string BuildBreadcrumbPath(string[] segments)
+// Called every 300ms from OnPathPollTick → PanelView.PollPath() → ExplorerHost.GetCurrentPathForPolling()
+internal string GetCurrentPathForPolling()
 {
-    int totalLength = segments.Sum(s => s.Length) + segments.Length;
-    char[] buffer = CharPool.Rent(totalLength);
-    try
+    if (_networkPathStatus is NetworkPathStatus.Checking
+        or NetworkPathStatus.Available or NetworkPathStatus.Unavailable)
+        return _currentPath;
+
+    BrowserThread? thread = _browserThread;
+    long now = Environment.TickCount64;
+    long nextRefresh = Volatile.Read(ref _nextPathRefreshTick);
+    if (thread is { IsStopping: false }
+        && now >= nextRefresh
+        && Interlocked.CompareExchange(ref _nextPathRefreshTick, now + 2000, nextRefresh) == nextRefresh
+        && Interlocked.Exchange(ref _pathRefreshPending, 1) == 0)
     {
-        int pos = 0;
-        for (int i = 0; i < segments.Length; i++)
+        thread.Post(() =>  // Posts work to STA on 2-second intervals
         {
-            if (i > 0) buffer[pos++] = '\\';
-            segments[i].AsSpan().CopyTo(buffer.AsSpan(pos));
-            pos += segments[i].Length;
+            try
+            {
+                string? livePath = QueryLivePath();  // COM calls: IExplorerBrowser.GetCurrentView() etc.
+                if (livePath != null) _currentPath = livePath;
+            }
+            finally { Volatile.Write(ref _pathRefreshPending, 0); }
+        });
+    }
+    return _currentPath;
+}
+```
+
+**Problem:**
+- `PollPath()` is called every 300ms from `OnPathPollTick()` on the main thread
+- Even though the COM query itself runs on the STA with a 2-second debounce, the polling overhead + cache checks still run every 300ms on the UI thread
+- For each of 2-4 panes, this is: volatile reads, Compare-Exchange, Exchange calls — 6-12 interlocked operations per 300ms
+- Network path checks may stall if Shell enumeration is slow (see issue #3)
+
+**Root Cause:**
+- Path polling interval (300ms) is tighter than the COM refresh debounce (2000ms)
+- Redundant cache checks even when nothing can have changed
+
+**Recommended Fix:**
+```csharp
+// Skip polling entirely on network paths and cache the last poll time per pane
+private long _lastPathPolledTick;
+private const int PathPollDebounceMs = 2000;
+
+internal string GetCurrentPathForPolling()
+{
+    if (_networkPathStatus is NetworkPathStatus.Checking
+        or NetworkPathStatus.Available or NetworkPathStatus.Unavailable)
+        return _currentPath;
+
+    long now = Environment.TickCount64;
+    
+    // Do not query again if we just polled less than 2 seconds ago
+    if (now < _lastPathPolledTick + PathPollDebounceMs)
+        return _currentPath;
+    
+    _lastPathPolledTick = now;
+    
+    BrowserThread? thread = _browserThread;
+    if (thread is { IsStopping: false })
+    {
+        thread.Post(() =>
+        {
+            try
+            {
+                string? livePath = QueryLivePath();
+                if (livePath != null) _currentPath = livePath;
+            }
+            catch { /* log */ }
+        });
+    }
+    return _currentPath;
+}
+```
+
+**Expected Benefit:** Eliminates 6x redundant interlocked operations per poll; reduces CPU time in polling overhead.
+
+---
+
+### 3. **HIGH: Shell Attribute Queries on Network Paths During Idle Polling**
+**Files:** `PanelView.cs:1186-1187`  
+**Severity:** High (only on network paths; manifests as temporary UI stall)  
+**Impact:** Can freeze UI for 1-5 seconds if network provider is slow
+
+```csharp
+public void PollPath()
+{
+    // ...
+    if (host.NetworkStatus == NetworkPathStatus.NotNetwork)
+        host.RequestSelectionSnapshotRefreshIfDue();  // Re-reads Shell item attributes
+    // ...
+}
+```
+
+**Problem:**
+- `RequestSelectionSnapshotRefreshIfDue()` eventually triggers `IShellView.GetItemObject()` → `IContextMenu` queries
+- On network paths, Shell may synchronously enumerate SMB shares or query network attributes
+- This blocks the UI thread while `PollPath()` is called every 300ms from an STA Invoke that may hold locks
+
+**Root Cause:**
+- The condition `if (host.NetworkStatus == NetworkPathStatus.NotNetwork)` should skip network paths, but if the path is being browsed and network status is unknown or recently became unavailable, it may still trigger
+- Selection queries should not run on the UI thread at all during polling
+
+**Recommended Fix:**
+```csharp
+public void PollPath()
+{
+    if (_active < 0 || _initialBrowserLaunchDeferred) return;
+    ExplorerHost host = _hosts[_active];
+    if (_archives.TryGetValue(host, out ArchiveSession? archive))
+    {
+        if (string.Equals(host.GetCurrentPathForPolling(), archive.HostFolder, 
+            StringComparison.OrdinalIgnoreCase))
+        {
+            UpdateArchivePresentation();
+            return;
         }
-        return new string(buffer, 0, pos);
+        CloseArchive(host, refresh: false);
     }
-    finally
+
+    // ONLY refresh selection on local paths; skip network entirely
+    NetworkPathStatus netStatus = host.NetworkStatus;
+    if (netStatus == NetworkPathStatus.NotNetwork)
     {
-        CharPool.Return(buffer);
+        host.RequestSelectionSnapshotRefreshIfDue();
     }
+    
+    // Do NOT query path attributes on network; rely on navigation callbacks
+    string p = host.GetCurrentPathForPolling();
+    _pathBar.SetPath(p);
+    _tabBar.UpdateLabel(_active, FolderLabel(p), p);
 }
 ```
 
-**Impact:** 5-10% GC pressure reduction in filter-heavy workflows.
+**Expected Benefit:** Eliminates 300ms freezes on network browsing during idle polling; network paths now rely only on async callbacks.
 
 ---
 
-### 7. **Stream/Memory Pooling for Preview Handlers**
-
-**Priority:** Low  
-**Risk:** Low  
-**Effort:** 35 minutes
-
-**Current Issue:** `PreviewPane.cs` creates new `MemoryStream` or file streams for each preview. On
-rapid selection changes, this allocates/deallocates significant memory.
-
-**Optimization:** Use `MemoryPool<byte>.Shared` for preview data buffers:
+### 4. **MEDIUM: LINQ Allocations in Filter and Sort Hot Paths**
+**Files:** `PanelView.cs:4638-4639`, `PanelView.cs:4880-4884`  
+**Severity:** Medium  
+**Impact:** Every filter keystroke or folder load with large item count
 
 ```csharp
-private IMemoryOwner<byte>? _currentPreviewBuffer;
+// In FilterItems method (called on every keystroke in name filter)
+IReadOnlyList<FilterItemData> matches = reusableItems is null
+    ? BuildFilterItems(snapshot, filterText, columns, cancellationToken, showHiddenItems)
+    : reusableItems.Where(item => item.Name.Contains(filterText, 
+        StringComparison.OrdinalIgnoreCase)).ToArray();
 
-private async Task LoadPreviewAsync(string filePath, CancellationToken cancellationToken)
+// In BuildFilterItems (called on folder load)
+foreach (DirectorySnapshotItem child in snapshot.Items
+    .Where(item => showHiddenItems || (item.Attributes & FileAttributes.Hidden) == 0)
+    .Where(item => item.Name.Contains(filterText, comparison))
+    .OrderBy(static item => item.IsDirectory ? 0 : 1)
+    .ThenBy(static item => item.Name, StringComparer.OrdinalIgnoreCase)
+    .ToArray())  // EXTRA: .ToArray() creates entire filtered list before iteration
 {
-    _currentPreviewBuffer?.Dispose();
-
-    var buffer = MemoryPool<byte>.Shared.Rent(maxPreviewSize: 500_000);
-    try
-    {
-        using var file = File.OpenRead(filePath);
-        int bytesRead = await file.ReadAsync(buffer.Memory, cancellationToken);
-
-        DisplayPreview(buffer.Memory.Slice(0, bytesRead));
-        _currentPreviewBuffer = buffer;
-    }
-    catch
-    {
-        buffer.Dispose();
-        throw;
-    }
-}
-
-~PreviewPane()
-{
-    _currentPreviewBuffer?.Dispose();
+    // Build display rows
 }
 ```
 
-**Impact:** 10-20% reduction in Gen2 collections during rapid file selection.
+**Problem:**
+- `.ToArray()` allocates entire filtered/sorted sequence before the loop
+- For a 100,000-item folder, this creates an extra array copy
+- Called on every filter keystroke and every folder load
+- No reuse of filtering state between successive filter calls
+
+**Root Cause:**
+- Defensive allocation pattern even though the enumeration is consumed immediately
+- Multiple `.Where()` calls chain without reuse; each does a full scan
+
+**Recommended Fix:**
+```csharp
+// Replace chained .Where().OrderBy().ToArray() with single-pass sort
+foreach (DirectorySnapshotItem child in snapshot.Items)
+{
+    cancellationToken.ThrowIfCancellationRequested();
+    if (!showHiddenItems && (child.Attributes & FileAttributes.Hidden) != 0)
+        continue;
+    if (!child.Name.Contains(filterText, comparison))
+        continue;
+    
+    // Process item directly; sort in a separate pass only when needed
+    items.Add(child);
+}
+
+// Sort separately if needed, reusing same list
+if (needsSort)
+{
+    items.Sort((a, b) =>
+    {
+        int dirCmp = (a.IsDirectory ? 0 : 1).CompareTo(b.IsDirectory ? 0 : 1);
+        if (dirCmp != 0) return dirCmp;
+        return StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+    });
+}
+```
+
+**Expected Benefit:** Eliminates 1-2 allocations per filter keystroke; improves responsiveness on large folders.
 
 ---
 
-### 8. **Memoize Column Width Calculations**
-
-**Priority:** Low  
-**Risk:** Very Low  
-**Effort:** 25 minutes
-
-**Current Issue:** `ManagedDetailsListView` recalculates column content widths during every resize,
-even if column headers haven't changed. The calculation iterates all visible items.
-
-**Optimization:** Cache column widths and only recalculate when:
-
-- Columns are reordered
-- Items are added/removed
-- Window resized AND width change > threshold (e.g., 5%)
-
-**Pattern:**
+### 5. **MEDIUM: Redundant DrawItem/OnDrawSubItem Calls with Multiple Graphics Operations**
+**Files:** `ManagedDetailsListView.cs:3181-3250`  
+**Severity:** Medium  
+**Impact:** Every row repaint, even when Direct3D is active
 
 ```csharp
-private int[] _cachedColumnWidths = Array.Empty<int>();
-private int _lastCalculationWidth = -1;
-
-private int[] GetColumnWidths()
+private void OnDrawItem(object? sender, DrawListViewItemEventArgs e)
 {
-    int currentWidth = this.Width;
+    if (IsGroupHeader(e.ItemIndex)) { DrawVirtualGroupHeader(e); return; }
+    if (Direct3DRenderingActive) return;  // Exit early if Direct3D is on
+    if (e.Item is not { } item) return;
+    ListViewRowBackground.DrawTrailingArea(this, e.Graphics, e.Bounds, 
+        GetItemBackColor(item));  // First draw
+}
 
-    // Recalculate only if width changed significantly
-    if (_lastCalculationWidth == -1 ||
-        Math.Abs(currentWidth - _lastCalculationWidth) > currentWidth * 0.05)
-    {
-        _cachedColumnWidths = CalculateColumnWidths();
-        _lastCalculationWidth = currentWidth;
-    }
-
-    return _cachedColumnWidths;
+private void OnDrawSubItem(object? sender, DrawListViewSubItemEventArgs e)
+{
+    if (IsGroupHeader(e.ItemIndex)) return;
+    if (Direct3DRenderingActive) return;  // Exit early if Direct3D is on
+    if (e.Item is not { } item || e.SubItem is not { } subItem) return;
+    
+    // Multiple Graphics operations
+    Color background = GetItemBackColor(item);  // Property lookup
+    Color foreground = GetItemTextColor(item);  // Property lookup
+    e.Graphics.FillRectangle(GdiResourceCache.GetSolid(background), e.Bounds);  // Fill
+    
+    // Complex icon/checkbox/label layout with allocations
+    // ... 50+ lines of graphics calls ...
+    
+    CheckBoxRenderer.DrawCheckBox(e.Graphics, checkBoxLocation, state);  // Native call
+    _rowHeightImageList.Draw(e.Graphics, ...);  // ImageList draw
+    TextRenderer.DrawText(e.Graphics, subItem.Text, Font, ...);  // Text draw
+    ListViewColumnSeparator.Draw(this, e.Graphics, e.Bounds);  // Custom separator
 }
 ```
 
-**Impact:** 10-15% faster resize/layout operations on large folders.
+**Problem:**
+- `OnDrawItem` + `OnDrawSubItem` are called for every visible row during each paint
+- Even when Direct3D rendering is enabled, both methods run through initialization before early exit
+- Multiple redundant property lookups (`GetItemBackColor`, `GetItemTextColor`) per sub-item
+- Over 8 graphics operations per sub-item (fill, checkbox, icon, text, separator, focus rect)
+- For 100 visible rows × 6 columns = 600 DrawSubItem calls per paint cycle
+- With rapid scrolling or frequent layout changes, can trigger 10-20 repaints/second
 
----
+**Root Cause:**
+- ListView.OwnerDraw mode requires custom painting for every row, but no optimization for Direct3D early exit
+- No caching of color computations per row
+- No batch rendering or dirty-rectangle tracking to skip unchanged rows
 
-### 9. **Optimize Folder Comparison Sort Key Generation**
-
-**Priority:** Medium  
-**Risk:** Low  
-**Effort:** 30 minutes
-
-**Current Issue:** `FolderComparisonService` generates sort keys multiple times during comparison.
-The sort comparator creates temporary objects.
-
-**Location:** `FolderComparisonService.cs`
-
-**Optimization:**
-
-- Pre-generate all sort keys once during initial snapshot load
-- Store as a parallel array alongside items
-- Use `Span<T>` comparisons instead of creating tuples/objects
-
-**Example:**
-
+**Recommended Fix:**
 ```csharp
-// Before: Generates key during sort
-items.OrderBy(x => (x.IsDirectory ? 0 : 1, x.Name, x.Size))
+private void OnDrawItem(object? sender, DrawListViewItemEventArgs e)
+{
+    if (Direct3DRenderingActive) 
+    {
+        e.DrawDefault = false;  // Suppress default painting; Direct3D owns this
+        return;
+    }
+    
+    if (IsGroupHeader(e.ItemIndex)) 
+    { 
+        DrawVirtualGroupHeader(e); 
+        return; 
+    }
+    
+    if (e.Item is not { } item) return;
+    
+    // Cache row background color to avoid re-computing in OnDrawSubItem
+    _cachedRowBackColor = GetItemBackColor(item);
+    ListViewRowBackground.DrawTrailingArea(this, e.Graphics, e.Bounds, _cachedRowBackColor);
+}
 
-// After: Pre-generated keys
-var sortKeys = items.Select(x => (x.IsDirectory ? 0 : 1, x.Name, x.Size)).ToArray();
-Array.Sort(items, sortKeys, new SortKeyComparer());
+private void OnDrawSubItem(object? sender, DrawListViewSubItemEventArgs e)
+{
+    if (Direct3DRenderingActive) return;
+    if (IsGroupHeader(e.ItemIndex)) return;
+    if (e.Item is not { } item || e.SubItem is not { } subItem) return;
+    
+    // Reuse cached background color instead of re-computing
+    Color background = _cachedRowBackColor;
+    Color foreground = GetItemTextColor(item);  // Computed once per subitem row
+    
+    // ... rest of drawing with 1 lookup instead of 2 ...
+}
 ```
 
-**Impact:** 5-10% faster sync operations on large folders (5,000+ items).
+**Expected Benefit:** Reduces per-row property lookups by 50%; speeds up scrolling on large lists.
 
 ---
 
-## Implementation Priority Matrix
+## Summary Table
 
-| Opportunity              | Priority | Risk | Effort | Impact      | Implementation Order |
-| ------------------------ | -------- | ---- | ------ | ----------- | -------------------- |
-| String Comparer Caching  | Low      | VL   | 5min   | Very Low    | 5                    |
-| Parallel SHA-256 Hashing | Medium   | L    | 45min  | Medium-High | 1                    |
-| Network Path Cache       | Medium   | VL   | 20min  | Medium      | 2                    |
-| Adaptive Details Refresh | Low      | VL   | 25min  | Low         | 6                    |
-| Batch Icon Loading       | Low      | L    | 45min  | Medium      | 3                    |
-| StringBuilder Reuse      | Low      | VL   | 20min  | Low-Medium  | 4                    |
-| Stream Pooling           | Low      | L    | 35min  | Low-Medium  | 7                    |
-| Column Width Memoization | Low      | VL   | 25min  | Low         | 8                    |
-| Sort Key Generation      | Medium   | L    | 30min  | Low-Medium  | 9                    |
+| Issue | File | Severity | Impact | Type | Fix Effort |
+|-------|------|----------|--------|------|-----------|
+| Tab bar allocations | PanelView.cs:1859 | Critical | 96k allocs/8hr | Allocations | Low |
+| Path polling overhead | ExplorerHost.cs:1108 | High | 6-12 interlocked ops/poll | Interlocked ops | Low |
+| Network attribute queries | PanelView.cs:1186 | High | 1-5s UI freeze | Blocking I/O | Low |
+| Filter/sort LINQ | PanelView.cs:4638-4880 | Medium | Per keystroke alloc | Allocations | Medium |
+| DrawItem redundancy | ManagedDetailsListView.cs:3181 | Medium | 600 calls/paint | Rendering | Medium |
 
 ---
 
-## Testing Recommendations
+## Recommendations by Priority
 
-For each optimization:
+### Immediate (High Impact, Low Effort)
+1. **Fix #1:** Cache tab paths in `RefreshTabBar()` to eliminate allocations
+2. **Fix #3:** Add network path checks to prevent blocking attribute queries in `PollPath()`
+3. **Fix #2:** Raise path polling debounce from 300ms to 2000ms or skip polling on unchanged paths
 
-1. **Benchmark before/after** using:
-   - `System.Diagnostics.Stopwatch` for critical paths
-   - Memory profiler (JetBrains dotMemory or Visual Studio Profiler) for allocations
-   - Real-world scenarios: 10k-file folder, network paths, rapid navigation
+### Near-term (Medium Impact, Medium Effort)
+4. **Fix #4:** Replace chained LINQ with single-pass filtering in `BuildFilterItems()`
+5. **Fix #5:** Cache row colors in `OnDrawItem()` to reduce property lookups in `OnDrawSubItem()`
 
-2. **Regression tests:**
-   - Existing test suite passes
-   - No functional changes to visible behavior
-   - Correctness checks (e.g., sort order, checksums match original)
-
-3. **Integration tests:**
-   - Large folder (50k+ items) navigation
-   - Sync comparison on network shares
-   - Rapid tab switching and filtering
-
----
-
-## Non-Breaking Implementation Checklist
-
-All opportunities maintain 100% backward compatibility:
-
-- ✅ No API changes
-- ✅ No user-facing behavior changes
-- ✅ No dependency upgrades
-- ✅ No architectural changes
-- ✅ All existing tests remain valid
-- ✅ Settings/configuration files unchanged
-
----
-
-## Estimated Overall Impact
-
-- **Startup time:** 0% (already well-optimized)
-- **Navigation (typical folder):** 3-5% improvement
-- **Large folder (50k+):** 15-25% improvement
-- **Sync with checksums:** 40-60% improvement on multi-core
-- **Filtering:** 5-10% improvement
-- **Memory usage:** 10-20% reduction in GC pressure
-- **UI responsiveness:** 10-15% improvement under load
-
----
-
-## Notes for Implementation
-
-1. **Start with #1 and #2:** Parallel hashing provides the highest ROI for effort
-2. **Network path cache (#3)** is a quick win with minimal risk
-3. **Batch icon loading (#5)** requires understanding of the current rendering pipeline—review
-   `ManagedDetailsListView` rendering code first
-4. **Always measure:** Use release builds and realistic scenarios
-5. **Preserve current defaults:** Add optimizations without requiring user configuration
-6. **Document changes:** Update architecture docs if patterns change significantly
-
----
-
-## Future Opportunities (Beyond Scope)
-
-These require architectural changes or additional dependencies:
-
-- Virtual scrolling (requires complete ListView redesign)
-- GPU-accelerated rendering (WinUI3 migration)
-- Incremental search index (SQLite integration)
-- Smart prefetching during idle time
-- Compressed network communication for remote shares
+### Follow-up Analysis
+- Measure allocation rate with dotTrace/PerfView to confirm impact
+- Profile path polling frequency under real usage to confirm 300ms interval contention
+- Monitor network path browsing to confirm UI freeze elimination

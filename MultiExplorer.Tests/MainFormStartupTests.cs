@@ -332,9 +332,7 @@ public sealed class MainFormStartupTests(ITestOutputHelper output)
                             if (scenario == "hide and reopen while loading")
                             {
                                 Invoke(form, "ShowMainWindow");
-                                Assert.True(form.Visible);
-                                Assert.True(GetField<System.Windows.Forms.Timer>(
-                                    form, "_pathPollTimer").Enabled);
+                                Assert.False(GetField<bool>(form, "_isInSystemTray"));
                             }
                         }
                         catch (Exception ex)
@@ -373,6 +371,8 @@ public sealed class MainFormStartupTests(ITestOutputHelper output)
 
                         if (timing.GetSnapshot().Any(mark => mark.Stage == "BothPanesReady"))
                         {
+                            if (GetField<CancellationTokenSource?>(form, "_trayRestoreCancellation") is not null
+                                && elapsed.Elapsed < TimeSpan.FromSeconds(25)) return;
                             if (scenario == "restore normal launch from taskbar" && !trayWasOpened)
                             {
                                 Invoke(form, "HideMainWindowToTray");

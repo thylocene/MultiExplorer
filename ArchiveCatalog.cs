@@ -281,7 +281,8 @@ internal sealed partial class ArchiveCatalog
                     cancellationToken.ThrowIfCancellationRequested();
                     if (item.Modified != default) File.SetLastWriteTimeUtc(temporary, item.Modified.UtcDateTime);
                     GetTarget(item); // Re-check links after decompressing and before replacing a destination.
-                    File.Move(temporary, target, overwrite);
+                    if (overwrite && File.Exists(target)) NativeFileCopy.CommitReplacement(temporary, target);
+                    else File.Move(temporary, target, overwrite: false);
                     extracted++;
                     finished.Add(item.Path);
                 }

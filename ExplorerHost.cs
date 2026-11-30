@@ -102,6 +102,7 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     /// Configured in the application Settings form and persisted in AppSettings.
     /// </summary>
     private static volatile FileViewerMode _fileViewer;
+    internal static bool AllowMultipleViewerWindows { get; set; }
     internal static FileViewerMode FileViewer
     {
         get => _fileViewer;
@@ -132,8 +133,9 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     private int                            _selectionRefreshPending;
     private int                            _selectionRefreshGeneration;
     private int                            _fileContextMenuPending;
-    private int                            _pathRefreshPending;
-    private long                           _nextPathRefreshTick;
+    private long                           _lastPathPolledTick;
+    private BrowserThread?                 _pathPollPendingThread;
+    private const long PathPollDebounceMs = 2000;
     private int                            _initialNavigationReported;
     private InitialNavigationRequest?      _deferredInitialNavigation;
     private CancellationTokenSource?       _navigationThemeRefreshCancellation;
@@ -213,6 +215,7 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
 
     /// <summary>Raised on the WinForms thread for an application-wide Ctrl shortcut.</summary>
     internal event EventHandler<CommandBar.Cmd>? ApplicationShortcutRequested;
+    internal event EventHandler<string>? NavigationPreparing;
 
     /// <summary>
     /// Raised on the WinForms thread when the user presses a mouse button in
@@ -521,6 +524,10 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     }
 
     /// <summary>Navigates the browser to path (no-op if path does not exist).</summary>
+    private static readonly NetworkProbeScheduler LocalNavigationChecks = new(4);
+    private int _localNavigationCheckGeneration;
+    private CancellationTokenSource? _localNavigationCheckCancellation;
+
     public void NavigateTo(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -529,6 +536,11 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             PostToUi(() => NavigateTo(path));
             return;
         }
+
+        int localGeneration = Interlocked.Increment(ref _localNavigationCheckGeneration);
+        _localNavigationCheckCancellation?.Cancel();
+        _localNavigationCheckCancellation?.Dispose();
+        _localNavigationCheckCancellation = null;
 
         if (IsNetworkPath(path))
         {
@@ -540,7 +552,41 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             return;
         }
 
-        if (!ShellLocation.IsVirtualFolder(path) && !Directory.Exists(path)) return;
+        if (!ShellLocation.IsVirtualFolder(path))
+        {
+            Interlocked.Increment(ref _networkProbeGeneration);
+            NavigationPreparing?.Invoke(this, path);
+            _localNavigationCheckCancellation = new CancellationTokenSource();
+            _ = ValidateLocalNavigationAsync(path, localGeneration, _localNavigationCheckCancellation.Token);
+            return;
+        }
+        NavigateToValidatedPath(path);
+    }
+
+    private async Task ValidateLocalNavigationAsync(string path, int generation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            bool exists = await NetworkPathAvailability.CheckAsync(path, cancellationToken, scheduler: LocalNavigationChecks)
+                .ConfigureAwait(false);
+            if (!exists || IsDisposed || generation != Volatile.Read(ref _localNavigationCheckGeneration)) return;
+            if (!IsHandleCreated) _currentPath = path;
+            if (IsHandleCreated) PostToUi(() =>
+            {
+                if (generation == Volatile.Read(ref _localNavigationCheckGeneration)) NavigateToValidatedPath(path, prepared: true);
+            });
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        { /* A newer navigation or disposal superseded this check. */ }
+        catch (Exception error)
+        {
+            AppLog.Debug(error, nameof(ValidateLocalNavigationAsync), "Could not validate the requested local folder.");
+        }
+    }
+
+    private void NavigateToValidatedPath(string path, bool prepared = false)
+    {
+        if (!prepared) NavigationPreparing?.Invoke(this, path);
         Interlocked.Increment(ref _navigationClickGeneration);
         int navigationGeneration = Interlocked.Increment(ref _networkProbeGeneration);
         Volatile.Write(ref _networkBrowseGeneration, 0);
@@ -1066,23 +1112,38 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             or NetworkPathStatus.Available or NetworkPathStatus.Unavailable)
             return _currentPath;
 
-        BrowserThread? thread = _browserThread;
         long now = Environment.TickCount64;
-        long nextRefresh = Volatile.Read(ref _nextPathRefreshTick);
-        if (thread is { IsStopping: false }
-            && now >= nextRefresh
-            && Interlocked.CompareExchange(ref _nextPathRefreshTick, now + 2000, nextRefresh) == nextRefresh
-            && Interlocked.Exchange(ref _pathRefreshPending, 1) == 0)
+        if (now < _lastPathPolledTick + PathPollDebounceMs)
+            return _currentPath;
+
+        BrowserThread? thread = _browserThread;
+        if (thread is not { IsStopping: false } || _shutdownForDisposal)
+            return _currentPath;
+
+        BrowserThread? pending = Volatile.Read(ref _pathPollPendingThread);
+        if (ReferenceEquals(pending, thread)
+            || Interlocked.CompareExchange(ref _pathPollPendingThread, thread, pending) != pending)
+            return _currentPath;
+
+        _lastPathPolledTick = now;
+        int generation = Volatile.Read(ref _networkProbeGeneration);
+        if (!thread.TryPost(() =>
         {
-            thread.Post(() =>
+            try
             {
-                try
-                {
-                    string? livePath = QueryLivePath();
-                    if (livePath != null) _currentPath = livePath;
-                }
-                finally { Volatile.Write(ref _pathRefreshPending, 0); }
-            });
+                if (!ReferenceEquals(thread, _browserThread) || _shutdownForDisposal
+                    || generation != Volatile.Read(ref _networkProbeGeneration)
+                    || _networkPathStatus != NetworkPathStatus.NotNetwork) return;
+                string? livePath = QueryLivePath();
+                if (livePath is not null && ReferenceEquals(thread, _browserThread)
+                    && !_shutdownForDisposal && generation == Volatile.Read(ref _networkProbeGeneration)
+                    && _networkPathStatus == NetworkPathStatus.NotNetwork)
+                    _currentPath = livePath;
+            }
+            finally { Interlocked.CompareExchange(ref _pathPollPendingThread, null, thread); }
+        }))
+        {
+            Interlocked.CompareExchange(ref _pathPollPendingThread, null, thread);
         }
 
         return _currentPath;
@@ -1128,6 +1189,10 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
         QueueSelectionSnapshotRefresh();
     }
 
+    private int _managedFileListActive;
+    internal void SetManagedFileListActive(bool active) =>
+        Volatile.Write(ref _managedFileListActive, active ? 1 : 0);
+
     private void QueueSelectionSnapshotRefresh()
     {
         BrowserThread? thread = _browserThread;
@@ -1158,8 +1223,10 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             ShellSelectionSnapshot commandSelection;
             try
             {
-                selectedItemPath = GetSelectedItemPath();
-                commandSelection = ReadCommandSelection();
+                bool managedOwnsSelection = Volatile.Read(ref _managedFileListActive) != 0
+                    && GetNavigationCommandSelectionSnapshot() is null;
+                selectedItemPath = managedOwnsSelection ? null : GetSelectedItemPath();
+                commandSelection = managedOwnsSelection ? ShellSelectionSnapshot.Empty : ReadCommandSelection();
                 selectedPaths = commandSelection.Paths;
             }
             catch (Exception ex)
@@ -1901,7 +1968,10 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
 
     internal Task PaintAfterTrayRestoreAsync(CancellationToken cancellationToken)
     {
-        if (!Visible || _browserThread is not { } thread) return Task.CompletedTask;
+        if (_browserThread is not { } thread) return Task.CompletedTask;
+        // Hidden tabs and collapsed panes still share native input queues with
+        // the main window. Await their readiness without repainting them.
+        if (!Visible) return thread.InvokeAsync(static () => { }, cancellationToken);
 
         _browserBoundsTimer.Stop();
         int width = Width;
@@ -1966,6 +2036,10 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     {
         if (disposing)
         {
+            _shutdownForDisposal = true;
+            _localNavigationCheckCancellation?.Cancel();
+            _localNavigationCheckCancellation?.Dispose();
+            _localNavigationCheckCancellation = null;
             _networkShortcutsWatchSubscription?.Dispose();
             _networkShortcutsWatchSubscription = null;
             _navigationThemeRefreshCancellation?.Cancel();
@@ -2707,8 +2781,6 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             return;
 
         DisposeItemCountWatcher();
-        if (!Directory.Exists(path)) return;
-
         try
         {
             _itemCountWatchSubscription = DirectorySnapshotCache.Watch(
@@ -4796,15 +4868,39 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
         StartupTiming?.Mark("FolderParseStarted");
         int hr = NativeMethods.SHParseDisplayName(path, IntPtr.Zero, out IntPtr pidl, 0, out _);
         StartupTiming?.Mark("FolderParsed");
-        if (hr < 0 || pidl == IntPtr.Zero) return;
-
         try
         {
-            _browser.BrowseToIDList(pidl, flags);
+            if (hr < 0 || pidl == IntPtr.Zero)
+            {
+                ReportRejectedNavigation(path, hr);
+                return;
+            }
+
+            hr = _browser.BrowseToIDList(pidl, flags);
             StartupTiming?.Mark("BrowseReturned");
+            if (hr < 0)
+            {
+                ReportRejectedNavigation(path, hr);
+                return;
+            }
+
             ApplyTheme();
         }
-        finally { NativeMethods.CoTaskMemFree(pidl); }
+        finally
+        {
+            if (pidl != IntPtr.Zero) NativeMethods.CoTaskMemFree(pidl);
+        }
+    }
+
+    private void ReportRejectedNavigation(string path, int result)
+    {
+        StartupTiming?.Mark("NavigationRejected");
+        AppLog.Debug(nameof(BrowseTo),
+            $"The Shell rejected navigation to '{path}' (0x{result:X8}).");
+        // A synchronous rejection need not produce OnNavigationFailed. Use
+        // the same failure path so the other pane is not left waiting for a
+        // callback that Windows will never send.
+        BrowserNavigationCompleted(succeeded: false);
     }
 
     private Task _browserTeardown = Task.CompletedTask;
@@ -4823,6 +4919,21 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
         _detachBrowserForDisposal = detachNativeWindow;
         DestroyBrowser();
         return _browserTeardown;
+    }
+
+    internal void CancelDisposalPreparation()
+    {
+        if (IsDisposed || Disposing) return;
+        bool relaunch = _browserWasLaunched || _browserThread is not null || !_browserTeardown.IsCompleted;
+        _shutdownForDisposal = false;
+        _detachBrowserForDisposal = false;
+        if (!relaunch) return;
+        _launchAfterTeardown = true;
+        if (_browserTeardown.IsCompleted)
+        {
+            _launchAfterTeardown = false;
+            LaunchExplorer();
+        }
     }
 
     private void ScheduleBrowserRestore(Action restore)
@@ -5039,6 +5150,8 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             return unchecked((int)0x80004004); // E_ABORT cancels this navigation.
 
         Volatile.Write(ref _pendingNavigationPath, path);
+        if (!string.IsNullOrEmpty(path))
+            PostToUi(() => NavigationPreparing?.Invoke(this, path));
         return 0;
     }
 
@@ -5346,6 +5459,7 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     /// </summary>
     internal void RestoreNavigationPane(string path)
     {
+        if (_shutdownForDisposal || IsDisposed || Disposing) return;
         _ = RestoreNavigationPaneForStartupAsync(
             path, _itemCountWorkerCancellation.Token);
     }

@@ -14,6 +14,12 @@ public sealed partial class PanelView
         txtFilterRename.KeyDown += new KeyEventHandler(OnFilterRenameEditorKeyDown);
         txtFilterRename.LostFocus += new EventHandler(OnFilterRenameEditorLostFocus);
         BackColor = ThemeManager.Window;
+        // Keep each pane's familiar controls together: tabs, commands, address.
+        _commandBar.TabIndex = 1;
+        _pathBar.TabIndex = 2;
+        Controls.SetChildIndex(_pathBar, 0);
+        Controls.SetChildIndex(_commandBar, 1);
+        Controls.SetChildIndex(_tabBar, 2);
         _itemCountLabel.Click += new EventHandler(OnArchiveProgressClicked);
         _tabBar.FolderDropRequested += new EventHandler<FolderTabDropRequestedEventArgs>(OnFolderDropRequested);
         _pathBar.ArchiveDropRequested += new EventHandler<ArchiveDropEventArgs>(OnArchiveDropRequested);

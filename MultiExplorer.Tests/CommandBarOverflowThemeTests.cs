@@ -3,6 +3,54 @@ namespace MultiExplorer.Tests;
 [Collection(nameof(ThemePaletteCollection))]
 public sealed class CommandBarOverflowThemeTests
 {
+    [Theory]
+    [InlineData(ApplicationTheme.Light)]
+    [InlineData(ApplicationTheme.Dark)]
+    public Task ToolbarBackground_IsContinuousUntilAnIconIsHovered(ApplicationTheme theme) =>
+        PanelInitialLoadingTests.RunOnStaAsync(owner =>
+        {
+            ApplicationTheme previous = ThemeManager.Current;
+            try
+            {
+                ThemeManager.SetCurrent(theme);
+                using var bar = new CommandBar { Width = 900 };
+                owner.Controls.Add(bar);
+                bar.ApplyTheme();
+                bar.PerformLayout();
+                using var background = new Bitmap(bar.Width, bar.Height);
+                using (Graphics graphics = Graphics.FromImage(background))
+                {
+                    graphics.Clear(Color.Magenta);
+                    bar.Renderer.DrawToolStripBackground(new ToolStripRenderEventArgs(
+                        graphics, bar, new Rectangle(Point.Empty, bar.Size), bar.BackColor));
+                }
+                Assert.Equal(bar.BackColor.ToArgb(), background.GetPixel(0, bar.Height / 2).ToArgb());
+
+                ToolStripButton button = bar.Items.OfType<ToolStripButton>().First();
+                foreach (bool enabled in new[] { true, false })
+                {
+                    button.Enabled = enabled;
+                    using var image = new Bitmap(button.Width, button.Height);
+                    using Graphics graphics = Graphics.FromImage(image);
+                    graphics.Clear(bar.BackColor);
+                    bar.Renderer.DrawButtonBackground(new ToolStripItemRenderEventArgs(graphics, button));
+                    Assert.Equal(bar.BackColor.ToArgb(), image.GetPixel(image.Width / 2, image.Height / 2).ToArgb());
+                }
+                button.Enabled = true;
+                button.Select();
+                Assert.True(button.Selected);
+                using var rollover = new Bitmap(button.Width, button.Height);
+                using (Graphics graphics = Graphics.FromImage(rollover))
+                {
+                    graphics.Clear(bar.BackColor);
+                    bar.Renderer.DrawButtonBackground(new ToolStripItemRenderEventArgs(graphics, button));
+                }
+                Assert.Equal(ThemeManager.Hover.ToArgb(), rollover.GetPixel(rollover.Width / 2, rollover.Height / 2).ToArgb());
+            }
+            finally { ThemeManager.SetCurrent(previous); }
+            return Task.CompletedTask;
+        });
+
     [Fact]
     public async Task HiddenCommands_UsePopupBackgroundAfterThemeChanges()
     {

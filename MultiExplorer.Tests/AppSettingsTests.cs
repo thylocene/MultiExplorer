@@ -3,6 +3,16 @@ namespace MultiExplorer.Tests;
 public class AppSettingsTests
 {
     [Fact]
+    public void SmoothScrollingDefaultsOnAndPreservesExplicitOff()
+    {
+        Assert.True(new AppSettings().SmoothScrollingEnabled);
+        Assert.True(System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{}")!.SmoothScrollingEnabled);
+        var settings = new AppSettings { SmoothScrollingEnabled = false };
+        string json = System.Text.Json.JsonSerializer.Serialize(settings);
+        Assert.False(System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json)!.SmoothScrollingEnabled);
+    }
+
+    [Fact]
     public void FastLocalCopy_IsEnabledForNewAndLegacySettings()
     {
         Assert.True(new AppSettings().UseFastLocalCopy);

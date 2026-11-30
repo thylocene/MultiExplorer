@@ -13,14 +13,24 @@ internal sealed class DirectorySnapshot(
     DateTime capturedUtc,
     IReadOnlyList<DirectorySnapshotItem> items)
 {
+    private static long _nextIdentity;
+    internal long Identity { get; } = Interlocked.Increment(ref _nextIdentity);
+    internal long IncrementalBaseIdentity { get; init; }
+    internal IReadOnlyDictionary<string, DirectorySnapshotItem?>? ChangedItems { get; init; }
     internal string Path { get; } = path;
     internal DateTime CapturedUtc { get; } = capturedUtc;
+    internal DateTime FullyScannedUtc { get; init; } = capturedUtc;
     internal IReadOnlyList<DirectorySnapshotItem> Items { get; } = items;
+    private readonly DirectoryItemCount?[] _counts = new DirectoryItemCount?[4];
 
     internal DirectoryItemCount CountItems(
         bool showHiddenItems,
         bool showProtectedSystemItems)
     {
+        int key = (showHiddenItems ? 1 : 0) | (showProtectedSystemItems ? 2 : 0);
+        lock (_counts)
+        {
+            if (_counts[key] is { } cached) return cached;
         int fileCount = 0;
         int folderCount = 0;
         foreach (DirectorySnapshotItem item in Items)
@@ -36,7 +46,10 @@ internal sealed class DirectorySnapshot(
                 fileCount++;
         }
 
-        return new DirectoryItemCount(fileCount, folderCount);
+            var count = new DirectoryItemCount(fileCount, folderCount);
+            _counts[key] = count;
+            return count;
+        }
     }
 }
 
@@ -103,6 +116,8 @@ internal static class DirectorySnapshotCache
         TrimUnusedSnapshots(DateTime.UtcNow);
         lock (WatchGate)
         {
+            if (Watches.TryGetValue(normalizedPath, out WatchRegistration? watch) && !watch.Ready.IsCompleted)
+                return ReadAfterWatchReadyAsync(normalizedPath, watch.Ready, cancellationToken);
             while (true)
             {
                 SnapshotState state = Snapshots.GetOrAdd(normalizedPath,
@@ -112,6 +127,13 @@ internal static class DirectorySnapshotCache
                 RemoveRetiredState(state);
             }
         }
+    }
+
+    private static async Task<DirectorySnapshot> ReadAfterWatchReadyAsync(string path, Task ready,
+        CancellationToken cancellationToken)
+    {
+        await ready.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return await GetAsync(path, cancellationToken).ConfigureAwait(false);
     }
 
     private static void RemoveRetiredState(SnapshotState state) =>
@@ -182,15 +204,22 @@ internal static class DirectorySnapshotCache
 
         lock (WatchGate)
         {
+            bool firstWatcher = false;
             if (!Watches.TryGetValue(normalizedPath, out WatchRegistration? registration))
             {
                 registration = new WatchRegistration(normalizedPath);
                 Watches.Add(normalizedPath, registration);
+                firstWatcher = true;
             }
 
             registration.Add(subscriptionId, changed);
             if (Snapshots.TryGetValue(normalizedPath, out SnapshotState? state))
+            {
+                // A cached, previously unwatched folder may have changed before
+                // notification registration. Establish a fresh incremental base.
+                if (firstWatcher) state.Invalidate();
                 state.KeepAlive();
+            }
         }
 
         return new WatchSubscription(normalizedPath, subscriptionId);
@@ -223,10 +252,14 @@ internal static class DirectorySnapshotCache
     internal sealed class SnapshotState(
         string path,
         Func<string, CancellationToken, Task<DirectorySnapshot>>? loader = null,
-        Action<SnapshotState>? onRetired = null)
+        Action<SnapshotState>? onRetired = null,
+        Func<DirectorySnapshot, IReadOnlyCollection<string>, CancellationToken, DirectorySnapshot>? changeLoader = null)
     {
         private readonly object _gate = new();
         private DirectorySnapshot? _snapshot;
+        private DirectorySnapshot? _incrementalBase;
+        private Dictionary<string, string>? _changedPaths;
+        internal const int MaximumIncrementalChanges = 256;
         private LoadRequest? _active;
         private LoadRequest? _queued;
         private int _generation;
@@ -236,7 +269,7 @@ internal static class DirectorySnapshotCache
 
         internal string Path { get; } = path;
         internal DateTime LastAccessUtc { get { lock (_gate) return _lastAccessUtc; } }
-        internal int ItemCount { get { lock (_gate) return _snapshot?.Items.Count ?? 0; } }
+        internal int ItemCount { get { lock (_gate) return (_snapshot ?? _incrementalBase)?.Items.Count ?? 0; } }
         internal DirectorySnapshot? CurrentSnapshot { get { lock (_gate) return _snapshot; } }
 
         internal bool TryRetireIfIdle()
@@ -258,7 +291,7 @@ internal static class DirectorySnapshotCache
                 if (_retired) return null;
                 _lastAccessUtc = DateTime.UtcNow;
                 if (_snapshot is { } snapshot
-                    && DateTime.UtcNow - snapshot.CapturedUtc <= MaximumSnapshotAge)
+                    && DateTime.UtcNow - snapshot.FullyScannedUtc <= MaximumSnapshotAge)
                     return Task.FromResult(snapshot);
 
                 if (_active is null)
@@ -295,8 +328,36 @@ internal static class DirectorySnapshotCache
             {
                 _generation++;
                 _snapshot = null;
+                _incrementalBase = null;
+                _changedPaths = null;
                 // Keep the active task. Readers arriving after this change
                 // share one queued refresh instead of starting another scan.
+            }
+        }
+
+        internal void RecordChanges(params string[] paths)
+        {
+            ArgumentNullException.ThrowIfNull(paths);
+            lock (_gate)
+            {
+                if (_retired) return;
+                DirectorySnapshot? previous = _incrementalBase ?? _snapshot;
+                if (_active is not null || previous is null || paths.Length == 0
+                    || DateTime.UtcNow - previous.FullyScannedUtc > MaximumSnapshotAge)
+                {
+                    Invalidate();
+                    return;
+                }
+                _generation++;
+                _incrementalBase = previous;
+                _snapshot = null;
+                _changedPaths ??= new(StringComparer.OrdinalIgnoreCase);
+                foreach (string changedPath in paths)
+                {
+                    if (string.IsNullOrEmpty(changedPath)) { Invalidate(); return; }
+                    _changedPaths[changedPath] = changedPath;
+                    if (_changedPaths.Count > MaximumIncrementalChanges) { Invalidate(); return; }
+                }
             }
         }
 
@@ -310,6 +371,8 @@ internal static class DirectorySnapshotCache
                     // including by a queued scan that started during that interval.
                     _generation++;
                     _snapshot = null;
+                    _incrementalBase = null;
+                    _changedPaths = null;
                 }
                 _retireWhenIdle = false;
             }
@@ -321,6 +384,8 @@ internal static class DirectorySnapshotCache
             {
                 _generation++;
                 _snapshot = null;
+                _incrementalBase = null;
+                _changedPaths = null;
                 _retireWhenIdle = true;
                 if (_active is not null) return false;
                 _retired = true;
@@ -335,11 +400,32 @@ internal static class DirectorySnapshotCache
             {
                 DirectorySnapshot? snapshot = null;
                 Exception? failure = null;
+                DirectorySnapshot? previous;
+                string[]? changedPaths;
+                lock (_gate)
+                {
+                    previous = current.Generation == _generation ? _incrementalBase : null;
+                    changedPaths = previous is not null ? _changedPaths?.Values.ToArray() : null;
+                    _incrementalBase = null;
+                    _changedPaths = null;
+                }
                 try
                 {
                     // Individual cancellation stops a reader's wait. Other
                     // readers still own this shared enumeration.
-                    snapshot = await (loader is null
+                    if (previous is not null && changedPaths is { Length: > 0 })
+                    {
+                        try
+                        {
+                            snapshot = await Task.Run(() => (changeLoader ?? DirectorySnapshotChanges.Apply)(
+                                previous, changedPaths, CancellationToken.None)).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                        {
+                            AppLog.Debug(ex, nameof(DirectorySnapshotCache), "Falling back to a full directory scan.");
+                        }
+                    }
+                    snapshot ??= await (loader is null
                         ? Task.Run(() => LoadSnapshot(Path, CancellationToken.None))
                         : loader(Path, CancellationToken.None)).ConfigureAwait(false);
                 }
@@ -394,6 +480,8 @@ internal static class DirectorySnapshotCache
         private readonly System.Threading.Timer? _pollTimer;
         private bool _disposed;
         private int _polling;
+        private int _disposeRequested;
+        internal Task Ready { get; }
 
         internal WatchRegistration(string path)
         {
@@ -402,8 +490,7 @@ internal static class DirectorySnapshotCache
                 _pollTimer = new System.Threading.Timer(static state =>
                     _ = ((WatchRegistration)state!).PollAsync(), this,
                     TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
-            else
-                TryCreateWatcher();
+            Ready = _pollTimer is null ? Task.Run(TryCreateWatcher) : Task.CompletedTask;
         }
 
         internal bool HasSubscribers => _subscribers.Count > 0;
@@ -416,7 +503,7 @@ internal static class DirectorySnapshotCache
         {
             lock (_watcherGate)
             {
-                if (_disposed) return;
+                if (_disposed || Volatile.Read(ref _disposeRequested) != 0) return;
                 FileSystemWatcher? pending = null;
                 try
                 {
@@ -492,9 +579,9 @@ internal static class DirectorySnapshotCache
             return left.Items.ToHashSet().SetEquals(right.Items);
         }
 
-        private void OnChanged(object sender, FileSystemEventArgs e) => NotifyChanged();
+        private void OnChanged(object sender, FileSystemEventArgs e) => NotifyChanged(changedPaths: [e.FullPath]);
 
-        private void OnRenamed(object sender, RenamedEventArgs e) => NotifyChanged();
+        private void OnRenamed(object sender, RenamedEventArgs e) => NotifyChanged(changedPaths: [e.OldFullPath, e.FullPath]);
 
         private void OnError(object sender, ErrorEventArgs e)
         {
@@ -507,14 +594,18 @@ internal static class DirectorySnapshotCache
             NotifyChanged();
         }
 
-        private void NotifyChanged(bool invalidate = true)
+        private void NotifyChanged(bool invalidate = true, string[]? changedPaths = null)
         {
             Action[] callbacks;
             lock (WatchGate)
             {
                 if (!Watches.TryGetValue(_path, out var current)
                     || !ReferenceEquals(current, this)) return;
-                if (invalidate) Invalidate(_path);
+                if (invalidate && Snapshots.TryGetValue(_path, out SnapshotState? state))
+                {
+                    if (changedPaths is null) state.Invalidate();
+                    else state.RecordChanges(changedPaths);
+                }
                 callbacks = _subscribers.Values.ToArray();
             }
 
@@ -534,6 +625,15 @@ internal static class DirectorySnapshotCache
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposeRequested, 1) != 0) return;
+            _ = DisposeAfterReadyAsync();
+        }
+
+        private async Task DisposeAfterReadyAsync()
+        {
+            await Ready.ConfigureAwait(false);
+            await Task.Run(() =>
+            {
             lock (_watcherGate)
             {
                 if (_disposed) return;
@@ -544,6 +644,7 @@ internal static class DirectorySnapshotCache
                 DisposeWatcher();
                 _subscribers.Clear();
             }
+            }).ConfigureAwait(false);
         }
 
         private void DisposeWatcher()
