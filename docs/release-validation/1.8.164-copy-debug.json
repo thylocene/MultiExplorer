@@ -1,0 +1,140 @@
+{
+  "Version": "1.8.164",
+  "Date": "2026-11-24T06:55:39.8136941+08:00",
+  "Executable": "C:\\Projects\\MultiExplorer\\bin\\Debug\\net8.0-windows10.0.18362.0\\MultiExplorer.exe",
+  "HelperProductVersion": "1.8.164",
+  "BuildWarnings": 0,
+  "BuildErrors": 0,
+  "OptimizedDebug": true,
+  "DebugSymbolsPresent": true,
+  "RegressionPassed": 204,
+  "RegressionFailed": 0,
+  "RegressionSkipped": 0,
+  "BenchmarkPassed": 1,
+  "VerifiedFinalBenchmarkCopies": 24,
+  "Runtime": "8.0.34",
+  "LogicalProcessors": 16,
+  "Scope": "Synthetic local same-volume workloads, warm caches, one warm-up and three alternating-order measured rounds. Includes preflight, transfer, metadata and progress persistence; excludes fixture creation and hash/timestamp verification. No explicit durability flush, cold-cache, sustained-throughput or network claim.",
+  "Benchmarks": [
+    {
+      "Workload": "LargeFilesAheadOfSmallFiles",
+      "BeforeMedianMilliseconds": 793.5494,
+      "AfterMedianMilliseconds": 734.7116,
+      "Speedup": 1.080082851556992,
+      "ElapsedTimeReductionPercent": 7.414510048145717
+    },
+    {
+      "Workload": "MixedWithCompressedFile",
+      "BeforeMedianMilliseconds": 7291.8964,
+      "AfterMedianMilliseconds": 634.6441,
+      "Speedup": 11.489741100563291,
+      "ElapsedTimeReductionPercent": 91.29658369803498
+    },
+    {
+      "Workload": "SmallFiles",
+      "BeforeMedianMilliseconds": 600.4829,
+      "AfterMedianMilliseconds": 601.2636,
+      "Speedup": 0.9987015678314802,
+      "ElapsedTimeReductionPercent": -0.13001202865228212
+    }
+  ],
+  "Artifacts": [
+    {
+      "Name": "MultiExplorer.dll",
+      "SHA256": "8CCB2D57B1CF73744D08365E80480A19710EC9592B420E8688FB37CDDA1F3816",
+      "MatchesTestedArtifact": true
+    },
+    {
+      "Name": "MultiExplorer.OperationHost.dll",
+      "SHA256": "33802DFE6209C03ED77B044B5DF767F5AA763CF85AB8EBB150618BD59B950FF6",
+      "MatchesTestedArtifact": true
+    }
+  ],
+  "BaselineHelperSHA256": "20BA752F42EF352EE46C9200F603E0BE7ED8EA268C37F27948217997612340BE",
+  "RegressionEvidence": "C:\\Users\\piscda\\AppData\\Local\\Temp\\MultiExplorer.CopyRouting.261aec20c4ba4d729db78b1cef063df1\\tests\\copy-regression-verified.trx",
+  "BenchmarkEvidence": "C:\\Users\\piscda\\AppData\\Local\\Temp\\MultiExplorer.CopyRouting.261aec20c4ba4d729db78b1cef063df1\\tests\\copy-benchmark-verified.trx",
+  "TaskDiagnostics": "C:\\Users\\piscda\\AppData\\Local\\Temp\\MultiExplorer.CopyRouting.261aec20c4ba4d729db78b1cef063df1",
+  "Sources": [
+    {
+      "Path": "CopyPreflight.cs",
+      "SHA256": "4FEE5F5CD0B92235EC18041DC8E0D1D7398437EAD5A5C4003B287819E1522AEA"
+    },
+    {
+      "Path": "CopyConflictSelection.cs",
+      "SHA256": "BA69A25567F56A487F7B08BEE46F516FE1F31BE72E9F2ABE2F58BFA6AFA30B6B"
+    },
+    {
+      "Path": "OperationContracts.cs",
+      "SHA256": "9B7537BF3C0B9EB19F3F0D32CFA23F88AEE429440C12622988847654202FA163"
+    },
+    {
+      "Path": "MultiExplorer.OperationHost\\FastFileOperation.cs",
+      "SHA256": "65BD1C1D42CA2BC2F87D61BAF0C6C163F900CA8E56E067456F434035FE39656F"
+    },
+    {
+      "Path": "MultiExplorer.OperationHost\\CopyFileQueue.cs",
+      "SHA256": "8B83F9E54F8D8D5E9487E907303877FE7552567C8FCA0A8F23FC01107415CF08"
+    },
+    {
+      "Path": "MultiExplorer.OperationHost\\ShellCopyBatch.cs",
+      "SHA256": "4EC7363EB35B31DE04EF5DB37B55F158A8775298F8F2F19D958164F4BDCBEECF"
+    },
+    {
+      "Path": "MultiExplorer.OperationHost\\ShellFileOperation.cs",
+      "SHA256": "2D496A20C678153292255A3254685A3F52B447547DC1B2C2FCE72BE88A626F91"
+    },
+    {
+      "Path": "MultiExplorer.OperationHost\\FileOperationRunner.cs",
+      "SHA256": "5C3DEFC1A342CCB77A5DC0960CDAF9B9477FD48787FEBB83E1D3BDA38A5B08AF"
+    },
+    {
+      "Path": "MultiExplorer.Tests\\MixedCopyTests.cs",
+      "SHA256": "F00BB0000D9BE03C3CC911760C5B5E00392CAE331F04D175F519C0020D4125E0"
+    },
+    {
+      "Path": "MultiExplorer.Tests\\CopyFileQueueTests.cs",
+      "SHA256": "B0B9D5DD7EB3DEFABEE3EE381DA52CA1AEBBE3E896220BA85B0B7CD3F8F78EB2"
+    },
+    {
+      "Path": "MultiExplorer.Tests\\CopyRoutingBenchmarks.cs",
+      "SHA256": "C39E9D7A47A32F19E165BB6D6DF7716895174B745DD9912AFFB46B4F8F3AA382"
+    },
+    {
+      "Path": "MultiExplorer.Tests\\CopyConflictIntegrationTests.cs",
+      "SHA256": "E05B5BE80B7ABC5D6470A87E6ACD6E537C9F5E853BB888330B57CF9F446748E3"
+    },
+    {
+      "Path": "Directory.Build.props",
+      "SHA256": "DBF6307416E24B969649B3CDFA37B61DFE93BB62CADA21BAA2B769529838ECBB"
+    },
+    {
+      "Path": "MultiExplorer.Help.html",
+      "SHA256": "949E4D18412F347534FA0E7C58AAB680776B2E4E15359106DC1CAA92099C5917"
+    },
+    {
+      "Path": "release_notes.txt",
+      "SHA256": "0E5CAA2E445DCCBFF45C8FA240C5CC7092C7C1424E9DB2B24DB91A64C892B211"
+    },
+    {
+      "Path": "README.md",
+      "SHA256": "703632170C007CDE333F45F8E01D6E2E9DD789B64FE0EE5B888E90D7E231D8BD"
+    },
+    {
+      "Path": "docs\\DECISIONS.md",
+      "SHA256": "CBFACFDB69B3E104626F2618FFDEEAB82E99E35C83D4835794F528F7E4CEC42F"
+    },
+    {
+      "Path": "docs\\COPY_ROUTING_2026-11-24.md",
+      "SHA256": "50FB95FFCABA9EB4BE756A353DABB1017ADEB4B1256531CDC23C531F4C84FA18"
+    },
+    {
+      "Path": "BUILD_SUMMARY.txt",
+      "SHA256": "BB77ECC64E90E7D95C7237C5CB1DD35CCFAE80CA877DE4989A5FFF5354C839F7"
+    }
+  ],
+  "NetworkIntegrationPerformed": false,
+  "NativeExplorerBrowserLaunched": false,
+  "InstallerBuilt": false,
+  "LatestSignedMsi": "1.8.163",
+  "UserAcceptancePending": true
+}

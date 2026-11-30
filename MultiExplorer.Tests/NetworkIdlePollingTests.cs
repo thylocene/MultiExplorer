@@ -9,6 +9,56 @@ public sealed class NetworkIdlePollingTests
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
 
     [Fact]
+    public async Task BusyBrowserKeepsOnlyOnePendingPathPollAndAcceptsAnotherAfterCompletion()
+    {
+        DirectoryInfo root = Directory.CreateTempSubdirectory("MultiExplorer.PathPollQueue.");
+        try
+        {
+            await PanelInitialLoadingTests.RunOnStaAsync(async owner =>
+            {
+                using var host = new ExplorerHost(root.FullName);
+                owner.Controls.Add(host);
+                using var worker = new BrowserThread(host.Handle, 1, 1, initiallyVisible: false);
+                var probe = new ShellQueryProbe();
+                Set(host, "_browserThread", worker);
+                Set(host, "_browser", probe);
+                using var release = new ManualResetEventSlim();
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                worker.Post(() =>
+                {
+                    entered.TrySetResult();
+                    if (!release.Wait(TimeSpan.FromSeconds(8))) throw new TimeoutException("The path poll gate was not released.");
+                });
+                try
+                {
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                    for (int poll = 0; poll < 100; poll++)
+                    {
+                        Set(host, "_lastPathPolledTick", Environment.TickCount64 - 3000);
+                        Assert.Equal(root.FullName, host.GetCurrentPathForPolling());
+                    }
+                    Assert.Equal(0, probe.PathQueries);
+                    release.Set();
+                    await worker.InvokeAsync(static () => { });
+                    Assert.Equal(1, probe.PathQueries);
+                    Set(host, "_lastPathPolledTick", Environment.TickCount64 - 3000);
+                    host.GetCurrentPathForPolling();
+                    await worker.InvokeAsync(static () => { });
+                    Assert.Equal(2, probe.PathQueries);
+                }
+                finally
+                {
+                    release.Set();
+                    await worker.InvokeAsync(static () => { });
+                    Set(host, "_browser", null);
+                    Set(host, "_browserThread", null);
+                }
+            });
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task IdleNetworkWatchdogDoesNotQueryShellPathOrSelectionButExplicitRefreshStillDoes()
     {
         DirectoryInfo root = Directory.CreateTempSubdirectory("MultiExplorer.NetworkIdlePolicy.");
@@ -35,11 +85,13 @@ public sealed class NetworkIdlePollingTests
                 {
                     for (int tick = 0; tick < 4; tick++)
                     {
-                        Set(host, "_nextPathRefreshTick", 0L);
+                        long lastPoll = Environment.TickCount64 - 3000;
+                        Set(host, "_lastPathPolledTick", lastPoll);
                         pane.PollPath();
                         await worker.InvokeAsync(static () => { });
-                        Assert.Equal(0L, typeof(ExplorerHost).GetField("_nextPathRefreshTick", Instance)!.GetValue(host));
+                        Assert.Equal(lastPoll, typeof(ExplorerHost).GetField("_lastPathPolledTick", Instance)!.GetValue(host));
                     }
+                    Assert.Equal(0, probe.PathQueries);
                     Assert.Equal(0, probe.SelectionQueries);
                     host.RequestSelectionSnapshotRefresh();
                     await worker.InvokeAsync(static () => { });
@@ -203,6 +255,7 @@ public sealed class NetworkIdlePollingTests
 
     private sealed class ShellQueryProbe : NativeMethods.IExplorerBrowser
     {
+        internal int PathQueries;
         internal int SelectionQueries;
         internal int SelectionSnapshotQueries;
         internal Action? BeforeSnapshotQuery;
@@ -222,6 +275,8 @@ public sealed class NetworkIdlePollingTests
         public int RemoveAll() => 0;
         public int GetCurrentView(ref Guid id, out IntPtr view)
         {
+            if (id == new Guid("CDE725B0-CCC9-4519-917E-325D72FAB4CE"))
+                Interlocked.Increment(ref PathQueries);
             if (id == new Guid("1AF3A467-214F-4298-908E-06B03E0B39F9"))
             {
                 Interlocked.Increment(ref SelectionQueries);

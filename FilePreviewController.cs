@@ -20,15 +20,17 @@ internal sealed class FilePreviewController : IDisposable, IAsyncDisposable
         Func<string, CancellationToken, Task<QuickLookFailure?>>? quickLookPreview = null,
         IBuiltInFileViewer? builtInViewer = null, IOfficeDocumentRenderer? officeRenderer = null,
         ViewerShutdownCoordinator? viewerShutdown = null,
-        Func<string, CancellationToken, Task<QuickLookFailure?>>? quickLookNavigate = null)
+        Func<string, CancellationToken, Task<QuickLookFailure?>>? quickLookNavigate = null,
+        Func<bool>? allowMultipleViewerWindows = null)
     {
         _quickLookPreview = quickLookPreview
             ?? ((path, token) => Task.Run(() => ExplorerHost.InvokeQuickLook(path), token));
         _quickLookNavigate = quickLookNavigate
             ?? ((path, token) => Task.Run(() => ExplorerHost.InvokeQuickLook(path, navigate: true), token));
         _quickLookLinks = new PreviewLinkServer(QuickLookLinkRequested);
-        _quickLookMarkdown = new MarkdownPreviewCache(_quickLookLinks.Register);
-        _builtInViewer = builtInViewer ?? new BundledFileViewerSession(officeRenderer: officeRenderer);
+        _quickLookMarkdown = new MarkdownPreviewCache(_quickLookLinks.Register, _quickLookLinks.Retain);
+        _builtInViewer = builtInViewer ?? new BuiltInFileViewerManager(allowMultipleViewerWindows ?? (() => false),
+            () => new BundledFileViewerSession(officeRenderer: officeRenderer));
         _shutdown = viewerShutdown;
         _shutdown?.Register(this);
     }
@@ -72,7 +74,9 @@ internal sealed class FilePreviewController : IDisposable, IAsyncDisposable
             string previewPath = await _quickLookMarkdown.PrepareAsync(path, loading.Token, fragment);
             loading.Token.ThrowIfCancellationRequested();
             if (Volatile.Read(ref _disposalStarted) != 0 || owner.IsDisposed || owner.Disposing) return null;
-            return await (navigate ? _quickLookNavigate : _quickLookPreview)(previewPath, loading.Token);
+            QuickLookFailure? failure = await (navigate ? _quickLookNavigate : _quickLookPreview)(previewPath, loading.Token);
+            if (failure is null) await _quickLookMarkdown.SetActivePreviewAsync(previewPath, loading.Token);
+            return failure;
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return null; }
         finally

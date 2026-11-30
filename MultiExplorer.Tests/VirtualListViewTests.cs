@@ -6,11 +6,27 @@ namespace MultiExplorer.Tests;
 
 public sealed class VirtualListViewTests
 {
+    [Fact]
+    public void InvalidatingRowsPreservesOtherCachedItemsAndEvictionOrder()
+    {
+        var cache = new VirtualListItemCache(3);
+        ListViewItem first = cache.GetOrCreate(0, static () => new("first"));
+        ListViewItem second = cache.GetOrCreate(1, static () => new("second"));
+        ListViewItem third = cache.GetOrCreate(2, static () => new("third"));
+        cache.RemoveRange(1, 1);
+        Assert.Same(first, cache.GetOrCreate(0, static () => throw new InvalidOperationException()));
+        Assert.Same(third, cache.GetOrCreate(2, static () => throw new InvalidOperationException()));
+        Assert.NotSame(second, cache.GetOrCreate(1, static () => new("updated")));
+        cache.GetOrCreate(3, static () => new("fourth"));
+        Assert.Equal(3, cache.Count);
+        Assert.NotSame(first, cache.GetOrCreate(0, static () => new("first again")));
+    }
+
     [Theory]
     [InlineData(511, false, false, false)]
     [InlineData(512, false, false, true)]
-    [InlineData(10_000, true, false, false)]
-    [InlineData(10_000, false, true, false)]
+    [InlineData(10_000, true, false, true)]
+    [InlineData(10_000, false, true, true)]
     public void ShouldVirtualizeRows_UsesTheLargeUngroupedPath(
         int itemCount,
         bool grouping,
@@ -319,7 +335,7 @@ public sealed class VirtualListViewTests
                     showItemCheckBoxes: true,
                     showFileExtensions: true,
                     showHiddenItems: true);
-                Assert.False(list.VirtualMode);
+                Assert.True(list.VirtualMode);
                 Assert.Equal(fileCount, list.Items.Count);
 
                 list.ApplyShellDisplaySettings(

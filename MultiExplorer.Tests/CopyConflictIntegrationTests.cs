@@ -36,6 +36,8 @@ public sealed class CopyConflictIntegrationTests
                 string existing = Path.Combine(destination, "same.txt");
                 await File.WriteAllTextAsync(existing, "original");
                 await File.WriteAllTextAsync(Path.Combine(source, "same.txt"), $"replacement {index}");
+                if (fast && index == 0)
+                    await NtfsCompressionTests.CompressAsync(Path.Combine(source, "same.txt"));
                 await File.WriteAllTextAsync(Path.Combine(source, "new.txt"), $"new {index}");
                 targets.Add(existing);
                 items.Add(new(Path.Combine(source, "same.txt"), destination));

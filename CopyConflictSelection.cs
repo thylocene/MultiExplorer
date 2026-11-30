@@ -43,6 +43,7 @@ internal sealed class CopyConflictSelection
                 ItemCount = item.ItemCount, Bytes = item.Bytes,
                 ReplaceExisting = !IsSelected(row, source: false),
                 KeepBoth = IsSelected(row, source: false), IsDirectory = Items[row].Source.IsDirectory,
+                UseShellCopy = item.UseShellCopy,
             });
         }
         return _plan with { ReviewedItems = copies };

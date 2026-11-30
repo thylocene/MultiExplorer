@@ -215,6 +215,28 @@ foreach ($group in $includedGroups | Sort-Object Name) {
         [void]$sb.AppendLine("        <File Id=`"$fileId`" Source=`"$(Escape-Xml $source)`" />")
     }
 
+    # Shared directory components survive major upgrades. Explicitly remove
+    # known obsolete payload files that older packages left in those folders.
+    # Scope patterns to application-owned engine folders and retain every file
+    # supplied by this publish, including Debug symbols in a non-Release build.
+    $obsoleteViewerNames = @()
+    if ($directory -eq 'BuiltInViewer') {
+        $obsoleteViewerNames = @('QuickLook.Native32.dll', 'QuickLook.pdb',
+            'QuickLook.Common.pdb', 'MultiExplorer.ViewerHost.pdb') | Where-Object {
+                -not (Test-Path -LiteralPath (Join-Path (Join-Path $publishRoot $directory) $_))
+            }
+    }
+    elseif ($directory -match '^BuiltInViewer\\QuickLook\.Plugin\\[^\\]+$') {
+        $obsoleteViewerNames = @('*.pdb', '*-x86.dll', '*-arm64.dll')
+    }
+    elseif ($directory -eq 'BuiltInViewer\OfficeRenderer\program') {
+        $obsoleteViewerNames = @('*.dmp')
+    }
+    foreach ($obsoleteName in $obsoleteViewerNames) {
+        $removeId = Get-StableId 'RemoveObsoleteViewerFile' ($directory + '\' + $obsoleteName)
+        [void]$sb.AppendLine("        <RemoveFile Id=`"$removeId`" Name=`"$(Escape-Xml $obsoleteName)`" On=`"install`" />")
+    }
+
     if ($directory -eq "") {
         foreach ($obsoleteFile in $obsoleteRootFiles) {
             $removeFileId = Get-StableId "RemoveObsoleteFile" $obsoleteFile

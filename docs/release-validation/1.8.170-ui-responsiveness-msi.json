@@ -1,0 +1,164 @@
+{
+  "Version": "1.8.170",
+  "BuildDate": "2026-11-30",
+  "Msi": "C:\\Projects\\MultiExplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Setup-1.8.170.msi",
+  "MsiBytes": 419700736,
+  "MsiSha256": "283CA7D5050B86C02E52A3DBE5B25661B292EC5A8D704456B1106D67436827E5",
+  "Metadata": {
+    "ProductCode": "{83D7201D-B7E5-4E64-A4A9-33D2C8059799}",
+    "ProductName": "MultiExplorer",
+    "BUILD_DATE": "2026-11-30",
+    "UpgradeCode": "{C1965219-E757-47A2-AA69-F84F693B94DC}",
+    "ProductVersion": "1.8.170"
+  },
+  "FileCount": 7401,
+  "InstalledFileBytes": 1185958362.0,
+  "PayloadFilesCompared": 7398,
+  "RuntimeVersion": "8.0.31",
+  "PublishedBinaries": [
+    {
+      "Name": "MultiExplorer.exe",
+      "ProductVersion": "1.8.170",
+      "FileVersion": "9830.5500.1.8",
+      "Sha256": "5DB17380F80585E2CCCE2BFF03C606AD886491634B70672A766BC58BCDA470CF"
+    },
+    {
+      "Name": "MultiExplorer.dll",
+      "ProductVersion": "1.8.170",
+      "FileVersion": "9830.5500.1.8",
+      "Sha256": "505B18B8CDA60053ECACF6ED22F625BFC92F394F0D18DE6F36964930E2324EE2"
+    },
+    {
+      "Name": "MultiExplorer.OperationHost.exe",
+      "ProductVersion": "1.8.170",
+      "FileVersion": "9830.5500.1.8",
+      "Sha256": "14F6A1A6D483E7301A6FCE3B17C2A79F8DB9581A40BE6623EED29B07D16F7A60"
+    },
+    {
+      "Name": "MultiExplorer.OperationHost.dll",
+      "ProductVersion": "1.8.170",
+      "FileVersion": "9830.5500.1.8",
+      "Sha256": "4AE17D54956F36B7230BB899F84C63DE5F743BF601CD727ADF803DBE8DA894C1"
+    }
+  ],
+  "OfficeSources": "C:\\Projects\\MultiExplorer\\MultiExplorer.Installer\\bin\\Release\\en-US\\MultiExplorer-Office-Sources-1.8.170.zip",
+  "OfficeSourcesBytes": 591117178,
+  "OfficeSourcesSha256": "D69074B3D5399BC1D95FC5DA78244D69A01344AF83C5B757C300584715A970FD",
+  "OfficeSourceEntriesVerified": 12,
+  "InstallerLaunchChecks": [
+    {
+      "Name": "Fresh install",
+      "Visible": true,
+      "Launch": true,
+      "Passed": true
+    },
+    {
+      "Name": "Fresh install after closing app",
+      "Visible": true,
+      "Launch": true,
+      "Passed": true
+    },
+    {
+      "Name": "Upgrade",
+      "Visible": true,
+      "Launch": true,
+      "Passed": true
+    },
+    {
+      "Name": "Upgrade after closing app",
+      "Visible": true,
+      "Launch": true,
+      "Passed": true
+    },
+    {
+      "Name": "Same-version replacement",
+      "Visible": true,
+      "Launch": true,
+      "Passed": true
+    },
+    {
+      "Name": "Downgrade",
+      "Visible": true,
+      "Launch": true,
+      "Passed": true
+    },
+    {
+      "Name": "Repair",
+      "Visible": true,
+      "Launch": true,
+      "Passed": true
+    },
+    {
+      "Name": "Repair after closing app",
+      "Visible": true,
+      "Launch": true,
+      "Passed": true
+    },
+    {
+      "Name": "Fresh install unchecked",
+      "Visible": true,
+      "Launch": false,
+      "Passed": true
+    },
+    {
+      "Name": "Repair after closing app unchecked",
+      "Visible": true,
+      "Launch": false,
+      "Passed": true
+    },
+    {
+      "Name": "Uninstall",
+      "Visible": false,
+      "Launch": false,
+      "Passed": true
+    },
+    {
+      "Name": "Uninstall lowercase",
+      "Visible": false,
+      "Launch": false,
+      "Passed": true
+    },
+    {
+      "Name": "Uninstall after closing app",
+      "Visible": false,
+      "Launch": false,
+      "Passed": true
+    },
+    {
+      "Name": "Checked by default",
+      "Passed": true
+    },
+    {
+      "Name": "Launch checkbox visible when dialog is created",
+      "Passed": true
+    },
+    {
+      "Name": "Launch before closing Finish dialog",
+      "Passed": true
+    },
+    {
+      "Name": "Success dialog only",
+      "Passed": true
+    },
+    {
+      "Name": "No launch on other dialogs",
+      "Passed": true
+    }
+  ],
+  "Signed": true,
+  "SigningCertificate": "151CB8F9322FCBCEF4125636E8A7E88279A12D42",
+  "SignatureStatus": "UnknownError",
+  "SignatureStatusMessage": "A certificate chain processed, but terminated in a root certificate which is not trusted by the trust provider.",
+  "OnlineTimestamp": false,
+  "TrustStoreChanged": false,
+  "SignatureVerificationUsesDisposableCopy": true,
+  "StandardDebugVersion": "1.8.167",
+  "DebugFilesPreserved": 7070,
+  "PreviousArtifactsPreserved": 2,
+  "ReleaseOnly": true,
+  "ApplicationInstalled": false,
+  "EvidenceRoot": "C:\\Users\\piscda\\AppData\\Local\\Temp\\MultiExplorer.Msi170.00c7371f67624ad98247c542b245a4e7",
+  "TransferManifestFiles": 7767,
+  "TransferManifestBytes": 4200875679,
+  "TransferManifestGiB": 3.91
+}

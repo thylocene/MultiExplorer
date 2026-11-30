@@ -114,9 +114,11 @@ internal sealed class FastPermanentDelete
 
     internal async Task DeleteAsync(FileOperationState state,
         CancellationToken cancellationToken = default,
-        Action<FileOperationState>? publishState = null)
+        Action<FileOperationState>? publishState = null,
+        int workerCount = 1)
     {
         ArgumentNullException.ThrowIfNull(state);
+        ArgumentOutOfRangeException.ThrowIfLessThan(workerCount, 1);
         if (state.Kind != FileOperationKind.DeletePermanently)
             throw new ArgumentException("Only permanent deletion can use this plan.", nameof(state));
         var progress = new DeleteProgress(state, publishState ?? FileOperationStore.WriteState);
@@ -132,11 +134,11 @@ internal sealed class FastPermanentDelete
             state.CompletedItems = state.ProcessedItems = 0;
             state.WorkCompleted = state.TotalBytes = state.BytesCompleted = 0;
             progress.Publish(force: true);
-            foreach (DeleteItem item in _items)
+
+            async Task DeleteOneAsync(DeleteItem item, CancellationToken token)
             {
-                await progress.CheckControlAsync(cancellationToken).ConfigureAwait(false);
-                state.CurrentItem = item.Path;
-                progress.Publish();
+                await progress.CheckControlAsync(token).ConfigureAwait(false);
+                progress.SetCurrent(item.Path);
                 // Recheck attributes because the item may have changed since the
                 // scan. Do not clear protection flags or retry a partial delete
                 // through a recursive Shell operation.
@@ -154,7 +156,7 @@ internal sealed class FastPermanentDelete
                 catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                 {
                     progress.CompleteItem();
-                    continue;
+                    return;
                 }
                 FileAttributes shellAttributes = item.WasReadOnly
                     ? ShellAttributes & ~FileAttributes.ReadOnly : ShellAttributes;
@@ -167,6 +169,42 @@ internal sealed class FastPermanentDelete
                 else File.Delete(item.Path);
                 progress.CompleteItem();
             }
+
+            if (workerCount == 1)
+            {
+                foreach (DeleteItem item in _items)
+                    await DeleteOneAsync(item, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                DeleteItem[] files = _items.Where(static item => !item.IsDirectory).ToArray();
+                DeleteItem[] directories = _items.Where(static item => item.IsDirectory).ToArray();
+                using var workersCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                int next = -1;
+                async Task ProcessFilesAsync()
+                {
+                    while (true)
+                    {
+                        int index = Interlocked.Increment(ref next);
+                        if (index >= files.Length) return;
+                        workersCancellation.Token.ThrowIfCancellationRequested();
+                        await DeleteOneAsync(files[index], workersCancellation.Token).ConfigureAwait(false);
+                    }
+                }
+                Task[] workers = Enumerable.Range(0, Math.Min(workerCount, Math.Max(1, files.Length)))
+                    .Select(_ => Task.Run(ProcessFilesAsync, workersCancellation.Token)).ToArray();
+                try
+                {
+                    await Task.WhenAll(workers).ConfigureAwait(false);
+                }
+                catch
+                {
+                    workersCancellation.Cancel();
+                    throw;
+                }
+                foreach (DeleteItem directory in directories)
+                    await DeleteOneAsync(directory, cancellationToken).ConfigureAwait(false);
+            }
             state.Status = FileOperationStatus.Completed;
             progress.Publish(force: true);
         }, cancellationToken).ConfigureAwait(false);
@@ -177,6 +215,7 @@ internal sealed class FastPermanentDelete
     private sealed class DeleteProgress(FileOperationState state, Action<FileOperationState> publish)
     {
         private readonly ShellFileOperation.OperationControlProbe _control = new(state.Id);
+        private readonly object _gate = new();
         private long _nextPublishAt;
 
         internal void CheckCancellation(CancellationToken cancellationToken)
@@ -190,36 +229,53 @@ internal sealed class FastPermanentDelete
             CheckCancellation(cancellationToken);
             while (_control.IsPauseRequested())
             {
-                if (state.Status != FileOperationStatus.Paused)
+                lock (_gate)
                 {
-                    state.Status = FileOperationStatus.Paused;
-                    Publish(force: true);
+                    if (state.Status != FileOperationStatus.Paused)
+                    {
+                        state.Status = FileOperationStatus.Paused;
+                        Publish(force: true);
+                    }
                 }
                 await Task.Delay(ShellFileOperation.OperationControlProbe.CheckIntervalMilliseconds,
                     cancellationToken).ConfigureAwait(false);
                 CheckCancellation(cancellationToken);
             }
-            if (state.Status == FileOperationStatus.Paused)
+            lock (_gate)
             {
-                state.Status = FileOperationStatus.Running;
-                Publish(force: true);
+                if (state.Status == FileOperationStatus.Paused)
+                {
+                    state.Status = FileOperationStatus.Running;
+                    Publish(force: true);
+                }
             }
+        }
+
+        internal void SetCurrent(string path)
+        {
+            lock (_gate) state.CurrentItem = path;
         }
 
         internal void CompleteItem()
         {
-            state.ProcessedItems = ++state.CompletedItems;
-            state.WorkCompleted = (ulong)state.CompletedItems;
-            Publish();
+            lock (_gate)
+            {
+                state.ProcessedItems = ++state.CompletedItems;
+                state.WorkCompleted = (ulong)state.CompletedItems;
+                Publish();
+            }
         }
 
         internal void Publish(bool force = false)
         {
-            long now = Environment.TickCount64;
-            if (!force && now < _nextPublishAt) return;
-            _nextPublishAt = now + 150;
-            state.UpdatedUtc = DateTime.UtcNow;
-            publish(state);
+            lock (_gate)
+            {
+                long now = Environment.TickCount64;
+                if (!force && now < _nextPublishAt) return;
+                _nextPublishAt = now + 150;
+                state.UpdatedUtc = DateTime.UtcNow;
+                publish(state);
+            }
         }
     }
 }

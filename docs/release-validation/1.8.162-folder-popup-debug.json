@@ -1,0 +1,25 @@
+{
+  "version": "1.8.162",
+  "configuration": "Debug",
+  "date": "2026-11-20",
+  "application": "C:\\Projects\\MultiExplorer\\bin\\Debug\\net8.0-windows10.0.18362.0\\MultiExplorer.exe",
+  "applicationSha256": "AC64A51F1CFD268787179A1EEB701CA4833F59482D73C307A09FFE8289D84219",
+  "changes": [
+    "Paint the rounded popup outline on the form and covering content panel.",
+    "Paint each folder row once with a flat selected fill and skip native item painting; obtain actual row rectangles from the ListView.",
+    "Use the untinted Windows Shell generic folder icon, cached by popup scale and disposed with the popup."
+  ],
+  "validation": {
+    "buildWarnings": 0,
+    "buildErrors": 0,
+    "focusedTestsPassed": 19,
+    "focusedTestsFailed": 0,
+    "testClass": "BreadcrumbFolderPopupTests",
+    "testResults": "C:\\Users\\piscda\\AppData\\Local\\Temp\\MultiExplorer.FolderPopupPolish.rdrldbxc.0qv\\results\\folder-popup-verified-1.8.162.trx",
+    "visualReview": "Reviewed light and dark popup captures plus the filtered 250% capture. Both bottom corners, folder labels, flat selected row and Windows folder icons are visible.",
+    "renderingCoverage": "Eight light/dark simulated scale cases at 100%, 150%, 200% and 250%; corner outline pixels, actual rendered row highlight and custom-draw output with empty native bounds checked. Selection checked with filter and list focus.",
+    "behaviourCoverage": "Filtering, clearing, keyboard choice, scrolling 50,000 virtual folders, partial results, cancellation, stable selection and mouse-down choice, local folder enumeration and failed reads.",
+    "limits": "Focused popup coverage only. Physical monitor DPI transitions and final visual acceptance remain manual."
+  },
+  "installerBuilt": false
+}

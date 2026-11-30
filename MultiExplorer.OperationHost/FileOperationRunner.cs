@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 using System.Windows.Forms;
 
 namespace MultiExplorer;
@@ -11,6 +12,7 @@ internal static class FileOperationRunner
         bool showNativeProgressDialog, IWin32Window? ownerWindow)
     {
         ArgumentNullException.ThrowIfNull(request);
+        SmoothWheelMessageFilter.Enabled = request.SmoothScrollingEnabled;
         CopyPlan? plan = null;
         CopyConflictChoice choice = CopyConflictChoice.Ask;
         var state = new FileOperationState
@@ -64,6 +66,7 @@ internal static class FileOperationRunner
                     if (FileOperationStore.IsCancellationRequested(request.Id)) cancellation.Cancel();
                 };
                 timer.Start();
+                long scanStarted = Stopwatch.GetTimestamp();
                 plan = await CopyPreflight.ScanAsync(request, progress =>
                 {
                     state.ScannedFiles = progress.Files;
@@ -73,6 +76,7 @@ internal static class FileOperationRunner
                     state.UpdatedUtc = DateTime.UtcNow;
                     FileOperationStore.WriteState(state);
                 }, cancellation.Token);
+                state.CopyPreparationMilliseconds = Stopwatch.GetElapsedTime(scanStarted).TotalMilliseconds;
                 cancellation.Token.ThrowIfCancellationRequested();
                 if (FileOperationStore.IsCancellationRequested(request.Id))
                     throw new OperationCanceledException();
@@ -99,11 +103,20 @@ internal static class FileOperationRunner
             if (plan is not null && await Task.Run(() => FastFileOperation.CanExecute(request, plan)))
             {
                 stage = "Copy files using fast copying";
-                await FastFileOperation.CopyAsync(request, plan, choice, state);
+                await FastFileOperation.CopyAsync(request, plan, choice, state,
+                    ownerWindow: ownerWindow?.Handle ?? IntPtr.Zero);
                 return state;
             }
-            return await ExecuteShellAsync(request, showNativeProgressDialog,
+            long shellStarted = Stopwatch.GetTimestamp();
+            FileOperationState result = await ExecuteShellAsync(request, showNativeProgressDialog,
                 ownerWindow?.Handle ?? IntPtr.Zero, plan, choice, state);
+            if (request.Kind == FileOperationKind.Copy)
+            {
+                result.CopyTransferMilliseconds = Stopwatch.GetElapsedTime(shellStarted).TotalMilliseconds;
+                result.ShellCopyItems = result.CompletedItems;
+                FileOperationStore.WriteState(result);
+            }
+            return result;
         }
         catch (Exception ex)
         {

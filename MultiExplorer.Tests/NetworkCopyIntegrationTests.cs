@@ -14,10 +14,11 @@ public sealed class NetworkCopyIntegrationTests(ITestOutputHelper output)
     // cleanup stays inside a new, uniquely named child of that directory.
     private const string RootVariable = "MULTIEXPLORER_NETWORK_COPY_TEST_ROOT";
 
-    [Fact]
+    [OptionalFact(RootVariable)]
+    [Trait("Category", "Integration")]
     public async Task Transfers_PreserveContentsTimesEmptyFoldersAndConflictChoicesAsync()
     {
-        if (Environment.GetEnvironmentVariable(RootVariable) is not { Length: > 0 } share) return;
+        string share = OptionalTestEnvironment.Require(RootVariable);
         using var fixture = new NetworkFixture(share);
         string source = fixture.LocalDirectory("payload");
         byte[] block = new byte[1024 * 1024];
@@ -88,10 +89,11 @@ public sealed class NetworkCopyIntegrationTests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
+    [OptionalFact(RootVariable)]
+    [Trait("Category", "Integration")]
     public async Task HelperProcess_UsesNetworkFastCopyAsync()
     {
-        if (Environment.GetEnvironmentVariable(RootVariable) is not { Length: > 0 } share) return;
+        string share = OptionalTestEnvironment.Require(RootVariable);
         using var fixture = new NetworkFixture(share);
         string source = Path.Combine(fixture.LocalRoot, "broker.txt");
         await File.WriteAllTextAsync(source, "network operation broker");
@@ -124,11 +126,13 @@ public sealed class NetworkCopyIntegrationTests(ITestOutputHelper output)
         Assert.Equal("network operation broker", await File.ReadAllTextAsync(Path.Combine(request.Destination, "broker.txt")));
     }
 
-    [Fact]
+    [OptionalFact(RootVariable, "MULTIEXPLORER_NETWORK_COPY_BENCHMARK=1")]
+    [Trait("Category", "Integration")]
+    [Trait("Category", "Performance")]
     public async Task NetworkCopyBenchmarkAsync()
     {
-        if (Environment.GetEnvironmentVariable(RootVariable) is not { Length: > 0 } share
-            || Environment.GetEnvironmentVariable("MULTIEXPLORER_NETWORK_COPY_BENCHMARK") != "1") return;
+        string share = OptionalTestEnvironment.Require(RootVariable);
+        OptionalTestEnvironment.Require("MULTIEXPLORER_NETWORK_COPY_BENCHMARK", "1");
         using var fixture = new NetworkFixture(share);
         string small = fixture.LocalDirectory("small");
         byte[] block = new byte[1024 * 1024];

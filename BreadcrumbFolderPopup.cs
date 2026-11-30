@@ -349,17 +349,36 @@ internal sealed partial class BreadcrumbFolderPopup : Form
         Region? previous = Region;
         Region = new Region(path);
         previous?.Dispose();
+        pnlLayout.Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
+        DrawPopupOutline(e.Graphics);
+    }
+
+    private void pnlLayout_Paint(object? sender, PaintEventArgs e)
+    {
+        GraphicsState state = e.Graphics.Save();
+        try
+        {
+            // The docked panel covers the rounded corners inside the form's
+            // rectangular padding. Paint that part of the same outline here.
+            e.Graphics.TranslateTransform(-pnlLayout.Left, -pnlLayout.Top);
+            DrawPopupOutline(e.Graphics);
+        }
+        finally { e.Graphics.Restore(state); }
+    }
+
+    private void DrawPopupOutline(Graphics graphics)
+    {
         using GraphicsPath path = PopupVisuals.CreateBottomRoundedPath(
             new RectangleF(0.5f, 0.5f, Width - 1F, Height - 1F),
             LogicalToDeviceUnits(PopupVisuals.CornerRadiusLogical));
         using var pen = new Pen(ThemeManager.Border);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.DrawPath(pen, path);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.DrawPath(pen, path);
     }
 
     private sealed class LatestProgress : IProgress<BreadcrumbFolderBatch>

@@ -116,7 +116,7 @@ public sealed class ExplorerStartupThemeTests
                     RevealObserver? observer = null;
                     var firstShow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     bool attached = false;
-                    Color background = ThemeManager.Window;
+                    Color background = ThemeManager.NavigationPane;
                     host.BrowserLayoutAvailable += (_, _) =>
                     {
                         if (attached) return;

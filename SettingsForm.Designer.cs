@@ -35,6 +35,7 @@ internal sealed partial class SettingsForm
     private ToolTip tipPerformance = null!;
     private CheckBox chkFastLocalMove = null!;
     private CheckBox chkDirect3DRendering = null!;
+    private CheckBox chkSmoothScrolling = null!;
     private CheckBox chkStartWithWindows = null!;
     private CheckBox chkShowStartupNotification = null!;
     private CheckBox chkMinimizeToTray = null!;
@@ -42,6 +43,7 @@ internal sealed partial class SettingsForm
     private RadioButton rdoQuickLook = null!;
     private RadioButton rdoBuiltInViewer = null!;
     private RadioButton rdoViewerDisabled = null!;
+    private CheckBox chkMultipleViewerWindows = null!;
     private Label lblFileViewerHelp = null!;
     private NumericUpDown nudMaximumTabsPerPane = null!;
     private ComboBox cmbTheme = null!;
@@ -90,6 +92,7 @@ internal sealed partial class SettingsForm
         tipPerformance = new ToolTip(components);
         chkFastLocalMove = new CheckBox();
         chkDirect3DRendering = new CheckBox();
+        chkSmoothScrolling = new CheckBox();
         chkStartWithWindows = new CheckBox();
         chkShowStartupNotification = new CheckBox();
         chkMinimizeToTray = new CheckBox();
@@ -97,6 +100,7 @@ internal sealed partial class SettingsForm
         rdoQuickLook = new RadioButton();
         rdoBuiltInViewer = new RadioButton();
         rdoViewerDisabled = new RadioButton();
+        chkMultipleViewerWindows = new CheckBox();
         lblFileViewerHelp = new Label();
         nudMaximumTabsPerPane = new NumericUpDown();
         cmbTheme = new ComboBox();
@@ -193,7 +197,7 @@ internal sealed partial class SettingsForm
         tlpAppearance.AutoSize = true;
         tlpAppearance.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         tlpAppearance.ColumnCount = 2;
-        tlpAppearance.RowCount = 2;
+        tlpAppearance.RowCount = 3;
         tlpAppearance.Margin = Padding.Empty;
         tlpHotkey.SuspendLayout();
 
@@ -220,25 +224,25 @@ internal sealed partial class SettingsForm
         tlpIntegration.AutoSize = true;
         tlpIntegration.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         tlpIntegration.ColumnCount = 1;
-        tlpIntegration.RowCount = 7;
+        tlpIntegration.RowCount = 8;
         tlpIntegration.Margin = Padding.Empty;
 
         lblExplorerOptions.Name = "lblExplorerOptions";
         lblExplorerOptions.Text = "Explorer options\r\nOpen the Windows options for folders, search, and file visibility.";
         lblExplorerOptions.AutoSize = true;
         lblExplorerOptions.Dock = DockStyle.Fill;
-        lblExplorerOptions.Margin = new Padding(0, 4, 8, 8);
+        lblExplorerOptions.Margin = new Padding(0, 4, 8, 4);
 
         lblMaximumTabs.Name = "lblMaximumTabs";
         lblMaximumTabs.Text = "Maximum tabs per pane\r\n1–100 (default 10). Lowering keeps open tabs until restart.";
         lblMaximumTabs.AutoSize = true;
         lblMaximumTabs.Dock = DockStyle.Fill;
-        lblMaximumTabs.Margin = new Padding(0, 8, 8, 8);
+        lblMaximumTabs.Margin = new Padding(0, 4, 8, 4);
 
         lblWindowsLongPaths.Name = "lblWindowsLongPaths";
-        lblWindowsLongPaths.AutoSize = true;
+        lblWindowsLongPaths.AutoSize = false;
         lblWindowsLongPaths.Dock = DockStyle.Fill;
-        lblWindowsLongPaths.Margin = new Padding(0, 0, 0, 8);
+        lblWindowsLongPaths.Margin = Padding.Empty;
 
         chkWindowsLongPaths.Name = "chkWindowsLongPaths";
         chkWindowsLongPaths.Text = "Enable Windows long file and folder paths";
@@ -246,7 +250,7 @@ internal sealed partial class SettingsForm
         chkWindowsLongPaths.AutoCheck = false;
         chkWindowsLongPaths.ThreeState = true;
         chkWindowsLongPaths.Dock = DockStyle.Fill;
-        chkWindowsLongPaths.Margin = new Padding(0, 8, 0, 4);
+        chkWindowsLongPaths.Margin = new Padding(0, 4, 0, 0);
         chkWindowsLongPaths.Click += new System.EventHandler(chkWindowsLongPaths_ChangeRequested);
         chkWindowsLongPaths.CheckStateChanged += new System.EventHandler(chkWindowsLongPaths_ChangeRequested);
 
@@ -265,31 +269,31 @@ internal sealed partial class SettingsForm
         chkConfirmDeletions.Text = "Confirm file and folder deletions";
         chkConfirmDeletions.AutoSize = true;
         chkConfirmDeletions.Dock = DockStyle.Fill;
-        chkConfirmDeletions.Margin = new Padding(0, 4, 0, 4);
+        chkConfirmDeletions.Margin = new Padding(0, 2, 0, 2);
 
         chkOpenDroppedTabs.Name = "chkOpenDroppedTabs";
         chkOpenDroppedTabs.Text = "Open tabs dropped outside MultiExplorer in Windows File Explorer";
         chkOpenDroppedTabs.AutoSize = true;
         chkOpenDroppedTabs.Dock = DockStyle.Fill;
-        chkOpenDroppedTabs.Margin = new Padding(0, 4, 0, 4);
+        chkOpenDroppedTabs.Margin = new Padding(0, 2, 0, 2);
 
         chkSortFoldersWithFiles.Name = "chkSortFoldersWithFiles";
         chkSortFoldersWithFiles.Text = "Sort files and folders together by name";
         chkSortFoldersWithFiles.AutoSize = true;
         chkSortFoldersWithFiles.Dock = DockStyle.Fill;
-        chkSortFoldersWithFiles.Margin = new Padding(0, 4, 0, 4);
+        chkSortFoldersWithFiles.Margin = new Padding(0, 2, 0, 2);
 
         chkBrowseArchives.Name = "chkBrowseArchives";
         chkBrowseArchives.Text = "Browse ZIP, 7z, RAR and TAR archives as folders";
         chkBrowseArchives.AutoSize = true;
         chkBrowseArchives.Dock = DockStyle.Fill;
-        chkBrowseArchives.Margin = new Padding(0, 4, 0, 4);
+        chkBrowseArchives.Margin = new Padding(0, 2, 0, 2);
 
         chkArchiveAppendDateTime.Name = "chkArchiveAppendDateTime";
         chkArchiveAppendDateTime.Text = "Append date and time to archive names";
         chkArchiveAppendDateTime.AutoSize = true;
         chkArchiveAppendDateTime.Dock = DockStyle.Fill;
-        chkArchiveAppendDateTime.Margin = new Padding(0, 4, 0, 4);
+        chkArchiveAppendDateTime.Margin = new Padding(0, 2, 0, 2);
 
         chkFastLocalCopy.Name = "chkFastLocalCopy";
         chkFastLocalCopy.Text = "Use fast copying for local and network files (Windows Undo unavailable)";
@@ -316,6 +320,12 @@ internal sealed partial class SettingsForm
         chkDirect3DRendering.AutoSize = true;
         chkDirect3DRendering.Dock = DockStyle.Fill;
         chkDirect3DRendering.Margin = new Padding(0, 8, 0, 8);
+
+        chkSmoothScrolling.Name = "chkSmoothScrolling";
+        chkSmoothScrolling.Text = "Smooth scrolling";
+        chkSmoothScrolling.AutoSize = true;
+        chkSmoothScrolling.Dock = DockStyle.Fill;
+        chkSmoothScrolling.Margin = new Padding(0, 8, 0, 8);
 
         chkStartWithWindows.Name = "chkStartWithWindows";
         chkStartWithWindows.Text = "Start MultiExplorer automatically when I sign in";
@@ -357,10 +367,18 @@ internal sealed partial class SettingsForm
         rdoViewerDisabled.Text = "Disabled";
         rdoViewerDisabled.AutoSize = true;
         rdoViewerDisabled.Dock = DockStyle.Fill;
-        rdoViewerDisabled.Margin = new Padding(0, 0, 0, 12);
+        rdoViewerDisabled.Margin = new Padding(0, 0, 0, 8);
+
+        chkMultipleViewerWindows.Name = "chkMultipleViewerWindows";
+        chkMultipleViewerWindows.Text = "Allow multiple built-in viewer windows";
+        chkMultipleViewerWindows.AutoSize = true;
+        chkMultipleViewerWindows.Dock = DockStyle.Fill;
+        chkMultipleViewerWindows.Margin = new Padding(0, 0, 0, 8);
+        tipPerformance.SetToolTip(chkMultipleViewerWindows,
+            "Each preview opens in a new window and uses more memory. Close extra windows to release their renderers.");
 
         lblFileViewerHelp.Name = "lblFileViewerHelp";
-        lblFileViewerHelp.Text = "Select a file and press Space to preview it.\r\nQuickLook uses your separate installation and must be running.\r\nBuilt-in viewer previews files without a separate QuickLook installation.\r\nPress Space or Esc to close the built-in viewer.";
+        lblFileViewerHelp.Text = "Select a file and press Space to preview it.\r\nQuickLook requires a separate running installation.\r\nPress Esc to close the built-in viewer. Extra windows use more memory.";
         lblFileViewerHelp.AutoSize = true;
         lblFileViewerHelp.Dock = DockStyle.Fill;
         lblFileViewerHelp.Margin = new Padding(0, 0, 0, 8);
@@ -378,6 +396,7 @@ internal sealed partial class SettingsForm
 
         cmbTheme.Name = "cmbTheme";
         cmbTheme.DropDownStyle = ComboBoxStyle.DropDownList;
+        cmbTheme.DrawMode = DrawMode.OwnerDrawFixed;
         cmbTheme.Width = 150;
         cmbTheme.Anchor = AnchorStyles.Right | AnchorStyles.Top;
         cmbTheme.Margin = new Padding(12, 4, 0, 8);
@@ -470,6 +489,7 @@ internal sealed partial class SettingsForm
         tlpIntegration.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         tlpIntegration.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         tlpIntegration.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        tlpIntegration.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         tlpExplorer.Controls.Add(lblExplorerOptions, 0, 0);
         tlpExplorer.Controls.Add(btnOpenExplorerOptions, 1, 0);
@@ -496,6 +516,9 @@ internal sealed partial class SettingsForm
         tlpAppearance.Controls.Add(cmbTheme, 1, 0);
         tlpAppearance.Controls.Add(chkDirect3DRendering, 0, 1);
         tlpAppearance.SetColumnSpan(chkDirect3DRendering, 2);
+        tlpAppearance.Controls.Add(chkSmoothScrolling, 0, 2);
+        tlpAppearance.SetColumnSpan(chkSmoothScrolling, 2);
+        tlpAppearance.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         tlpHotkey.Controls.Add(lblHotkey, 0, 0);
         tlpHotkey.Controls.Add(btnChangeHotkey, 1, 0);
         tlpStartup.Controls.Add(chkStartWithWindows, 0, 0);
@@ -505,14 +528,15 @@ internal sealed partial class SettingsForm
         tlpIntegration.Controls.Add(rdoQuickLook, 0, 1);
         tlpIntegration.Controls.Add(rdoBuiltInViewer, 0, 2);
         tlpIntegration.Controls.Add(rdoViewerDisabled, 0, 3);
-        tlpIntegration.Controls.Add(lblFileViewerHelp, 0, 4);
+        tlpIntegration.Controls.Add(chkMultipleViewerWindows, 0, 4);
+        tlpIntegration.Controls.Add(lblFileViewerHelp, 0, 5);
         btnDiagnostics.Name = "btnDiagnostics";
         btnDiagnostics.Text = "Diagnostics…";
         btnDiagnostics.AutoSize = true;
         btnDiagnostics.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         btnDiagnostics.MinimumSize = new Size(140, 32);
         btnDiagnostics.Padding = new Padding(12, 5, 12, 5);
-        btnDiagnostics.Margin = new Padding(0, 24, 0, 3);
+        btnDiagnostics.Margin = new Padding(0, 12, 0, 0);
         btnDiagnostics.Anchor = AnchorStyles.Left | AnchorStyles.Top;
         btnDiagnostics.TabIndex = 5;
         cmsDiagnostics.Name = "cmsDiagnostics";
@@ -524,9 +548,9 @@ internal sealed partial class SettingsForm
         lblLogStatus.Name = "lblLogStatus";
         lblLogStatus.AutoSize = true;
         lblLogStatus.Dock = DockStyle.Fill;
-        lblLogStatus.Margin = new Padding(0, 3, 0, 0);
-        tlpIntegration.Controls.Add(btnDiagnostics, 0, 5);
-        tlpIntegration.Controls.Add(lblLogStatus, 0, 6);
+        lblLogStatus.Margin = Padding.Empty;
+        tlpIntegration.Controls.Add(btnDiagnostics, 0, 6);
+        tlpIntegration.Controls.Add(lblLogStatus, 0, 7);
         tabExplorer.Controls.Add(tlpExplorer);
         tabPerformance.Controls.Add(tlpPerformance);
         tabAppearance.Controls.Add(tlpAppearance);
@@ -546,6 +570,7 @@ internal sealed partial class SettingsForm
         mnuOpenLog.Click += new EventHandler(mnuOpenLog_Click);
         mnuClearLog.Click += new EventHandler(mnuClearLog_Click);
         cmbTheme.HandleCreated += new EventHandler(cmbTheme_HandleCreated);
+        cmbTheme.DrawItem += new DrawItemEventHandler(cmbTheme_DrawItem);
         chkConfirmDeletions.HandleCreated += new EventHandler(chkOption_HandleCreated);
         chkOpenDroppedTabs.HandleCreated += new EventHandler(chkOption_HandleCreated);
         chkSortFoldersWithFiles.HandleCreated += new EventHandler(chkOption_HandleCreated);
@@ -557,11 +582,14 @@ internal sealed partial class SettingsForm
         chkFastLocalCopy.CheckedChanged += new EventHandler(chkFastLocalCopy_CheckedChanged);
         chkFastLocalMove.HandleCreated += new EventHandler(chkOption_HandleCreated);
         chkDirect3DRendering.HandleCreated += new EventHandler(chkOption_HandleCreated);
+        chkSmoothScrolling.HandleCreated += new EventHandler(chkOption_HandleCreated);
         chkStartWithWindows.HandleCreated += new EventHandler(chkOption_HandleCreated);
         chkShowStartupNotification.HandleCreated += new EventHandler(chkOption_HandleCreated);
         chkMinimizeToTray.HandleCreated += new EventHandler(chkOption_HandleCreated);
         rdoQuickLook.HandleCreated += new EventHandler(chkOption_HandleCreated);
         rdoBuiltInViewer.HandleCreated += new EventHandler(chkOption_HandleCreated);
+        rdoBuiltInViewer.CheckedChanged += new EventHandler(rdoBuiltInViewer_CheckedChanged);
+        chkMultipleViewerWindows.HandleCreated += new EventHandler(chkOption_HandleCreated);
         rdoViewerDisabled.HandleCreated += new EventHandler(chkOption_HandleCreated);
         chkStartWithWindows.CheckedChanged += new EventHandler(chkStartWithWindows_CheckedChanged);
         Shown += new EventHandler(SettingsForm_Shown);

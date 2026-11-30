@@ -257,7 +257,7 @@ internal sealed class ShareDialog : Form
         bool selected = item?.Selected == true;
         Color backgroundColor = selected
             ? ThemeManager.ActiveSelection : ThemeManager.Window;
-        Color textColor = selected ? Color.White : ThemeManager.Text;
+        Color textColor = selected ? ThemeManager.ActiveSelectionText : ThemeManager.Text;
         using var background = new SolidBrush(backgroundColor);
         e.Graphics.FillRectangle(background, e.Bounds);
         TextRenderer.DrawText(e.Graphics, e.SubItem?.Text ?? string.Empty,

@@ -508,19 +508,17 @@ internal static class FolderComparisonService
         while (pending.TryPop(out string? directory))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (FileSystemInfo entry in new DirectoryInfo(directory)
-                         .EnumerateFileSystemInfos("*", options))
+            foreach (FileSystemMetadata entry in FileSystemMetadata.Enumerate(directory, options, cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                string path = entry.FullName;
+                string path = entry.FullPath;
                 string relativePath = Path.GetRelativePath(root, path);
                 // Enumeration already carries this metadata. Keep ReadSnapshot's
                 // independent live queries for checksum and pre-operation guards.
-                FileAttributes attributes = entry.Attributes;
-                bool isDirectory = (attributes & FileAttributes.Directory) != 0;
-                bool isReparsePoint = (attributes & FileAttributes.ReparsePoint) != 0;
+                bool isDirectory = entry.IsDirectory;
+                bool isReparsePoint = entry.IsReparsePoint;
                 var snapshot = new FolderItemSnapshot(relativePath, isDirectory, isReparsePoint,
-                    isDirectory || isReparsePoint ? 0 : ((FileInfo)entry).Length,
+                    isDirectory || isReparsePoint ? 0 : entry.Length,
                     isDirectory || isReparsePoint ? DateTime.MinValue : entry.LastWriteTimeUtc);
                 items.Add(relativePath, snapshot);
                 if (items.Count > MaximumEntriesPerSide)

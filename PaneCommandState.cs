@@ -65,7 +65,7 @@ internal readonly record struct PaneCommandState(bool Ready, bool HasLocation,
         or CommandBar.Cmd.NewTab or CommandBar.Cmd.CloseTab or CommandBar.Cmd.Settings
         or CommandBar.Cmd.Help or CommandBar.Cmd.About or CommandBar.Cmd.ViewLog
         or CommandBar.Cmd.Exit or CommandBar.Cmd.FocusLeftPane or CommandBar.Cmd.FocusRightPane
-        or CommandBar.Cmd.EqualizePanes
+        or CommandBar.Cmd.EqualizePanes or CommandBar.Cmd.ToggleNavigationPanes
         or CommandBar.Cmd.SetHotkey or CommandBar.Cmd.ToggleStartWithWindows
         or CommandBar.Cmd.ToggleMinimizeToTray or CommandBar.Cmd.TaskManager
         or CommandBar.Cmd.WindowsSettings or CommandBar.Cmd.FolderOptions;

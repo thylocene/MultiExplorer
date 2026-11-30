@@ -14,6 +14,7 @@ internal sealed class CopyCandidate(string source, string destination)
     internal bool ReplaceExisting { get; init; }
     internal bool KeepBoth { get; init; }
     internal bool IsDirectory { get; init; }
+    internal bool UseShellCopy { get; init; }
 }
 
 internal sealed record CopyEntryInfo(string FullPath, FileAttributes Attributes,
@@ -41,6 +42,12 @@ internal sealed record CopyPlan(
     internal IReadOnlyList<CopyConflict> ConflictItems { get; init; } = [];
     internal IReadOnlyList<CopyCandidate> ReviewedItems { get; init; } = [];
     internal bool RequiresShellCopy { get; init; }
+    internal bool RequiresWholeShellCopy { get; init; }
+    // Only outermost special items are retained. Ordinary neighbours can still
+    // use native copying; a special directory remains one indivisible Shell job.
+    internal IReadOnlyDictionary<string, CopyCandidate> ShellItems { get; init; }
+        = new Dictionary<string, CopyCandidate>(StringComparer.OrdinalIgnoreCase);
+    internal long FastCopyFileCount { get; init; }
     internal CopyPathProfile? PathProfile { get; init; }
 
     internal FileOperationSourceMetrics GetMetrics(CopyConflictChoice choice) =>
@@ -87,10 +94,13 @@ internal static class CopyPreflight
         });
         var candidates = new ConcurrentBag<CopyCandidate>();
         var conflictItems = new ConcurrentBag<CopyConflict>();
+        var shellItems = new ConcurrentDictionary<string, CopyCandidate>(StringComparer.OrdinalIgnoreCase);
+        long fastCopyFiles = 0;
         long pending = 1, files = 0, folders = 0, bytes = 0, conflicts = 0;
         CopyPathProfile? profile = request.UseFastLocalCopy
             ? await Task.Run(() => CopyPathProfile.Create(request), token).ConfigureAwait(false) : null;
         int incomplete = 0, requiresShellCopy = profile is { CanFastCopy: false } ? 1 : 0;
+        int requiresWholeShellCopy = 0;
         FileAttributes unsupportedDestination = FileAttributes.ReparsePoint | FileAttributes.Encrypted
             | FileAttributes.Offline | FileAttributes.SparseFile;
         if (!request.UseFastCopyForCompressedDestinations) unsupportedDestination |= FileAttributes.Compressed;
@@ -132,26 +142,41 @@ internal static class CopyPreflight
         }
 
         void Inspect(FileSystemInfo source, string destination,
-            DestinationEntry? targetItem, CopyCandidate? group, bool checkDestination)
+            DestinationEntry? targetItem, CopyCandidate? group, bool checkDestination,
+            CopyCandidate? shellGroup = null)
         {
             token.ThrowIfCancellationRequested();
             FileAttributes attributes = source.Attributes;
             bool directory = (attributes & FileAttributes.Directory) != 0;
             bool link = (attributes & FileAttributes.ReparsePoint) != 0;
             FileAttributes? targetAttributes = targetItem?.Attributes;
-            if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Encrypted
+            bool hasSpecialStreams = !link && profile?.MustCheckStreams(source.FullName, directory) == true
+                && NativeFileCopy.HasAlternateStreams(source.FullName);
+            // Keep directory-stream semantics entirely with the established
+            // Shell path. Unlike file streams these are not copied uniformly
+            // by all Shell/filesystem combinations.
+            if (directory && hasSpecialStreams) Interlocked.Exchange(ref requiresWholeShellCopy, 1);
+            bool needsShell = (attributes & (FileAttributes.ReparsePoint | FileAttributes.Encrypted
                     | FileAttributes.Offline | FileAttributes.SparseFile | FileAttributes.Compressed
                     | FileAttributes.Device)) != 0
-                || !link && profile?.MustCheckStreams(source.FullName, directory) == true
-                    && NativeFileCopy.HasAlternateStreams(source.FullName)
+                || hasSpecialStreams
                 || targetAttributes is { } existingAttributes
                     && ((existingAttributes & unsupportedDestination) != 0
-                        || directory != ((existingAttributes & FileAttributes.Directory) != 0)))
-                Interlocked.Exchange(ref requiresShellCopy, 1);
+                        || directory != ((existingAttributes & FileAttributes.Directory) != 0));
             if (targetAttributes is { } readOnlyTarget
                 && (readOnlyTarget & FileAttributes.Directory) == 0
                 && (readOnlyTarget & FileAttributes.ReadOnly) != 0)
+                needsShell = true;
+            if (needsShell)
+            {
                 Interlocked.Exchange(ref requiresShellCopy, 1);
+                if (shellGroup is null)
+                {
+                    shellGroup = new(source.FullName, destination) { IsDirectory = directory };
+                    shellItems.TryAdd(source.FullName, shellGroup);
+                }
+            }
+            if (!directory && shellGroup is null) Interlocked.Increment(ref fastCopyFiles);
             bool merge = directory && !link && targetAttributes is { } target
                 && (target & FileAttributes.Directory) != 0
                 && (target & FileAttributes.ReparsePoint) == 0;
@@ -159,7 +184,10 @@ internal static class CopyPreflight
             if (conflict)
             {
                 Interlocked.Increment(ref conflicts);
-                group = new CopyCandidate(source.FullName, destination);
+                group = new CopyCandidate(source.FullName, destination)
+                {
+                    IsDirectory = directory, UseShellCopy = shellGroup is not null,
+                };
                 DestinationEntry existing = targetItem!.Value;
                 conflictItems.Add(new(group, CopyEntryInfo.From(source), new(
                     Path.Combine(destination, source.Name), existing.Attributes, existing.Length, existing.LastWriteTimeUtc)));
@@ -167,7 +195,10 @@ internal static class CopyPreflight
 
             if (group is null && checkDestination && !targetAttributes.HasValue)
             {
-                group = new CopyCandidate(source.FullName, destination);
+                group = new CopyCandidate(source.FullName, destination)
+                {
+                    IsDirectory = directory, UseShellCopy = shellGroup is not null,
+                };
                 candidates.Add(group);
             }
             if (directory) Interlocked.Increment(ref folders);
@@ -179,6 +210,11 @@ internal static class CopyPreflight
                 Interlocked.Increment(ref group.ItemCount);
                 Interlocked.Add(ref group.Bytes, length);
             }
+            if (shellGroup is not null)
+            {
+                Interlocked.Increment(ref shellGroup.ItemCount);
+                Interlocked.Add(ref shellGroup.Bytes, length);
+            }
             Report(source.FullName);
             if (link) Interlocked.Exchange(ref incomplete, 1);
             if (!directory || link) return;
@@ -186,7 +222,7 @@ internal static class CopyPreflight
             Interlocked.Increment(ref pending);
             queue.Writer.TryWrite(new(source.FullName,
                 Path.Combine(destination, source.Name), group,
-                checkDestination && merge));
+                checkDestination && merge, shellGroup));
         }
 
         async Task WorkAsync()
@@ -197,13 +233,15 @@ internal static class CopyPreflight
                 {
                     Dictionary<string, DestinationEntry>? targets = work.CheckDestination
                         ? ReadDestination(work.TargetDirectory) : null;
+                    // Prefer the faster framework metadata enumerator here.
+                    // The compact struct path reduced allocation but slowed preparation.
                     foreach (FileSystemInfo child in new DirectoryInfo(work.SourceDirectory)
                                  .EnumerateFileSystemInfos("*", options))
                     {
-                        DestinationEntry? target = targets is not null
+                        DestinationEntry? target = targets is { Count: > 0 }
                             && targets.TryGetValue(child.Name, out DestinationEntry found) ? found : null;
                         Inspect(child, work.TargetDirectory, target, work.Group,
-                            work.CheckDestination);
+                            work.CheckDestination, work.ShellGroup);
                     }
                     if (Interlocked.Decrement(ref pending) == 0) queue.Writer.TryComplete();
                 }
@@ -289,12 +327,15 @@ internal static class CopyPreflight
         {
             ConflictItems = conflictItems.OrderBy(item => item.Source.FullPath, comparer).ToArray(),
             RequiresShellCopy = requiresShellCopy != 0,
+            RequiresWholeShellCopy = requiresWholeShellCopy != 0,
             PathProfile = profile,
+            ShellItems = shellItems,
+            FastCopyFileCount = fastCopyFiles,
         };
     }
 
     private sealed record DirectoryWork(string SourceDirectory, string TargetDirectory,
-        CopyCandidate? Group, bool CheckDestination);
+        CopyCandidate? Group, bool CheckDestination, CopyCandidate? ShellGroup);
 
     // Enumeration already supplies this metadata. Keep a compact snapshot, not
     // thousands of FileSystemInfo objects and full paths for unrelated targets.

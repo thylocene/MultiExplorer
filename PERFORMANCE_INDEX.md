@@ -1,9 +1,19 @@
 # MultiExplorer performance documentation
 
-**Reviewed release:** 1.8.120 Debug  
-**Reviewed:** 10 November 2026
+**Reviewed release:** 1.8.138 Debug
+
+**Reviewed:** 16 November 2026
 
 ## Current references
+
+The [1.8.138 Debug update](docs/DEBUG_TESTING_1.8.138.txt) restores framework
+enumeration for faster preparation of new copies, with repeated measurements
+for new copies and merges, and adds the larger centred viewer loading ring.
+
+The [16 November Debug trial](docs/DEBUG_TESTING_1.8.137.txt) records background
+broker polling, incremental prepared rows/sorts, direct copy metadata and graph
+allocation changes, plus the viewer loading spinner. It includes measured gains,
+the copy-preparation latency/allocation tradeoff and the qualified test results.
 
 The [10 November copy tuning](docs/COPY_TUNING_2026-11-10.md) records 36 verified local transfer
 runs, retained worker limits and before/after Debug measurements for copy preparation in 1.8.120.

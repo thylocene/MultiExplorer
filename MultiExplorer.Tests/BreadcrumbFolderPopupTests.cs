@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace MultiExplorer.Tests;
 
@@ -355,13 +356,26 @@ public sealed class BreadcrumbFolderPopupTests
                     new MouseEventArgs(MouseButtons.None, 0, 8, hovered.Top + hovered.Height / 2, 0));
                 Assert.Equal(0, NativeMethods.GetWindowLong(list.Handle, NativeMethods.GWL_STYLE) & 0x00100000 /* WS_HSCROLL */);
                 string? captureDirectory = Environment.GetEnvironmentVariable("MULTIEXPLORER_FOLDER_DROPDOWN_CAPTURE_DIR");
-                if (!string.IsNullOrWhiteSpace(captureDirectory))
+                using (var bitmap = new Bitmap(popup.Width, popup.Height))
                 {
-                    Directory.CreateDirectory(captureDirectory);
-                    using var bitmap = new Bitmap(popup.Width, popup.Height);
                     popup.DrawToBitmap(bitmap, popup.ClientRectangle);
-                    bitmap.Save(Path.Combine(captureDirectory, $"folders-{dark}-{scale.ToString(System.Globalization.CultureInfo.InvariantCulture)}.png"));
+                    if (!string.IsNullOrWhiteSpace(captureDirectory))
+                    {
+                        Directory.CreateDirectory(captureDirectory);
+                        bitmap.Save(Path.Combine(captureDirectory, $"folders-{dark}-{scale.ToString(System.Globalization.CultureInfo.InvariantCulture)}.png"));
+                    }
+                    AssertOutlinedBottomCorners(popup, bitmap);
+                    Point listOrigin = popup.PointToClient(list.PointToScreen(Point.Empty));
+                    Rectangle firstRow = list.GetItemRect(0);
+                    Assert.Equal(ThemeManager.ActiveSelection.ToArgb(), bitmap.GetPixel(
+                        listOrigin.X + 2, listOrigin.Y + firstRow.Top + firstRow.Height / 2).ToArgb());
                 }
+                foreach (Control focusTarget in new Control[] { Find<TextBox>(popup, "txtFilter"), list })
+                {
+                    Assert.True(focusTarget.Focus());
+                    AssertFlatSelectedRow(list);
+                }
+                Find<TextBox>(popup, "txtFilter").Focus();
                 var filter = Find<TextBox>(popup, "txtFilter");
                 filter.Text = "photography";
                 await UntilAsync(() => list.VirtualListSize == 1 && !Field<bool>(popup, "_filtering"));
@@ -381,6 +395,75 @@ public sealed class BreadcrumbFolderPopupTests
             }
             finally { ThemeManager.SetCurrent(previous); }
         });
+    }
+
+    private static unsafe void AssertFlatSelectedRow(ListView list)
+    {
+        Assert.True(list.Items[0].Selected);
+        Rectangle row = list.GetItemRect(0);
+        using var image = new Bitmap(list.ClientSize.Width, row.Bottom);
+        using (Graphics graphics = Graphics.FromImage(image))
+        {
+            graphics.Clear(Color.Magenta);
+            IntPtr dc = graphics.GetHdc();
+            try
+            {
+                var draw = new FolderCustomDraw
+                {
+                    Header = new NotificationHeader { Window = list.Handle, Code = -12 },
+                    Stage = 0x00010001, // CDDS_ITEMPREPAINT
+                    DeviceContext = dc,
+                    Bounds = default, // Native Details notifications can omit the row rectangle.
+                    ItemState = (uint)(ListViewItemStates.Selected
+                        | (list.Focused ? ListViewItemStates.Focused : 0)),
+                };
+                Assert.Equal((IntPtr)0x0004 /* CDRF_SKIPDEFAULT */,
+                    NativeMethods.SendMessageI(list.Handle, 0x204E /* WM_REFLECT_NOTIFY */,
+                        IntPtr.Zero, (IntPtr)(&draw)));
+            }
+            finally { graphics.ReleaseHdc(dc); }
+        }
+        foreach (int x in new[] { 1, image.Width - 2 })
+        foreach (int y in new[] { row.Top, row.Top + row.Height / 2, row.Bottom - 1 })
+            Assert.Equal(ThemeManager.ActiveSelection.ToArgb(), image.GetPixel(x, y).ToArgb());
+    }
+
+    private static void AssertOutlinedBottomCorners(Form popup, Bitmap image)
+    {
+        static int Distance(Color a, Color b) =>
+            Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+        int radius = (int)Math.Round(PopupVisuals.CornerRadiusLogical * popup.DeviceDpi / 96F);
+        int left = 0, right = 0;
+        for (int x = 2; x < radius - 1; x++)
+        for (int y = image.Height - radius + 1; y < image.Height - 1; y++)
+        {
+            Color first = image.GetPixel(x, y);
+            Color last = image.GetPixel(image.Width - 1 - x, y);
+            if (Distance(first, ThemeManager.Border) < Distance(first, ThemeManager.Surface)) left++;
+            if (Distance(last, ThemeManager.Border) < Distance(last, ThemeManager.Surface)) right++;
+        }
+        Assert.True(left >= radius / 4, $"Bottom-left corner has only {left} outline pixels.");
+        Assert.True(right >= radius / 4, $"Bottom-right corner has only {right} outline pixels.");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NotificationHeader
+    {
+        internal IntPtr Window;
+        internal nuint Id;
+        internal int Code;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FolderCustomDraw
+    {
+        internal NotificationHeader Header;
+        internal uint Stage;
+        internal IntPtr DeviceContext;
+        internal NativeMethods.RECT Bounds;
+        internal nuint Item;
+        internal uint ItemState;
+        internal IntPtr ItemParameter;
     }
 
     private static BreadcrumbFolderPopup Popup(ControlledSource source) =>

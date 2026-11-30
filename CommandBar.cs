@@ -26,7 +26,7 @@ public sealed partial class CommandBar : KeyboardToolStrip
         GoToParent, Refresh, MirrorToOther, ComparePanes,
         Exit,
         FocusLeftPane, FocusRightPane, FileSearch, TaskManager, CloseTab, Undo, Redo, WindowsSettings,
-        EqualizePanes,
+        EqualizePanes, ToggleNavigationPanes, KeyboardShortcuts,
     }
 
     public event EventHandler<Cmd>?  CommandIssued;
@@ -455,22 +455,6 @@ public sealed partial class CommandBar : KeyboardToolStrip
         _commands.Add(b, cmd);
         _glyphItems.Add((b, glyph));
         Items.Add(b);
-    }
-
-    private void DropItem(
-        ToolStripDropDownItem parent,
-        string text,
-        Cmd cmd,
-        string? shortcutKeyDisplayString = null)
-    {
-        var item = new ToolStripMenuItem(text)
-        {
-            Font = Font,
-            ShortcutKeyDisplayString = shortcutKeyDisplayString,
-        };
-        item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
-        _commands.Add(item, cmd);
-        parent.DropDownItems.Add(item);
     }
 
     private void DropItemWithIcon(ToolStripDropDownItem parent, char glyph, string text,

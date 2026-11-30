@@ -29,9 +29,13 @@ $candidates = @(Get-ChildItem -LiteralPath $runtimeRoot -Recurse -File -Force |
         $relative = $_.FullName.Substring($runtimePrefix.Length)
         # The host is x64, even on ARM64 Windows. Leave Office's own support
         # libraries and every x64 plug-in/decoder intact.
-        $relative -match '^QuickLook\.Plugin\\.*(?:\\(?:x86|arm64|win-x86|win-arm64)\\|-(?:x86|arm64)\.dll$)' -or
+        $relative -match '^QuickLook\.Plugin\\.*(?:\\(?:x86|arm64|win-x86|win-arm64|LAVFilters-x86|LAVFilters-arm64)\\|-(?:x86|arm64)\.dll$)' -or
+        $relative -match '^QuickLook\.Plugin\\[^\\]+\\runtimes\\(?:linux|osx)(?:-[^\\]+)?\\' -or
         $relative -match '^QuickLook\.Plugin\\.*\.pdb$' -or
-        $relative -eq 'QuickLook.pdb' -or
+        $relative -match '^QuickLook(?:\.Common)?\.pdb$' -or
+        $relative -eq 'QuickLook.Native32.dll' -or
+        $relative -match '^OfficeRenderer\\program\\[^\\]+\.dmp$' -or
+        $relative -match '(?:^|\\)__pycache__\\' -or
         $relative -match '^Source\\LibreOffice\\[^\\]+\.tar\.xz$' -or
         ($sourceRoot -and -not [IO.File]::Exists((Join-Path $sourceRoot $relative)))
     })
@@ -45,7 +49,7 @@ if (-not $ReportOnly -and -not $VerifyOnly) {
         if (-not $fullPath.StartsWith($runtimePrefix, [StringComparison]::OrdinalIgnoreCase)) {
             throw "Removal path escapes the private viewer runtime: $fullPath"
         }
-        if ($PSCmdlet.ShouldProcess($fullPath, 'Remove unused architecture, vendor symbols or separate Office source')) {
+        if ($PSCmdlet.ShouldProcess($fullPath, 'Remove unused architecture, vendor symbols, generated diagnostics/cache or separate Office source')) {
             [IO.File]::Delete($fullPath)
         }
     }

@@ -260,7 +260,7 @@ internal sealed class Direct3DPaneRenderer : IDisposable
     }
 
     /// <summary>Paints one frame and queues the latest image for composition.</summary>
-    internal void Render(Direct3DScene scene)
+    internal void Render(Direct3DScene scene, Direct3DScene? previousScene = null, float reveal = 1)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(scene);
@@ -279,6 +279,31 @@ internal sealed class Direct3DPaneRenderer : IDisposable
         _renderTarget.BeginDraw();
         _renderTarget.Clear(ToColor4(scene.BackColor));
 
+        if (previousScene is not null && reveal < 1)
+        {
+            DrawRows(previousScene, surfaceWidth);
+            _renderTarget.PushLayer(new LayerParameters
+            {
+                ContentBounds = new Vortice.RawRectF(0, 0, surfaceWidth, _renderTarget.PixelSize.Height),
+                MaskTransform = Matrix3x2.Identity,
+                Opacity = Math.Clamp(reveal, 0, 1),
+            }, null!);
+            try
+            {
+                _renderTarget.FillRectangle(new Rect(0, 0, surfaceWidth, _renderTarget.PixelSize.Height), GetBrush(scene.BackColor));
+                DrawRows(scene, surfaceWidth);
+            }
+            finally { _renderTarget.PopLayer(); }
+        }
+        else DrawRows(scene, surfaceWidth);
+
+        _renderTarget.EndDraw().CheckError();
+        _swapChain.Present(0, PresentFlags.None).CheckError();
+    }
+
+    private void DrawRows(Direct3DScene scene, float surfaceWidth)
+    {
+        if (_renderTarget is null) return;
         foreach (Direct3DRowScene row in scene.Rows)
         {
             _renderTarget.FillRectangle(
@@ -324,11 +349,6 @@ internal sealed class Direct3DPaneRenderer : IDisposable
             }
         }
 
-        _renderTarget.EndDraw().CheckError();
-        // Flip-sequential interval zero lets the compositor replace stale
-        // queued frames instead of retaining each pane's intermediate resize
-        // for a full refresh interval. Tearing remains disabled.
-        _swapChain.Present(0, PresentFlags.None).CheckError();
     }
 
     private void DrawCheckbox(Direct3DScene scene, Direct3DRowScene row)

@@ -85,6 +85,9 @@ public sealed class SettingsFormTests
                 Assert.Equal(1, explorerRequests);
                 Assert.Equal(100, form.MaximumTabsPerPane);
                 Assert.False(form.UseFastLocalMove);
+                Assert.True(form.SmoothScrollingEnabled);
+                ((CheckBox)form.Controls.Find("chkSmoothScrolling", true).Single()).Checked = false;
+                Assert.False(form.SmoothScrollingEnabled);
                 ((CheckBox)form.Controls.Find("chkFastLocalMove", true).Single()).Checked = true;
                 Assert.True(form.UseFastLocalMove);
                 Assert.True(form.UseFastLocalCopy);
@@ -202,6 +205,39 @@ public sealed class SettingsFormTests
             Assert.Equal(75, form.MaximumTabsPerPane);
             Assert.Same(form.Controls.Find("btnSave", true).Single(), form.AcceptButton);
             Assert.Same(form.Controls.Find("btnCancel", true).Single(), form.CancelButton);
+        });
+    }
+
+    [Theory]
+    [InlineData(ApplicationTheme.Light)]
+    [InlineData(ApplicationTheme.Dark)]
+    public void ThemeDropdown_HoverRowUsesReadableThemeColors(ApplicationTheme theme)
+    {
+        RunOnSta(() =>
+        {
+            ApplicationTheme previous = ThemeManager.Current;
+            try
+            {
+                ThemeManager.SetCurrent(theme);
+                using var form = new SettingsForm(new SettingsDialogState(theme,
+                    0, 0, false, false, false, true, false, false, false), () => { });
+                var combo = (ComboBox)form.Controls.Find("cmbTheme", true).Single();
+                Assert.Equal(DrawMode.OwnerDrawFixed, combo.DrawMode);
+                using var bitmap = new Bitmap(180, 30);
+                using Graphics graphics = Graphics.FromImage(bitmap);
+                var args = new DrawItemEventArgs(graphics, combo.Font,
+                    new Rectangle(0, 0, bitmap.Width, bitmap.Height), 0,
+                    DrawItemState.Selected);
+                typeof(ComboBox).GetMethod("OnDrawItem",
+                    System.Reflection.BindingFlags.Instance
+                    | System.Reflection.BindingFlags.NonPublic)!.Invoke(combo, [args]);
+
+                Assert.Equal(ThemeManager.MenuHighlight.ToArgb(), bitmap.GetPixel(1, 1).ToArgb());
+                Assert.Contains(ThemeManager.MenuHighlightText.ToArgb(),
+                    Enumerable.Range(4, 80).SelectMany(x => Enumerable.Range(0, bitmap.Height)
+                        .Select(y => bitmap.GetPixel(x, y).ToArgb())));
+            }
+            finally { ThemeManager.SetCurrent(previous); }
         });
     }
 

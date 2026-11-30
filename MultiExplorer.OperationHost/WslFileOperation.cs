@@ -17,6 +17,7 @@ internal static class WslFileOperation
                 $"The WSL destination does not exist: {request.Destination}");
 
         ulong completedBytes = 0;
+        state.ByteProgressIsEstimated = false;
         ulong totalWork = state.ItemCountIsComplete
             ? AddSaturating(state.TotalBytes, (ulong)state.TotalItems)
             : 0;

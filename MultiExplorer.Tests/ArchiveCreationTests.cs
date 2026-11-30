@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 
 namespace MultiExplorer.Tests;
@@ -112,6 +114,69 @@ public sealed class ArchiveCreationTests : IDisposable
         Assert.Equal("created by another program", await File.ReadAllTextAsync(archive));
         Assert.Equal("original", await File.ReadAllTextAsync(source));
         Assert.Empty(Directory.GetFiles(_root, ".MultiExplorer-*.tmp"));
+    }
+
+    [Theory]
+    [InlineData((int)ArchiveCreationFormat.Zip)]
+    [InlineData((int)ArchiveCreationFormat.SevenZip)]
+    [InlineData((int)ArchiveCreationFormat.Tar)]
+    public async Task QuickArchiveFallsBackInsideSelectedFolderWhenItsParentDeniesNewFiles(int format)
+    {
+        DirectoryInfo parent = Directory.CreateDirectory(Path.Combine(_root, "protected-parent"));
+        DirectoryInfo source = parent.CreateSubdirectory("selected");
+        string payload = Path.Combine(source.FullName, "payload.txt");
+        await File.WriteAllTextAsync(payload, "selected folder contents");
+        ArchiveCreationOptions options = ArchiveCreationOptions.Default((ArchiveCreationFormat)format);
+        string existingArchive = Path.Combine(source.FullName, parent.Name + options.Extension);
+        await File.WriteAllTextAsync(existingArchive, "keep existing archive");
+        Directory.CreateDirectory(Path.Combine(source.FullName, parent.Name + " (2)" + options.Extension));
+        DirectorySecurity original = parent.GetAccessControl();
+        try
+        {
+            DirectorySecurity restricted = parent.GetAccessControl();
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            restricted.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles,
+                InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny));
+            parent.SetAccessControl(restricted);
+            Assert.Throws<UnauthorizedAccessException>(() =>
+            {
+                using var denied = File.Create(Path.Combine(parent.FullName, "denied.tmp"));
+            });
+
+            string archive = ArchiveCreationService.SuggestQuickDestination([source.FullName], options,
+                appendDateTime: false);
+            Assert.Equal(Path.Combine(source.FullName, parent.Name + " (3)" + options.Extension), archive);
+            await new ArchiveCreationService().CreateAsync([source.FullName], archive, options,
+                overwrite: false, progress: null, CancellationToken.None);
+
+            ArchiveCatalog catalog = await ArchiveCatalog.LoadAsync(archive, CancellationToken.None);
+            Assert.Contains(catalog.GetChildren(source.Name), item => item.Name == "payload.txt");
+            Assert.DoesNotContain(catalog.GetChildren(source.Name), item => item.Name == Path.GetFileName(archive));
+            Assert.Equal("selected folder contents", await File.ReadAllTextAsync(payload));
+            Assert.Equal("keep existing archive", await File.ReadAllTextAsync(existingArchive));
+            Assert.Empty(Directory.GetFiles(_root, ".MultiExplorer-*", SearchOption.AllDirectories));
+        }
+        finally
+        {
+            parent.SetAccessControl(original);
+        }
+    }
+
+    [Fact]
+    public async Task QuickArchiveKeepsWritableParentAndCapturedOutputFolder()
+    {
+        DirectoryInfo source = Directory.CreateDirectory(Path.Combine(_root, "selected"));
+        await File.WriteAllTextAsync(Path.Combine(source.FullName, "payload.txt"), "contents");
+        string currentFolder = Directory.CreateDirectory(Path.Combine(_root, "current")).FullName;
+        ArchiveCreationOptions options = ArchiveCreationOptions.Default(ArchiveCreationFormat.Zip);
+
+        string beside = ArchiveCreationService.SuggestQuickDestination([source.FullName], options);
+        string captured = ArchiveCreationService.SuggestQuickDestination([source.FullName], options,
+            outputFolder: currentFolder);
+
+        Assert.Equal(_root, Path.GetDirectoryName(beside));
+        Assert.Equal(currentFolder, Path.GetDirectoryName(captured));
+        Assert.Empty(Directory.GetFiles(_root, ".MultiExplorer-*", SearchOption.AllDirectories));
     }
 
     [Theory]

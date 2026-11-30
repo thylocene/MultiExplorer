@@ -45,6 +45,20 @@ internal sealed class PreviewLinkServer(Action<string> navigate) : IAsyncDisposa
         }
     }
 
+    internal void Retain(IReadOnlySet<string> targets)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        lock (_sync)
+        {
+            if (_disposed) return;
+            foreach (string target in _keys.Keys.Where(target => !targets.Contains(target)).ToArray())
+            {
+                _targets.Remove(_keys[target]);
+                _keys.Remove(target);
+            }
+        }
+    }
+
     private async Task AcceptAsync(TcpListener listener)
     {
         try
@@ -121,6 +135,8 @@ internal sealed class PreviewLinkServer(Action<string> navigate) : IAsyncDisposa
         {
             if (_disposed) return;
             _disposed = true;
+            _targets.Clear();
+            _keys.Clear();
             _lifetime.Cancel();
             _listener?.Stop();
             accepting = _accepting;

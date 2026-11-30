@@ -70,7 +70,8 @@ internal sealed class FileSearchDialog : Form
         ArgumentNullException.ThrowIfNull(service);
         ArgumentNullException.ThrowIfNull(saveSettings);
         ArgumentNullException.ThrowIfNull(showContextMenu);
-        _filePreviewController = new FilePreviewController(officeRenderer: officeRenderer, viewerShutdown: viewerShutdown);
+        _filePreviewController = new FilePreviewController(officeRenderer: officeRenderer,
+            viewerShutdown: viewerShutdown, allowMultipleViewerWindows: () => settings.AllowMultipleViewerWindows);
         _settings = settings;
         _service = service;
         _saveSettings = saveSettings;
@@ -1012,7 +1013,7 @@ internal sealed class FileSearchDialog : Form
         _files.DefaultCellStyle.BackColor = ThemeManager.Window;
         _files.DefaultCellStyle.ForeColor = ThemeManager.Text;
         _files.DefaultCellStyle.SelectionBackColor = ThemeManager.ActiveSelection;
-        _files.DefaultCellStyle.SelectionForeColor = Color.White;
+        _files.DefaultCellStyle.SelectionForeColor = ThemeManager.ActiveSelectionText;
         _files.ColumnHeadersDefaultCellStyle.BackColor = ThemeManager.Surface;
         _files.ColumnHeadersDefaultCellStyle.ForeColor = ThemeManager.Text;
         _files.ColumnHeadersDefaultCellStyle.SelectionBackColor = ThemeManager.Surface;

@@ -11,12 +11,14 @@ using Markdig.Syntax.Inlines;
 namespace MultiExplorer;
 
 /// <summary>Prepares Markdown for either renderer without changing the source document.</summary>
-internal sealed class MarkdownPreviewCache(Func<string, string>? previewLink = null) : IAsyncDisposable
+internal sealed class MarkdownPreviewCache(Func<string, string>? previewLink = null,
+    Action<IReadOnlySet<string>>? retainPreviewLinks = null) : IAsyncDisposable
 {
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
         .UsePipeTables().UseEmphasisExtras().UseYamlFrontMatter().Build();
     private const long MaximumCachedBytes = 8 * 1024 * 1024;
     private const int MaximumCachedDocuments = 8;
+    private const int MaximumSnapshots = 8;
     private readonly object _sync = new();
     private readonly Dictionary<string, Dictionary<string, Snapshot>> _paths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PreparedDocument> _documents = new(StringComparer.OrdinalIgnoreCase);
@@ -25,12 +27,16 @@ internal sealed class MarkdownPreviewCache(Func<string, string>? previewLink = n
     private long _access;
     private long _version;
     private int _nextPath;
+    private string? _preparedPath;
+    private string? _activePath;
+    private IReadOnlyList<string> _activeTargets = [];
     private bool _disposed;
 
     private sealed record PreparedDocument(string Source, string Encoded, long Access, long Version,
-        IReadOnlyList<MarkdownImageResources.Dependency> Images)
+        IReadOnlyList<MarkdownImageResources.Dependency> Images, IReadOnlyList<string> Targets)
     {
-        internal long Bytes => ((long)Source.Length + Encoded.Length) * sizeof(char) + Images.Sum(image => image.Bytes);
+        internal long Bytes => ((long)Source.Length + Encoded.Length + Targets.Sum(target => (long)target.Length))
+            * sizeof(char) + Images.Sum(image => image.Bytes);
     }
 
     private sealed class Snapshot(string path)
@@ -39,6 +45,8 @@ internal sealed class MarkdownPreviewCache(Func<string, string>? previewLink = n
         internal long Version { get; set; }
         internal long Length { get; set; }
         internal DateTime ModifiedUtc { get; set; }
+        internal long Access { get; set; }
+        internal IReadOnlyList<string> Targets { get; set; } = [];
     }
 
     internal async Task<string> PrepareAsync(string path, CancellationToken cancellationToken = default,
@@ -53,51 +61,128 @@ internal sealed class MarkdownPreviewCache(Func<string, string>? previewLink = n
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!File.Exists(path)) return path;
-                string fullPath = Path.GetFullPath(path);
-                // Read the source on cache hits too: edits with restored timestamps
-                // and unchanged lengths must be visible on the next preview request.
-                string content = ReadDocument(fullPath);
-                var images = new MarkdownImageResources(cancellationToken);
-                PreparedDocument document;
-                if (_documents.TryGetValue(fullPath, out PreparedDocument? cached) && cached.Source == content && images.Matches(cached.Images))
+                try
                 {
-                    document = cached with { Access = ++_access };
-                    _documents[fullPath] = document;
-                }
-                else
-                {
-                    string encoded = EncodeForTemplate(ResolveFileLinks(content, fullPath, cancellationToken, previewLink, images.Resolve), cancellationToken);
-                    document = new(content, encoded, ++_access, ++_version, images.Dependencies);
-                    Remember(fullPath, document);
-                }
+                    if (!File.Exists(path)) return path;
+                    string fullPath = Path.GetFullPath(path);
+                    // Read the source on cache hits too: edits with restored timestamps
+                    // and unchanged lengths must be visible on the next preview request.
+                    string content = ReadDocument(fullPath);
+                    var images = new MarkdownImageResources(cancellationToken);
+                    PreparedDocument document;
+                    if (_documents.TryGetValue(fullPath, out PreparedDocument? cached) && cached.Source == content && images.Matches(cached.Images))
+                    {
+                        document = cached with { Access = ++_access };
+                        _documents[fullPath] = document;
+                    }
+                    else
+                    {
+                        var targets = new HashSet<string>(StringComparer.Ordinal);
+                        string RegisterLink(string target)
+                        {
+                            targets.Add(target);
+                            return previewLink!(target);
+                        }
+                        string encoded = EncodeForTemplate(ResolveFileLinks(content, fullPath, cancellationToken,
+                            previewLink is null ? null : RegisterLink, images.Resolve), cancellationToken);
+                        document = new(content, encoded, ++_access, ++_version, images.Dependencies, targets.ToArray());
+                        Remember(fullPath, document);
+                    }
 
-                string heading = fragment?.TrimStart('#') ?? string.Empty;
-                if (!_paths.TryGetValue(fullPath, out Dictionary<string, Snapshot>? fragments))
-                    _paths.Add(fullPath, fragments = new(StringComparer.Ordinal));
-                if (!fragments.TryGetValue(heading, out Snapshot? snapshot))
-                {
-                    // QuickLook ignores Invoke for the path already being shown. Give
-                    // different heading destinations distinct, stable preview paths.
-                    string destination = Path.Combine(_directory, (_nextPath++).ToString(CultureInfo.InvariantCulture), Path.GetFileName(fullPath));
-                    fragments.Add(heading, snapshot = new(destination));
-                }
-                cancellationToken.ThrowIfCancellationRequested();
-                var existing = new FileInfo(snapshot.Path);
-                if (snapshot.Version == document.Version && existing.Exists
-                    && existing.Length == snapshot.Length && existing.LastWriteTimeUtc == snapshot.ModifiedUtc)
+                    string heading = fragment?.TrimStart('#') ?? string.Empty;
+                    if (!_paths.TryGetValue(fullPath, out Dictionary<string, Snapshot>? fragments))
+                        _paths.Add(fullPath, fragments = new(StringComparer.Ordinal));
+                    if (!fragments.TryGetValue(heading, out Snapshot? snapshot))
+                    {
+                        // QuickLook ignores Invoke for the path already being shown. Give
+                        // different heading destinations distinct, stable preview paths.
+                        string destination = Path.Combine(_directory, (_nextPath++).ToString(CultureInfo.InvariantCulture), Path.GetFileName(fullPath));
+                        fragments.Add(heading, snapshot = new(destination));
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var existing = new FileInfo(snapshot.Path);
+                    snapshot.Access = ++_access;
+                    _preparedPath = snapshot.Path;
+                    if (snapshot.Version == document.Version && existing.Exists
+                        && existing.Length == snapshot.Length && existing.LastWriteTimeUtc == snapshot.ModifiedUtc)
+                        return snapshot.Path;
+                    string prepared = heading.Length == 0 ? document.Encoded
+                        : document.Encoded + EncodeForTemplate(FragmentMarker(heading), cancellationToken);
+                    Directory.CreateDirectory(Path.GetDirectoryName(snapshot.Path)!);
+                    File.WriteAllText(snapshot.Path, prepared, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    existing.Refresh();
+                    snapshot.Version = document.Version;
+                    snapshot.Length = existing.Length;
+                    snapshot.ModifiedUtc = existing.LastWriteTimeUtc;
+                    snapshot.Targets = document.Targets;
                     return snapshot.Path;
-                string prepared = heading.Length == 0 ? document.Encoded
-                    : document.Encoded + EncodeForTemplate(FragmentMarker(heading), cancellationToken);
-                Directory.CreateDirectory(Path.GetDirectoryName(snapshot.Path)!);
-                File.WriteAllText(snapshot.Path, prepared, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                existing.Refresh();
-                snapshot.Version = document.Version;
-                snapshot.Length = existing.Length;
-                snapshot.ModifiedUtc = existing.LastWriteTimeUtc;
-                return snapshot.Path;
+                }
+                finally
+                {
+                    TrimSnapshots();
+                    RetainLinks();
+                }
             }
         }, cancellationToken);
+    }
+
+    /// <summary>Pin only the successfully displayed page while another preview is being prepared.</summary>
+    internal Task SetActivePreviewAsync(string? path, CancellationToken cancellationToken = default) => Task.Run(() =>
+    {
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            Snapshot? active = _paths.Values.SelectMany(fragments => fragments.Values)
+                .FirstOrDefault(snapshot => string.Equals(snapshot.Path, path, StringComparison.OrdinalIgnoreCase));
+            _activePath = active?.Path;
+            // A stable snapshot path may be rewritten before the provider accepts it.
+            // Keep the displayed version's links separately until activation succeeds.
+            _activeTargets = active?.Targets ?? [];
+            _preparedPath = null;
+            TrimSnapshots();
+            RetainLinks();
+        }
+    }, cancellationToken);
+
+    private void TrimSnapshots()
+    {
+        var snapshots = _paths.SelectMany(source => source.Value.Select(fragment =>
+            (Source: source.Key, Fragment: fragment.Key, Snapshot: fragment.Value)))
+            .OrderBy(entry => entry.Snapshot.Access).ToArray();
+        int count = snapshots.Length;
+        long bytes = snapshots.Sum(entry => entry.Snapshot.Length);
+        foreach (var entry in snapshots)
+        {
+            if (count <= MaximumSnapshots && bytes <= MaximumCachedBytes) break;
+            Snapshot snapshot = entry.Snapshot;
+            if (snapshot.Path == _activePath || snapshot.Path == _preparedPath) continue;
+            try
+            {
+                File.Delete(snapshot.Path);
+                string directory = Path.GetDirectoryName(snapshot.Path)!;
+                if (Directory.Exists(directory)) Directory.Delete(directory);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Keep ownership and retry on the next preparation if an external viewer holds the file.
+                AppLog.Debug(ex, nameof(MarkdownPreviewCache), "A temporary Markdown snapshot is still in use.");
+                continue;
+            }
+            Dictionary<string, Snapshot> fragments = _paths[entry.Source];
+            fragments.Remove(entry.Fragment);
+            if (fragments.Count == 0) _paths.Remove(entry.Source);
+            count--;
+            bytes -= snapshot.Length;
+        }
+    }
+
+    private void RetainLinks()
+    {
+        if (retainPreviewLinks is null) return;
+        HashSet<string> targets = _documents.Values.SelectMany(document => document.Targets)
+            .Concat(_paths.Values.SelectMany(fragments => fragments.Values).SelectMany(snapshot => snapshot.Targets))
+            .Concat(_activeTargets).ToHashSet(StringComparer.Ordinal);
+        retainPreviewLinks(targets);
     }
 
     private void Remember(string path, PreparedDocument document)
@@ -265,7 +350,11 @@ internal sealed class MarkdownPreviewCache(Func<string, string>? previewLink = n
                 _disposed = true;
                 _documents.Clear();
                 _paths.Clear();
+                _activePath = null;
+                _preparedPath = null;
+                _activeTargets = [];
                 _cachedBytes = 0;
+                RetainLinks();
                 string full = Path.GetFullPath(_directory);
                 string prefix = Path.Combine(Path.GetFullPath(Path.GetTempPath()), "MultiExplorer.Markdown.");
                 if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return;

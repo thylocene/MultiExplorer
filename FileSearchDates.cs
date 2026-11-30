@@ -55,6 +55,11 @@ internal sealed record FileSearchDates(SearchDateRange Modified, SearchDateRange
             && (!LastAccessed.IsEnabled || LastAccessed.Matches(file.LastAccessTime));
     }
 
+    internal bool Matches(FileSystemMetadata file) =>
+        (!Modified.IsEnabled || Modified.Matches(file.LastWriteTimeUtc.ToLocalTime()))
+        && (!Created.IsEnabled || Created.Matches(file.CreationTimeUtc.ToLocalTime()))
+        && (!LastAccessed.IsEnabled || LastAccessed.Matches(file.LastAccessTimeUtc.ToLocalTime()));
+
     internal IEnumerable<string> Descriptions()
     {
         if (Modified.IsEnabled) yield return Modified.Describe("Modified");

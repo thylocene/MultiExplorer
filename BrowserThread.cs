@@ -158,6 +158,7 @@ internal sealed class BrowserThread : IDisposable
 
         // Classic pump. WM_APP_INVOKE wakes us to drain the work queue; WM_QUIT
         // (posted by Dispose via PostQuitMessage) ends the loop.
+        using var scrolling = new SmoothWheelMessageFilter(registerWithApplication: false);
         while (NativeMethods.GetMessageW(out NativeMethods.MSG msg, IntPtr.Zero, 0, 0) > 0)
         {
             if (msg.message == NativeMethods.WM_APP_INVOKE)
@@ -170,6 +171,8 @@ internal sealed class BrowserThread : IDisposable
                 or >= 0x00A0 and <= 0x00AD or >= 0x0240 and <= 0x024F)
                 continue;
 
+            var wheel = Message.Create(msg.hwnd, (int)msg.message, msg.wParam, msg.lParam);
+            if (scrolling.PreFilterMessage(ref wheel)) continue;
             var hook = MessageHook;
             if (hook != null)
             {
@@ -338,14 +341,17 @@ internal sealed class BrowserThread : IDisposable
     /// for layout updates: if the shell is inside a modal drag/drop operation,
     /// resizing the WinForms surface must not make the UI thread wait for it.
     /// </summary>
-    public void Post(Action action)
+    public void Post(Action action) => TryPost(action);
+
+    internal bool TryPost(Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
         lock (_workGate)
         {
-            if (_disposed) return;
+            if (_disposed) return false;
             _work.Enqueue(action);
             WakePump();
+            return true;
         }
     }
 

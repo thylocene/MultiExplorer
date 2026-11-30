@@ -39,6 +39,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
     private int _disposalStarted;
     private int _nextRequest;
     private int _activeOpenRequest;
+    private bool? _rendererBusy;
     private bool _disposed;
     private string? _path;
     private BuiltInFileViewerForm? _window;
@@ -57,8 +58,9 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
     private bool _resizeQueued;
 
     internal ViewerHostMessage? CurrentPreview { get; private set; }
-    internal string[] LoadedPlugins { get; private set; } = [];
+    internal string[] AvailablePlugins { get; private set; } = [];
     internal BuiltInFileViewerForm? PreviewWindow => _window;
+    internal event EventHandler? Closed;
     internal string StateDirectory => _stateDirectory;
     internal int? ProcessId => _process is { HasExited: false } process ? process.Id : null;
 
@@ -75,7 +77,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         _prepareMarkdown = prepareMarkdown;
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_requestTimeout, TimeSpan.Zero);
         _links = new PreviewLinkServer(LinkRequested);
-        _markdown = new MarkdownPreviewCache(_links.Register);
+        _markdown = new MarkdownPreviewCache(_links.Register, _links.Retain);
     }
 
     public async Task ToggleAsync(Control owner, string path, CancellationToken cancellationToken = default)
@@ -115,7 +117,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
             _fragment = fragment;
             if (_officeRenderer.CanRender(path))
             {
-                window.SetStatus("Rendering document…");
+                window.SetLoading(true, "Rendering document…");
                 conversion = _officeRenderer.RenderAsync(path, loading.Token);
             }
             await EnsureWorkerAsync(loading.Token);
@@ -133,6 +135,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
             }
             else if (_prepareMarkdown) renderedPath = await _markdown.PrepareAsync(path, loading.Token);
             NativeMethods.AllowSetForegroundWindow(_process!.Id);
+            _rendererBusy = null;
             CurrentPreview = await RequestAsync(new()
             {
                 Type = "Open", Path = renderedPath, SourcePath = path, Fragment = fragment, OwnerHandle = window.Handle.ToInt64(),
@@ -140,6 +143,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
                 Width = window.ViewportSize.Width, Height = window.ViewportSize.Height,
                 Dark = false, Offscreen = _offscreen,
             }, loading.Token);
+            await _markdown.SetActivePreviewAsync(renderedPath, loading.Token);
             if (resetHistory)
             {
                 _history.Clear();
@@ -154,7 +158,8 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
                 _history.Add((path, fragment));
                 _historyIndex = _history.Count - 1;
             }
-            window.SetStatus("Esc closes this preview.");
+            bool busy = _rendererBusy ?? CurrentPreview.IsBusy;
+            window.SetLoading(busy, busy ? "Loading preview…" : "Esc closes this preview.");
             if (!_offscreen) window.Activate();
         }
         catch (OperationCanceledException) when ((loading.IsCancellationRequested || _lifetime.IsCancellationRequested) && !cancellationToken.IsCancellationRequested)
@@ -168,7 +173,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
             _path = null;
             _activeOpenRequest = 0;
             CurrentPreview = null;
-            _window?.SetStatus("Could not display the preview: " + ex.Message);
+            _window?.SetLoading(false, "Could not display the preview: " + ex.Message);
             throw;
         }
         finally
@@ -252,7 +257,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         try
         {
             bool exists = await Task.Run(() => File.Exists(path) || Directory.Exists(path), _lifetime.Token);
-            if (!exists) { window.SetStatus("The linked file could not be found: " + path); return; }
+            if (!exists) { window.SetLoading(false, "The linked file could not be found: " + path); return; }
             await ShowAsync(window.Owner ?? (Control)window, path, fragment, resetHistory: false, historyIndex, _lifetime.Token);
         }
         finally { _navigationPending = false; }
@@ -260,7 +265,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
 
     private void ReportNavigationFailure(Exception error)
     {
-        _window?.SetStatus("Could not preview the linked file: " + error.Message);
+        _window?.SetLoading(false, "Could not preview the linked file: " + error.Message);
         AppLog.Warn(error, nameof(BundledFileViewerSession), "Could not preview a document link.");
     }
 
@@ -277,6 +282,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
     {
         _previewLoad?.Cancel();
         Close();
+        Closed?.Invoke(this, EventArgs.Empty);
     }
     private void ViewportChanged(object? sender, EventArgs e)
     {
@@ -358,12 +364,14 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         foreach (string argument in new[] { "--pipe", pipeName, "--state", _stateDirectory, "--log", log }) start.ArgumentList.Add(argument);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        string startupStage = "starting the renderer";
         try
         {
             _processJob = new RendererProcessJob("file renderer");
             _process = Process.Start(start) ?? throw new IOException("The bundled renderer could not be started.");
             _processJob.Add(_process);
             NativeMethods.AllowSetForegroundWindow(_process.Id);
+            startupStage = "connecting to the renderer";
             Task connected = pipe.WaitForConnectionAsync(timeout.Token);
             Task exited = _process.WaitForExitAsync(timeout.Token);
             if (await Task.WhenAny(connected, exited) == exited)
@@ -376,8 +384,29 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
             _readerLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             _workerHealthy = true;
             _readerTask = ReadMessagesAsync(pipe, _ready, _readerLifetime.Token);
+            startupStage = "discovering the bundled preview plug-ins";
             ViewerHostMessage ready = await _ready.Task.WaitAsync(timeout.Token);
-            LoadedPlugins = ready.Plugins ?? [];
+            AvailablePlugins = ready.Plugins ?? [];
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested
+            && !_lifetime.IsCancellationRequested)
+        {
+            try
+            {
+                string diagnostics;
+                try
+                {
+                    diagnostics = await File.ReadAllTextAsync(log, CancellationToken.None);
+                }
+                catch (Exception readError) when (readError is IOException or UnauthorizedAccessException)
+                {
+                    diagnostics = "The renderer startup log could not be read: " + readError.Message;
+                }
+                AppLog.Warn(ex, nameof(EnsureWorkerAsync),
+                    $"Preview startup timed out while {startupStage}. Renderer log: {log}{Environment.NewLine}{diagnostics}");
+            }
+            finally { await CloseWorkerAsync(closeWindow: false); }
+            throw new TimeoutException($"The built-in viewer timed out while {startupStage}. See the application log for details.", ex);
         }
         catch
         {
@@ -470,18 +499,23 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
                 }
                 else if (message.Type == "Status")
                 {
-                    if (ReferenceEquals(_pipe, pipe) && string.Equals(_path, message.Path, StringComparison.OrdinalIgnoreCase))
-                        _window?.SetStatus(message.IsBusy ? "Loading preview…"
+                    if (ReferenceEquals(_pipe, pipe) && string.Equals(_path, message.Path, StringComparison.OrdinalIgnoreCase)
+                        && (message.RequestId == 0 || message.RequestId == _activeOpenRequest))
+                    {
+                        _rendererBusy = message.IsBusy;
+                        bool busy = CurrentPreview is null || message.IsBusy;
+                        _window?.SetLoading(busy, busy ? "Loading preview…"
                             : string.IsNullOrWhiteSpace(message.DocumentText) ? "Esc closes this preview." : message.DocumentText);
+                    }
                 }
                 else if (message.Type == "Error")
                 {
                     var error = new IOException(message.Error ?? "The file could not be rendered.");
                     if (message.RequestId == 0 && !ready.Task.IsCompleted) ready.TrySetException(error);
                     else if (_pending.TryGetValue(message.RequestId, out var failed)) failed.TrySetException(error);
-                    else
+                    else if (message.RequestId == 0 || message.RequestId == _activeOpenRequest)
                     {
-                        _window?.SetStatus("Could not display the preview: " + error.Message);
+                        _window?.SetLoading(false, "Could not display the preview: " + error.Message);
                         AppLog.Warn(error, "File preview", "The file preview could not be rendered.");
                     }
                 }
@@ -506,7 +540,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         _path = null;
         _activeOpenRequest = 0;
         foreach (var pending in _pending.Values) pending.TrySetException(failure);
-        if (!_disposed) _window?.SetStatus(failure.Message);
+        if (!_disposed) _window?.SetLoading(false, failure.Message);
         _ = CloseFailedWorkerAsync(pipe);
     }
 
@@ -584,6 +618,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         _historyIndex = -1;
         _fragment = string.Empty;
         await DisposeOfficePreviewAsync();
+        await _markdown.SetActivePreviewAsync(null);
     }
 
     private async Task CloseWorkerAsync(bool closeWindow = true)

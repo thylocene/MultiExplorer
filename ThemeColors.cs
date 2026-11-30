@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Windows.Forms;
 
 namespace MultiExplorer;
 
@@ -10,16 +11,25 @@ public enum ApplicationTheme
 
 internal static partial class ThemeManager
 {
+    private static bool _highContrast = SystemInformation.HighContrast;
+    internal static void RefreshSystemPalette() => _highContrast = SystemInformation.HighContrast;
     internal static ApplicationTheme Current { get; private set; } = ApplicationTheme.Light;
     internal static bool IsDark => Current == ApplicationTheme.Dark;
 
-    internal static Color Background => IsDark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243);
-    internal static Color Surface    => IsDark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
-    internal static Color NavigationSurface => IsDark
-        ? Color.FromArgb(44, 48, 53) : Color.FromArgb(238, 242, 246);
-    internal static Color Window     => IsDark ? Color.FromArgb(30, 30, 30) : Color.White;
-    internal static Color Text       => IsDark ? Color.FromArgb(245, 245, 245) : Color.FromArgb(25, 25, 25);
-    internal static Color MutedText  => IsDark ? Color.FromArgb(190, 190, 190) : Color.FromArgb(96, 96, 96);
+    internal static Color Background => _highContrast ? SystemColors.Control
+        : IsDark ? Color.FromArgb(39, 45, 54) : Color.White;
+    internal static Color Surface => _highContrast ? SystemColors.Control
+        : IsDark ? Color.FromArgb(40, 47, 57) : Color.White;
+    internal static Color NavigationSurface => Background;
+    // One light canvas joins navigation, file views and pane headers.
+    internal static Color NavigationPane => _highContrast ? SystemColors.Window
+        : IsDark ? Color.FromArgb(36, 42, 50) : Window;
+    internal static Color Window => _highContrast ? SystemColors.Window
+        : IsDark ? Color.FromArgb(30, 35, 43) : Color.White;
+    internal static Color Text => _highContrast ? SystemColors.WindowText
+        : IsDark ? Color.FromArgb(231, 236, 243) : Color.FromArgb(28, 36, 47);
+    internal static Color MutedText => _highContrast ? SystemColors.WindowText
+        : IsDark ? Color.FromArgb(165, 176, 191) : Color.FromArgb(78, 92, 109);
     internal static Color DisabledText => IsDark ? Color.FromArgb(176, 176, 176) : SystemColors.GrayText;
     internal static Color CompressedItemText => IsDark
         ? Color.FromArgb(135, 206, 235) // #87CEEB
@@ -27,38 +37,38 @@ internal static partial class ThemeManager
 
     internal static Color FileItemText(FileAttributes attributes) =>
         (attributes & FileAttributes.Compressed) != 0 ? CompressedItemText : Text;
-    // Keep every dark-mode outline and separator on one neutral grey.  Native
-    // ToolStrip rendering and inactive pane frames also consume this colour so
-    // they do not fall back to the much brighter Windows border palette.
-    internal static Color Border     => IsDark ? Color.FromArgb(105, 105, 105) : Color.FromArgb(190, 190, 190);
-    internal static Color Hover      => IsDark ? Color.FromArgb(62, 62, 62) : Color.FromArgb(224, 224, 224);
+    // Quiet structural edges are separate from the blue keyboard/focus cues.
+    internal static Color Border => _highContrast ? SystemColors.WindowText
+        : IsDark ? Color.FromArgb(54, 62, 73) : Color.FromArgb(195, 204, 215);
+    internal static Color Hover => _highContrast ? SystemColors.ControlLight
+        : IsDark ? Color.FromArgb(48, 57, 70) : Color.FromArgb(237, 240, 245);
     // Keep selected dark-menu rows behind their light glyphs and labels.
     internal static Color MenuHighlight => IsDark
-        ? Color.FromArgb(62, 62, 62)
-        : Color.FromArgb(229, 243, 255); // #e5f3ff
-    internal static Color MenuHighlightText => IsDark ? Text : Color.FromArgb(25, 25, 25);
-    internal static Color Pressed    => IsDark ? Color.FromArgb(76, 76, 76) : Color.FromArgb(207, 207, 207);
-    internal static Color Accent     => Color.FromArgb(0, 120, 212);
-    internal static Color ActivePaneIndicator => IsDark
-        ? Color.FromArgb(76, 175, 112) // #4CAF70
-        : Color.FromArgb(46, 139, 87); // #2E8B57
-    internal static Color ActiveTabBackground => Color.FromArgb(224, 255, 192);
-    internal static Color ActiveTabText => Color.FromArgb(25, 25, 25);
-    internal static Color ActiveSelection => Color.FromArgb(43, 136, 197); // #2B88C5
+        ? Color.FromArgb(48, 57, 70) : Color.FromArgb(237, 240, 245);
+    internal static Color MenuHighlightText => Text;
+    internal static Color Pressed => IsDark ? Color.FromArgb(59, 69, 83) : Color.FromArgb(224, 230, 238);
+    internal static Color Accent => _highContrast ? SystemColors.Highlight
+        : IsDark ? Color.FromArgb(40, 126, 192) : Color.FromArgb(0, 103, 184);
+    internal static Color ActivePaneIndicator => AccentText;
+    internal static Color ActiveTabBackground => _highContrast || IsDark
+        ? Window : Color.FromArgb(233, 243, 252);
+    internal static Color ActiveTabText => Text;
+    internal static Color ActiveSelection => _highContrast ? SystemColors.Highlight
+        : IsDark ? Color.FromArgb(32, 50, 65) : Color.FromArgb(210, 229, 246);
+    internal static Color ActiveSelectionText => _highContrast ? SystemColors.HighlightText : Text;
     internal static Color DetailsFolderIcon => IsDark
-        ? Color.FromArgb(166, 212, 247)
-        : Color.FromArgb(126, 189, 237);
+        ? Color.FromArgb(215, 183, 103) : Color.FromArgb(183, 137, 40);
     // The standard accent is intended primarily for filled controls.  Use a
     // lighter variant when it is rendered as foreground text on dark surfaces.
-    internal static Color AccentText => IsDark ? Color.FromArgb(96, 205, 255) : Accent;
-    internal static Color AccentHover => IsDark ? Color.FromArgb(48, 68, 84) : Color.FromArgb(222, 238, 250);
+    internal static Color AccentText => _highContrast ? SystemColors.Highlight
+        : IsDark ? Color.FromArgb(117, 185, 237) : Accent;
+    internal static Color AccentHover => Hover;
     // Selected items in a pane that does not own keyboard focus. Keep the
     // selection visible without competing with the active pane's indicator.
-    internal static Color InactiveSelection => IsDark
-        ? Color.FromArgb(65, 78, 91)
-        : Color.FromArgb(213, 222, 231);
+    internal static Color InactiveSelection => _highContrast ? SystemColors.Control
+        : IsDark ? Color.FromArgb(46, 54, 64) : Color.FromArgb(225, 231, 238);
     internal static Color InactiveSelectionText => Text;
-    internal static Color NavigationBorder => IsDark ? Border : Color.FromArgb(158, 158, 158);
+    internal static Color NavigationBorder => Border;
     internal static Color Filter     => IsDark ? Color.FromArgb(55, 49, 28) : Color.FromArgb(255, 252, 224);
     internal static Color Error      => IsDark ? Color.FromArgb(255, 112, 112) : Color.Crimson;
     internal static Color Warning    => IsDark ? Color.FromArgb(255, 190, 80) : Color.DarkOrange;

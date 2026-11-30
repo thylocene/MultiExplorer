@@ -5,6 +5,28 @@ namespace MultiExplorer.Tests;
 public sealed class PreviewLinkServerTests
 {
     [Fact]
+    public async Task RetiringAnUnusedLinkPreservesOtherPagesAndRejectsTheOldCapability()
+    {
+        await using var server = new PreviewLinkServer(_ => { });
+        const string activeTarget = "file:///C:/Documents/active.txt";
+        const string oldTarget = "file:///C:/Documents/old.txt";
+        string active = server.Register(activeTarget);
+        string old = server.Register(oldTarget);
+        server.Retain(new HashSet<string>(StringComparer.Ordinal) { activeTarget });
+        using var handler = new HttpClientHandler { UseProxy = false };
+        using var client = new HttpClient(handler);
+        using HttpResponseMessage retained = await client.GetAsync(active);
+        using HttpResponseMessage expired = await client.GetAsync(old);
+        Assert.Equal(HttpStatusCode.OK, retained.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, expired.StatusCode);
+        Assert.Equal(active, server.Register(activeTarget));
+        string replacement = server.Register(oldTarget);
+        Assert.NotEqual(old, replacement);
+        using HttpResponseMessage recreated = await client.GetAsync(replacement);
+        Assert.Equal(HttpStatusCode.OK, recreated.StatusCode);
+    }
+
+    [Fact]
     public async Task RegisteredClick_RoutesTheOriginalFileUriAndReturnsAnUncachedImage()
     {
         var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);

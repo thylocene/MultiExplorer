@@ -48,6 +48,8 @@ public sealed partial class PanelView : UserControl
 
     private static readonly SemaphoreSlim HelpFileGate = new(1, 1);
     private readonly FilePreviewController _filePreviewController;
+    private readonly ViewerShutdownCoordinator? _viewerShutdown;
+    private FilePreviewController? _helpViewerController;
 
     private enum ViewMenuGlyph
     {
@@ -63,7 +65,7 @@ public sealed partial class PanelView : UserControl
 
     // The shell paints active and inactive selections in similar blue shades.
     // Use the shared divider edge as a focused-pane indicator instead of a full frame.
-    private const int FocusBorderThickness = 5;
+    private const int FocusBorderThickness = 2;
     internal const int PreviewSplitterWidth = PreviewSplitterBar.BarWidth;
     private const int MinimumPreviewPaneWidth = 160;
     private const int MinimumFileViewWidth = 240;
@@ -102,6 +104,11 @@ public sealed partial class PanelView : UserControl
     private bool _managedDetailsOverlaySuppressed;
     private bool _fitColumnContents;
     private string _managedDetailsPath = string.Empty;
+    private ExplorerHost? _managedSelectionOwner;
+    private Rectangle _lastManagedFileViewBounds;
+    private ExplorerHost? _lastManagedFileViewHost;
+    private Size _lastManagedHostSize;
+    private bool _lastManagedNavigationVisible;
     private IReadOnlyList<ManagedDetailsListView.ColumnDefinition>
         _localManagedColumns = [];
     private IReadOnlyList<string> _localManagedColumnOrder = [];
@@ -119,6 +126,14 @@ public sealed partial class PanelView : UserControl
     private readonly ProgressBar _initialLoadingProgress;
     private string? _pendingInitialNavigation;
     internal bool IsInitialLoading { get; private set; }
+    internal string InitialLoadingStatus => ActiveHost is { } host
+        ? $"path='{host.GetCurrentPathForPolling()}'; "
+            + $"browserDeferred={_initialBrowserLaunchDeferred}; "
+            + $"navigationReady={_initialBrowserNavigationReady}; "
+            + $"contentReady={_initialBrowserReadyRaised}; "
+            + $"managedDetailsCompleted={_managedDetailsListView.HasCompletedLoad(host.GetCurrentPathForPolling())}; "
+            + $"network={host.NetworkStatus}"
+        : "no active host";
     internal ExplorerContentLayout StartupContentLayout { get; set; } = new();
 
     /// <summary>Raised when the user clicks the Mirror button; payload is the current folder path.</summary>
@@ -151,6 +166,7 @@ public sealed partial class PanelView : UserControl
     /// <summary>Raised when the user opens the unified Settings form.</summary>
     public event EventHandler? SettingsRequested;
     public event EventHandler? FileSearchRequested;
+    internal event EventHandler? KeyboardShortcutsRequested;
     internal event EventHandler<ShellHistoryAction>? HistoryRequested;
     private ShellHistoryState _historyState = ShellHistoryState.Unavailable;
 
@@ -229,6 +245,12 @@ public sealed partial class PanelView : UserControl
     private string[]? _selectionPaths;
     private int    _active         = -1;
     private string _lastActivePath = "";
+    
+    // Tab bar caching to eliminate allocations during polling (Issue #1)
+    private readonly List<string> _tabPathsBuffer = new();
+    private readonly List<string> _tabLabelsBuffer = new();
+    private List<string>? _lastSetTabPaths;
+    private List<string>? _lastSetTabLabels;
     private readonly IFileRenameService _fileRenameService;
     private readonly CancellationTokenSource _renameLifetime = new();
     private (string FolderPath, string ItemPath)? _pendingParentNavigationSelection;
@@ -239,6 +261,7 @@ public sealed partial class PanelView : UserControl
     internal event EventHandler? FocusReceived;
     internal event EventHandler<bool>? PaneFocusRequested;
     internal event EventHandler? EqualizePanesRequested;
+    internal event EventHandler? NavigationPanesToggleRequested;
     internal event EventHandler<OpenInFileExplorerRequestedEventArgs>?
         OpenInFileExplorerRequested;
 
@@ -252,9 +275,14 @@ public sealed partial class PanelView : UserControl
 
     internal PanelView(ArchiveCreationPreferences? archivePreferences, IArchiveCreationService? archiveCreationService = null,
         IFileRenameService? renameService = null, FilePreviewController? filePreviewController = null,
-        IOfficeDocumentRenderer? officeRenderer = null, ViewerShutdownCoordinator? viewerShutdown = null)
+        IOfficeDocumentRenderer? officeRenderer = null, ViewerShutdownCoordinator? viewerShutdown = null,
+        IBuiltInFileViewer? helpViewer = null)
     {
-        _filePreviewController = filePreviewController ?? new FilePreviewController(officeRenderer: officeRenderer, viewerShutdown: viewerShutdown);
+        _filePreviewController = filePreviewController ?? new FilePreviewController(officeRenderer: officeRenderer,
+            viewerShutdown: viewerShutdown, allowMultipleViewerWindows: () => ExplorerHost.AllowMultipleViewerWindows);
+        _viewerShutdown = viewerShutdown;
+        _helpViewerController = helpViewer is null ? null
+            : new FilePreviewController(builtInViewer: helpViewer, viewerShutdown: viewerShutdown);
         _fileRenameService = renameService ?? new FileRenameService(new RenameDialogInteraction(this),
             static (_, _, _) => Task.FromResult(false));
         _archivePreferences = archivePreferences;
@@ -768,18 +796,24 @@ public sealed partial class PanelView : UserControl
         if (_hasFocusIndicator == hasFocus) return;
 
         _hasFocusIndicator = hasFocus;
+        _tabBar.SetPaneFocus(hasFocus);
+        _pathBar.SetPaneFocus(hasFocus);
         _managedDetailsListView.SetInputFocus(hasFocus);
         ActiveArchive?.SetInputFocus(hasFocus);
         _filterListView.Invalidate();
         Invalidate();
     }
 
-    private Padding GetFocusBorderPadding() => _focusBorderEdge switch
+    private Padding GetFocusBorderPadding()
     {
-        PaneDividerEdge.Left => new Padding(FocusBorderThickness, 0, 0, 0),
-        PaneDividerEdge.Right => new Padding(0, 0, FocusBorderThickness, 0),
-        _ => throw new ArgumentOutOfRangeException(nameof(_focusBorderEdge)),
-    };
+        int thickness = LogicalToDeviceUnits(FocusBorderThickness);
+        return _focusBorderEdge switch
+        {
+            PaneDividerEdge.Left => new Padding(thickness, 0, 0, 0),
+            PaneDividerEdge.Right => new Padding(0, 0, thickness, 0),
+            _ => throw new ArgumentOutOfRangeException(nameof(_focusBorderEdge)),
+        };
+    }
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {
@@ -808,6 +842,7 @@ public sealed partial class PanelView : UserControl
         if (disposing)
         {
             _filePreviewController.Dispose();
+            _helpViewerController?.Dispose();
             if (!_renameLifetime.IsCancellationRequested) _renameLifetime.Cancel();
             _renameLifetime.Dispose();
             _folderDropCancellation?.Cancel();
@@ -1060,6 +1095,9 @@ public sealed partial class PanelView : UserControl
         return results.All(static succeeded => succeeded);
     }
 
+    internal Task PaintAfterTrayRestoreAsync(CancellationToken cancellationToken) =>
+        Task.WhenAll(_hosts.Select(host => host.PaintAfterTrayRestoreAsync(cancellationToken)));
+
     internal async Task RestoreActiveNavigationPaneAsync(
         CancellationToken cancellationToken = default)
     {
@@ -1158,11 +1196,16 @@ public sealed partial class PanelView : UserControl
             }
             CloseArchive(host, refresh: false);
         }
-        // Native input and navigation callbacks refresh network selections.
-        // Re-reading Shell item attributes on an idle timer can show Windows'
-        // busy cursor while network providers resolve those attributes.
-        if (host.NetworkStatus == NetworkPathStatus.NotNetwork)
+        
+        // Issue #3: Only refresh selection on local paths; skip network entirely.
+        // Shell attribute queries on network paths can cause 1-5 second UI stalls.
+        // Network paths rely on navigation callbacks instead.
+        NetworkPathStatus netStatus = host.NetworkStatus;
+        if (netStatus == NetworkPathStatus.NotNetwork)
+        {
             host.RequestSelectionSnapshotRefreshIfDue();
+        }
+        
         string p = host.GetCurrentPathForPolling();
         _pathBar.SetPath(p);
         _tabBar.UpdateLabel(_active, FolderLabel(p), p);
@@ -1299,6 +1342,7 @@ public sealed partial class PanelView : UserControl
         host.FilterBackspaceTyped += OnFilterBackspaceTyped;
         host.FilterEscapePressed += OnHostFilterEscapePressed;
         host.ApplicationShortcutRequested += OnHostApplicationShortcutRequested;
+        host.NavigationPreparing += OnHostNavigationPreparing;
         host.ShellMouseDown += OnHostShellMouseDown;
         host.ShellFocused += OnHostShellFocused;
         host.TabNavigationRequested += OnHostTabNavigationRequested;
@@ -1327,6 +1371,7 @@ public sealed partial class PanelView : UserControl
         host.FilterBackspaceTyped -= OnFilterBackspaceTyped;
         host.FilterEscapePressed -= OnHostFilterEscapePressed;
         host.ApplicationShortcutRequested -= OnHostApplicationShortcutRequested;
+        host.NavigationPreparing -= OnHostNavigationPreparing;
         host.ShellMouseDown -= OnHostShellMouseDown;
         host.ShellFocused -= OnHostShellFocused;
         host.TabNavigationRequested -= OnHostTabNavigationRequested;
@@ -1357,6 +1402,12 @@ public sealed partial class PanelView : UserControl
 
     private void OnHostApplicationShortcutRequested(object? sender, CommandBar.Cmd command) =>
         ExecuteCommand(command);
+
+    private void OnHostNavigationPreparing(object? sender, string path)
+    {
+        if (ReferenceEquals(sender, ActiveHost) && !_managedDetailsOverlaySuppressed && !IsBrowsingArchive)
+            _managedDetailsListView.PrepareNavigation(path);
+    }
 
     private void OnHostShellMouseDown(object? sender, EventArgs e)
     {
@@ -1429,8 +1480,7 @@ public sealed partial class PanelView : UserControl
     {
         bool active = sender is ExplorerHost navigationHost
             && ReferenceEquals(navigationHost, ActiveHost);
-        bool exists = Directory.Exists(e.Path);
-        if (!active || !exists || sender is not ExplorerHost host)
+        if (!active || !Path.IsPathFullyQualified(e.Path) || sender is not ExplorerHost host)
             return;
 
         ShowShellContextMenu([e.Path], host,
@@ -1468,15 +1518,15 @@ public sealed partial class PanelView : UserControl
             return;
 
         _managedDetailsOverlaySuppressed = state.ViewMode != 4;
-        PositionManagedDetailsView();
         if (!_managedDetailsOverlaySuppressed)
             RefreshManagedDetailsView(force: true);
+        PositionManagedDetailsView();
     }
 
     private void OnHostInitialNavigationCompleted(object? sender, EventArgs e)
     {
-        if (!ReferenceEquals(sender, ActiveHost)
-            || sender is not ExplorerHost host)
+        if (IsDisposed || Disposing || !ReferenceEquals(sender, ActiveHost)
+            || sender is not ExplorerHost host || host.IsDisposed || host.Disposing)
             return;
 
         InitialNativeNavigationCompleted?.Invoke(this, EventArgs.Empty);
@@ -1574,6 +1624,11 @@ public sealed partial class PanelView : UserControl
 
     internal Task WaitForBrowserWindowsDetachedAsync() =>
         Task.WhenAll(_hosts.ToArray().Select(static host => host.BrowserWindowDetached));
+
+    internal void CancelDisposalPreparation()
+    {
+        foreach (ExplorerHost host in _hosts.ToArray()) host.CancelDisposalPreparation();
+    }
 
     private void ActivateAfterTabRemoved(int index)
     {
@@ -1829,10 +1884,48 @@ public sealed partial class PanelView : UserControl
 
     private void RefreshTabBar()
     {
-        var paths  = _hosts.Select(h => h.GetCurrentPath()).ToList();
-        var labels = _hosts.Select(host => _archives.TryGetValue(host, out ArchiveSession? session)
-            ? Path.GetFileName(session.View.ArchivePath) : FolderLabel(host.GetCurrentPath())).ToList();
-        _tabBar.SetTabs(labels, paths, _active);
+        // Reuse buffers to eliminate allocations on every polling cycle (Issue #1)
+        _tabPathsBuffer.Clear();
+        _tabLabelsBuffer.Clear();
+
+        for (int i = 0; i < _hosts.Count; i++)
+        {
+            var host = _hosts[i];
+            string newPath = host.GetCurrentPath();
+            _tabPathsBuffer.Add(newPath);
+
+            string newLabel = _archives.TryGetValue(host, out ArchiveSession? session)
+                ? Path.GetFileName(session.View.ArchivePath)
+                : FolderLabel(newPath);
+            _tabLabelsBuffer.Add(newLabel);
+        }
+
+        // Only call SetTabs if paths or labels have changed
+        bool changed = _lastSetTabPaths?.Count != _tabPathsBuffer.Count
+            || _lastSetTabLabels?.Count != _tabLabelsBuffer.Count;
+        
+        if (!changed && _lastSetTabPaths is not null)
+        {
+            for (int i = 0; i < _tabPathsBuffer.Count; i++)
+            {
+                if (!string.Equals(_lastSetTabPaths[i], _tabPathsBuffer[i], 
+                    StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(_lastSetTabLabels![i], _tabLabelsBuffer[i], 
+                    StringComparison.Ordinal))
+                {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        if (changed)
+        {
+            _tabBar.SetTabs(_tabLabelsBuffer, _tabPathsBuffer, _active);
+            // Cache the values for next comparison
+            _lastSetTabPaths = new List<string>(_tabPathsBuffer);
+            _lastSetTabLabels = new List<string>(_tabLabelsBuffer);
+        }
     }
 
     private void ResizeAllHosts()
@@ -2064,6 +2157,8 @@ public sealed partial class PanelView : UserControl
 
     private void PositionManagedDetailsView()
     {
+        _managedSelectionOwner?.SetManagedFileListActive(false);
+        _managedSelectionOwner = null;
         // Navigation-pane changes also alter which native controls are reachable.
         UpdateKeyboardTabStops();
         ExplorerHost? host = ActiveHost;
@@ -2075,9 +2170,11 @@ public sealed partial class PanelView : UserControl
             || (isNetworkPath
                 ? NetworkPathAvailability.IsUncServerRoot(path)
                     || host.NetworkStatus != NetworkPathStatus.Available
-                    || !_managedDetailsListView.HasLoadedDirectory(path)
-                : !Directory.Exists(path)
-                    || !_managedDetailsListView.HasLoadedDirectory(path)))
+                    || (!_managedDetailsListView.HasLoadedDirectory(path)
+                        && !_managedDetailsListView.HasNavigationPresentation(path))
+                : !Path.IsPathFullyQualified(path)
+                    || (!_managedDetailsListView.HasLoadedDirectory(path)
+                        && !_managedDetailsListView.HasNavigationPresentation(path))))
         {
             _managedDetailsListView.Visible = false;
             UpdateInitialFileListPresentation();
@@ -2095,6 +2192,8 @@ public sealed partial class PanelView : UserControl
         Point overlayLocation = _hostContainer.PointToClient(screenLocation);
         _managedDetailsListView.Bounds = new Rectangle(overlayLocation, nativeBounds.Size);
         _managedDetailsListView.Visible = true;
+        host.SetManagedFileListActive(true);
+        _managedSelectionOwner = host;
         EnsureOverlayAboveHost(_managedDetailsListView, host);
         UpdateInitialFileListPresentation();
     }
@@ -2125,9 +2224,21 @@ public sealed partial class PanelView : UserControl
     {
         if (host.TryGetResponsiveFileViewBounds(out bounds))
         {
+            _lastManagedFileViewBounds = bounds;
+            _lastManagedFileViewHost = host;
+            _lastManagedHostSize = host.ClientSize;
+            _lastManagedNavigationVisible = host.IsNavPaneVisible;
             if (host.IsNavPaneVisible && bounds.Left > 0)
                 StartupContentLayout = ExplorerContentLayout.FromFileViewBounds(bounds, host.DeviceDpi);
             return true;
+        }
+
+        if (_managedDetailsListView.HasNavigationPresentation(host.GetCurrentPathForPolling())
+            && ReferenceEquals(host, _lastManagedFileViewHost) && host.ClientSize == _lastManagedHostSize
+            && host.IsNavPaneVisible == _lastManagedNavigationVisible)
+        {
+            bounds = _lastManagedFileViewBounds;
+            return bounds.Width > 0 && bounds.Height > 0;
         }
 
         if (!IsInitialLoading || ExplorerHost.IsNetworkPath(host.GetCurrentPathForPolling()))
@@ -2175,7 +2286,7 @@ public sealed partial class PanelView : UserControl
             _managedDetailsListView.CancelDirectoryLoad();
             return;
         }
-        if (!isNetworkPath && !Directory.Exists(path))
+        if (!isNetworkPath && !Path.IsPathFullyQualified(path))
         {
             ++_networkManagedColumnsGeneration;
             _managedDetailsPath = string.Empty;
@@ -2407,6 +2518,7 @@ public sealed partial class PanelView : UserControl
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
         base.OnDpiChangedAfterParent(e);
+        Padding = GetFocusBorderPadding();
         ScaleFilterControls();
         UpdateFilterIconSize();
         _explorerCommandBand.ApplyDpi(DeviceDpi);
@@ -2812,7 +2924,7 @@ public sealed partial class PanelView : UserControl
 
         Color background = GetFilterItemBackColor(item);
         Color text = item.Selected && _hasFocusIndicator
-            ? Color.White
+            ? ThemeManager.ActiveSelectionText
             : item.Selected ? ThemeManager.InactiveSelectionText
                 : ThemeManager.FileItemText(item.Index >= 0 && item.Index < _filterItems.Count
                     ? _filterItems[item.Index].Attributes : FileAttributes.Normal);
@@ -4830,16 +4942,30 @@ public sealed partial class PanelView : UserControl
             .Where(static column => column.PropertyKey is not null).ToArray();
         var displayCache = new ManagedDetailsListView.RowDisplayValueCache();
 
-        foreach (DirectorySnapshotItem child in snapshot.Items
-                     .Where(item => showHiddenItems || (item.Attributes & FileAttributes.Hidden) == 0)
-                     .Where(item => item.Name.Contains(filterText, comparison))
-                     .OrderBy(static item => item.IsDirectory ? 0 : 1)
-                     .ThenBy(static item => item.Name,
-                         StringComparer.OrdinalIgnoreCase))
+        // Issue #4: Single-pass filtering instead of chained .Where().OrderBy().ToArray()
+        // to reduce allocations on every keystroke and folder load
+        foreach (DirectorySnapshotItem child in snapshot.Items)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            
+            // Skip hidden items if needed
+            if (!showHiddenItems && (child.Attributes & FileAttributes.Hidden) != 0)
+                continue;
+            
+            // Skip items that don't match the filter
+            if (!child.Name.Contains(filterText, comparison))
+                continue;
+            
             items.Add(CreateFilterItem(child, columns, propertyColumns, displayCache));
         }
+
+        // Sort in-place: directories first, then by name
+        items.Sort((a, b) =>
+        {
+            int dirCmp = (a.IsDirectory ? 0 : 1).CompareTo(b.IsDirectory ? 0 : 1);
+            if (dirCmp != 0) return dirCmp;
+            return StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+        });
 
         return items;
     }
@@ -4945,8 +5071,7 @@ public sealed partial class PanelView : UserControl
                 string[] paths = GetSelectedPaths(host!);
                 int itemCount = _filterListView.Visible
                     ? _filterListView.VirtualListSize
-                    : _managedDetailsListView.VirtualMode
-                        ? _managedDetailsListView.VirtualListSize : _managedDetailsListView.Items.Count;
+                    : _managedDetailsListView.FileItemCount;
                 fileListSelection = new(path, itemCount, paths.Length, paths, SelectionCapabilities.All);
             }
             else
@@ -5085,6 +5210,11 @@ public sealed partial class PanelView : UserControl
             FileSearchRequested?.Invoke(this, EventArgs.Empty);
             return;
         }
+        if (cmd == CommandBar.Cmd.KeyboardShortcuts)
+        {
+            KeyboardShortcutsRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         if (cmd is CommandBar.Cmd.FocusLeftPane or CommandBar.Cmd.FocusRightPane)
         {
             PaneFocusRequested?.Invoke(this, cmd == CommandBar.Cmd.FocusLeftPane);
@@ -5093,6 +5223,11 @@ public sealed partial class PanelView : UserControl
         if (cmd == CommandBar.Cmd.EqualizePanes)
         {
             EqualizePanesRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+        if (cmd == CommandBar.Cmd.ToggleNavigationPanes)
+        {
+            NavigationPanesToggleRequested?.Invoke(this, EventArgs.Empty);
             return;
         }
         if (IsInitialLoading && cmd is not (CommandBar.Cmd.Exit
@@ -5238,6 +5373,8 @@ public sealed partial class PanelView : UserControl
 
             // Show submenu
             case CommandBar.Cmd.ShowNavPane:
+                if (FindForm() is { } form && (!form.Visible || !form.Enabled))
+                    break;
                 host?.ToggleNavPane();
                 UpdateCommandBarToggles();
                 break;
@@ -5342,12 +5479,17 @@ public sealed partial class PanelView : UserControl
 
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = helpPath, UseShellExecute = true });
+            _helpViewerController ??= new FilePreviewController(viewerShutdown: _viewerShutdown);
+            await _helpViewerController.ToggleAsync(this, FileViewerMode.BuiltIn, helpPath, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex)
         {
             AppLog.Warn(ex, nameof(OpenHelpPageAsync),
-                "Could not open the MultiExplorer help page.");
+                "Could not display the MultiExplorer help page.");
             ShowHelpUnavailable();
         }
     }
@@ -5429,9 +5571,8 @@ public sealed partial class PanelView : UserControl
     {
         MessageBox.Show(
             this,
-            "MultiExplorer could not open its help page. The installed help file is " +
-            "missing and the built-in recovery copy could not be restored.\n\n" +
-            "Repair or reinstall MultiExplorer to restore help.",
+            "MultiExplorer could not display its help page. Check the application log " +
+            "for details.",
             "Help unavailable",
             MessageBoxButtons.OK,
             MessageBoxIcon.Warning);

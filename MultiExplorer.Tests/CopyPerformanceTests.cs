@@ -9,10 +9,11 @@ namespace MultiExplorer.Tests;
 [Collection("OperationManager")]
 public sealed class CopyPerformanceTests(ITestOutputHelper output)
 {
-    [Fact]
+    [OptionalFact("MULTIEXPLORER_COPY_DIRECTORY_BENCHMARK=1")]
+    [Trait("Category", "Performance")]
     public async Task FolderHeavyCopyBenchmarkAsync()
     {
-        if (Environment.GetEnvironmentVariable("MULTIEXPLORER_COPY_DIRECTORY_BENCHMARK") != "1") return;
+        OptionalTestEnvironment.Require("MULTIEXPLORER_COPY_DIRECTORY_BENCHMARK", "1");
         string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
             "MultiExplorer.FolderCopyPerformance.Tests", Guid.NewGuid().ToString("N"))).FullName;
         string? previousStore = Environment.GetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable);
@@ -58,12 +59,13 @@ public sealed class CopyPerformanceTests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
+    [OptionalFact("MULTIEXPLORER_COPY_BENCHMARK=1")]
+    [Trait("Category", "Performance")]
     public async Task LocalCopyBenchmarkAsync()
     {
         // Opt in: timing depends on the disk, cache and antivirus. Keep this out
         // of routine test runs and never enforce a machine-dependent threshold.
-        if (Environment.GetEnvironmentVariable("MULTIEXPLORER_COPY_BENCHMARK") != "1") return;
+        OptionalTestEnvironment.Require("MULTIEXPLORER_COPY_BENCHMARK", "1");
         bool fast = Environment.GetEnvironmentVariable("MULTIEXPLORER_COPY_ENGINE") == "fast";
         output.WriteLine(fast ? "Fast local copy engine" : "Windows Shell copy engine");
         string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
@@ -123,10 +125,11 @@ public sealed class CopyPerformanceTests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
+    [OptionalFact("MULTIEXPLORER_COMPRESSED_COPY_BENCHMARK=1", "MULTIEXPLORER_COPY_BENCHMARK_REPORT")]
+    [Trait("Category", "Performance")]
     public async Task CompressedDestinationBenchmarkAsync()
     {
-        if (Environment.GetEnvironmentVariable("MULTIEXPLORER_COMPRESSED_COPY_BENCHMARK") != "1") return;
+        OptionalTestEnvironment.Require("MULTIEXPLORER_COMPRESSED_COPY_BENCHMARK", "1");
         string reportDirectory = Environment.GetEnvironmentVariable("MULTIEXPLORER_COPY_BENCHMARK_REPORT")
             ?? throw new InvalidOperationException("A local temporary report directory is required.");
         string temporary = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));

@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 namespace MultiExplorer;
 
-public sealed partial class PathBar : UserControl
+public sealed partial class PathBar : UserControl, ISmoothWheelTarget
 {
     internal const int MaxHistoryEntries = 15;
     private const TextFormatFlags MeasureTextFlags = TextFormatFlags.NoPadding
@@ -34,11 +34,11 @@ public sealed partial class PathBar : UserControl
             ? "Segoe Fluent Icons"
             : "Segoe MDL2 Assets";
 
-    private readonly TextBox _editor;
-    private readonly Button  _historyButton;
-    private readonly Font    _font;
-    private readonly Font    _editorFont;
-    private readonly Font    _glyphFont;
+    private TextBox _editor = null!;
+    private RoundedButton _historyButton = null!;
+    private Font _font = null!;
+    private Font _editorFont = null!;
+    private Font _glyphFont = null!;
     private readonly ToolTip _toolTip = new();
     private readonly List<string> _history = new();
     private HistoryPopup? _historyPopup;
@@ -50,6 +50,7 @@ public sealed partial class PathBar : UserControl
 
     private bool      _editing;
     private bool      _editorFocused;
+    private bool      _hasPaneFocus;
     private bool      _autoCompleteInitialized;
     private string    _path       = "";
     private int       _hovered    = -1;
@@ -93,6 +94,7 @@ public sealed partial class PathBar : UserControl
 
     public void SetPath(string path)
     {
+        _wheelAnimation?.Stop();
         if (string.IsNullOrWhiteSpace(path) || path == _path) return;
         AddToHistory(path);
         CloseFolderPopup();
@@ -133,60 +135,9 @@ public sealed partial class PathBar : UserControl
         ArgumentNullException.ThrowIfNull(thisPcSource);
         _folderSource = folderSource;
         _thisPcSource = thisPcSource;
-        AccessibleName = "Address bar";
-        TabStop = true;
-        _font       = new Font("Segoe UI Semibold", 10f);
-        _editorFont = new Font("Segoe UI", 10f, FontStyle.Regular);
-        _glyphFont  = new Font(IconFont, 11f, FontStyle.Regular);
-        Font = _font;
-        AutoScaleDimensions = new SizeF(96F, 96F);
-        AutoScaleMode = AutoScaleMode.Dpi;
-
-        Height      = LogicalToDeviceUnits(32);
-        BackColor   = ThemeManager.NavigationSurface;
-        BorderStyle = BorderStyle.None;
         SetStyle(ControlStyles.OptimizedDoubleBuffer |
                  ControlStyles.AllPaintingInWmPaint  |
                  ControlStyles.ResizeRedraw, true);
-
-        _editor = new TextBox
-        {
-            AccessibleName     = "Folder address",
-            TabIndex           = 0,
-            Font               = _editorFont,
-            BorderStyle        = BorderStyle.None,
-            BackColor          = ThemeManager.NavigationSurface,
-            ForeColor          = ThemeManager.Text,
-            Visible            = false,
-        };
-        _editor.KeyDown   += OnEditorKeyDown;
-        _editor.GotFocus  += (_, _) => { _editorFocused = true;  Invalidate(); };
-        _editor.LostFocus += (_, _) =>
-        {
-            _editorFocused = false;
-            EndEditAfterFocusLeaves();
-        };
-
-        _historyButton = new Button
-        {
-            Text      = "×",
-            Font      = new Font("Segoe UI", 13f, FontStyle.Regular),
-            FlatStyle = FlatStyle.Flat,
-            TabStop   = true,
-            TabIndex  = 1,
-            Visible   = false,
-            BackColor = ThemeManager.NavigationSurface,
-            ForeColor = ThemeManager.MutedText,
-            Cursor    = Cursors.Hand,
-            AccessibleName = "Clear address",
-        };
-        _historyButton.FlatAppearance.BorderSize = 0;
-        _historyButton.FlatAppearance.MouseOverBackColor = ThemeManager.AccentHover;
-        _historyButton.FlatAppearance.MouseDownBackColor = ThemeManager.AccentHover;
-        _historyButton.Click += (_, _) => ClearEditor();
-
-        Controls.Add(_editor);
-        Controls.Add(_historyButton);
         InitializeComponent();
     }
 
@@ -194,13 +145,13 @@ public sealed partial class PathBar : UserControl
     {
         if (disposing)
         {
+            _wheelAnimation?.Dispose();
             _historyPopup?.Dispose();
             _folderPopup?.Dispose();
             _font.Dispose();
             _editorFont.Dispose();
             _glyphFont.Dispose();
             _toolTip.Dispose();
-            _historyButton.Font?.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -302,10 +253,25 @@ public sealed partial class PathBar : UserControl
         base.OnPaint(e);
         var g = e.Graphics;
 
-        using (var pen = new Pen((ContainsFocus || (_editing && _editorFocused))
-            ? ThemeManager.Accent
-            : ThemeManager.NavigationBorder))
-            g.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+        bool focused = _hasPaneFocus || ContainsFocus || (_editing && _editorFocused);
+        SmoothingMode previousMode = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (GraphicsPath outline = MakeRoundRect(
+            new Rectangle(0, 0, Math.Max(1, ClientSize.Width - 1), Math.Max(1, ClientSize.Height - 1)),
+            LogicalToDeviceUnits(6)))
+        using (var pen = new Pen(SystemInformation.HighContrast && focused
+            ? ThemeManager.ActivePaneIndicator : ThemeManager.NavigationBorder))
+            g.DrawPath(pen, outline);
+        if (focused)
+        {
+            int inset = LogicalToDeviceUnits(6);
+            int thickness = LogicalToDeviceUnits(2);
+            g.SmoothingMode = SmoothingMode.None;
+            using var accent = new SolidBrush(ThemeManager.ActivePaneIndicator);
+            g.FillRectangle(accent, inset, Height - thickness - 1,
+                Math.Max(1, Width - inset * 2), thickness);
+        }
+        g.SmoothingMode = previousMode;
 
         _binHit = Rectangle.Empty;
         _thisPcHit = _thisPcSeparatorHit = Rectangle.Empty;
@@ -561,6 +527,7 @@ public sealed partial class PathBar : UserControl
 
     private void ScrollBreadcrumbs(int distance)
     {
+        if (!_applyingWheelAnimation) _wheelAnimation?.Stop();
         if (_editing || _breadcrumbViewport.Width <= 0) return;
         int offset = Math.Clamp(_scrollOffset + distance, 0,
             Math.Max(0, _totalBreadcrumbWidth - _breadcrumbViewport.Width));
@@ -633,11 +600,11 @@ public sealed partial class PathBar : UserControl
 
     public void ApplyTheme()
     {
-        BackColor = ThemeManager.NavigationSurface;
+        BackColor = ThemeManager.Window;
         ForeColor = ThemeManager.Text;
-        _editor.BackColor = ThemeManager.NavigationSurface;
+        _editor.BackColor = ThemeManager.Window;
         _editor.ForeColor = ThemeManager.Text;
-        _historyButton.BackColor = ThemeManager.NavigationSurface;
+        _historyButton.BackColor = ThemeManager.Window;
         _historyButton.ForeColor = ThemeManager.MutedText;
         _historyButton.FlatAppearance.MouseOverBackColor = ThemeManager.AccentHover;
         _historyButton.FlatAppearance.MouseDownBackColor = ThemeManager.AccentHover;
@@ -645,6 +612,32 @@ public sealed partial class PathBar : UserControl
         _folderPopup?.ApplyTheme();
         Invalidate(true);
     }
+
+    internal void SetPaneFocus(bool hasFocus)
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke((MethodInvoker)(() => SetPaneFocus(hasFocus)));
+            return;
+        }
+        if (_hasPaneFocus == hasFocus) return;
+        _hasPaneFocus = hasFocus;
+        Invalidate();
+    }
+
+    private void OnEditorGotFocus(object? sender, EventArgs e)
+    {
+        _editorFocused = true;
+        Invalidate();
+    }
+
+    private void OnEditorLostFocus(object? sender, EventArgs e)
+    {
+        _editorFocused = false;
+        EndEditAfterFocusLeaves();
+    }
+
+    private void OnClearAddressClick(object? sender, EventArgs e) => ClearEditor();
 
     private static GraphicsPath MakeRoundRect(Rectangle r, int radius)
     {

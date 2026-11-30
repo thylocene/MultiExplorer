@@ -153,6 +153,8 @@ internal sealed partial class ManagedDetailsListView
 
     private void TearDownDirect3DOverlay()
     {
+        FinishNavigationPresentation();
+        ResetSmoothWheel();
         _direct3DInitGeneration++;
         _direct3DViewportRefreshPending = false;
         Direct3DOverlay? overlay = _direct3DOverlay;
@@ -249,6 +251,7 @@ internal sealed partial class ManagedDetailsListView
     /// </summary>
     internal Direct3DScene? BuildDirect3DScene(Rectangle surfaceBounds)
     {
+        if (_navigationFrameLoading && _navigationScene is { } held) return held;
         if (!IsHandleCreated || Columns.Count == 0
             || Columns.Count != _visibleColumns.Count)
         {
@@ -269,7 +272,7 @@ internal sealed partial class ManagedDetailsListView
             if (rowHeight > 0)
             {
                 BuildVisibleRowScenes(
-                    surfaceBounds, topIndex, itemCount, rowRect.Top, rowHeight, rows);
+                    surfaceBounds, topIndex, itemCount, rowRect.Top - (float)_smoothPixelOffset, rowHeight, rows);
             }
         }
 
@@ -290,7 +293,7 @@ internal sealed partial class ManagedDetailsListView
         Rectangle surfaceBounds,
         int topIndex,
         int itemCount,
-        int firstRowTop,
+        float firstRowTop,
         float rowHeight,
         List<Direct3DRowScene> rows)
     {
@@ -325,7 +328,7 @@ internal sealed partial class ManagedDetailsListView
                     : ThemeManager.Window;
             Color foreground = !isSelected
                 ? ThemeManager.FileItemText(entry.Attributes)
-                : _hasInputFocus ? Color.White : ThemeManager.InactiveSelectionText;
+                : _hasInputFocus ? ThemeManager.ActiveSelectionText : ThemeManager.InactiveSelectionText;
 
             int contentLeft = columnBounds[0].Left;
             bool hasCheckbox = CheckBoxes;
@@ -468,7 +471,8 @@ internal sealed partial class ManagedDetailsListView
                     _renderer.Resize(pixelSize.Width, pixelSize.Height, _owner.DeviceDpi);
                     _renderedPixelSize = pixelSize;
                 }
-                _renderer.Render(scene);
+                _renderer.Render(scene, _owner._navigationFrameLoading ? null : _owner._navigationScene,
+                    _owner._navigationReveal);
             }
             catch (SharpGen.Runtime.SharpGenException ex)
             {

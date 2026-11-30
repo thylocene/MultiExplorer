@@ -1,0 +1,24 @@
+{
+  "version": "1.8.160",
+  "configuration": "Debug",
+  "date": "2026-11-20",
+  "application": "C:\\Projects\\MultiExplorer\\bin\\Debug\\net8.0-windows10.0.18362.0\\MultiExplorer.exe",
+  "applicationSha256": "90086F85026285D89BED10CCE1384758B8254E03C6B9C49F0A60CFA288FFD120",
+  "change": "Light-mode navigation, file views, headers and surrounding surfaces share one white canvas. Existing dark colours and interaction feedback are preserved.",
+  "validation": {
+    "buildWarnings": 0,
+    "buildErrors": 0,
+    "focusedTestsPassed": 16,
+    "focusedTestsFailed": 0,
+    "testClasses": [
+      "CommandBarOverflowThemeTests",
+      "ExplorerStartupThemeTests",
+      "FluentPolishRenderingTests",
+      "ThemeManagerTests.ActiveTabPalette"
+    ],
+    "testResults": "C:\\Users\\piscda\\AppData\\Local\\Temp\\MultiExplorer.LightCanvas.banzvyzv.3tw\\results\\light-canvas-1.8.160.trx",
+    "visualReview": "Light and dark pane-control captures reviewed; focus/layout checks use simulated 100%, 150%, 200% and 250% scaling.",
+    "limits": "Focused regression coverage; complete-window visual acceptance and physical monitor DPI transitions remain manual."
+  },
+  "installerBuilt": false
+}

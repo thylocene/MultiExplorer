@@ -133,7 +133,7 @@ public sealed class FileOperationRefreshTests
                     {
                         Id = request.Id, Kind = request.Kind, Status = FileOperationStatus.Completed, CompletedItems = 1,
                     });
-                    Invoke(manager, "RefreshStates");
+                    await manager.RefreshStatesAsync();
                     DirectorySnapshot afterSource = await DirectorySnapshotCache.GetAsync(source);
                     DirectorySnapshot afterDestination = await DirectorySnapshotCache.GetAsync(destination);
                     Assert.Equal(sourceChanges, !ReferenceEquals(beforeSource, afterSource));

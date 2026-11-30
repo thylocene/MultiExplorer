@@ -1,0 +1,29 @@
+{
+  "Version": "1.8.155",
+  "Executable": "C:\\Projects\\MultiExplorer\\bin\\Debug\\net8.0-windows10.0.18362.0\\MultiExplorer.exe",
+  "ApplicationSHA256": "DE58C1666FD52659329BCE35CFE357CB85E929A67307EC6180CA3424356C1B11",
+  "FinalTestsPassed": 30,
+  "FinalTestsFailed": 0,
+  "EarlierRegressionRunPassed": 193,
+  "BuildWarnings": 0,
+  "BuildErrors": 0,
+  "OptimizedDebug": true,
+  "CacheDirectories": 12,
+  "PreparedEntryBudget": 400000,
+  "GroupedAndCheckboxVirtualization": true,
+  "Benchmarks": [
+    "30,000 rows, DateModified: first bind 117.1 ms; prepared revisit 9.44 ms.",
+    "30,000 rows, Name: first bind 141.2 ms; prepared revisit 6.07 ms.",
+    "30,000 grouped rows, checks=False: 156.9 ms; cached native rows=3.",
+    "30,000 grouped rows, checks=True: 171.3 ms; cached native rows=3."
+  ],
+  "SourceManifestFiles": 7727,
+  "PaintingInspected": [
+    "grouped-True.png",
+    "checkboxes-96.png",
+    "checkboxes-240.png"
+  ],
+  "NativeExplorerLaunched": false,
+  "InstallerBuilt": false,
+  "LatestSignedMsi": "1.8.151"
+}

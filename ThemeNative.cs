@@ -7,6 +7,7 @@ internal static partial class ThemeManager
     /// <summary>Call before the first HWND is created, then again for live changes.</summary>
     internal static void SetCurrent(ApplicationTheme theme)
     {
+        RefreshSystemPalette();
         Current = theme;
         NativeDarkMode.SetPreferredMode(IsDark);
     }

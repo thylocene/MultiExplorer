@@ -29,6 +29,7 @@ if (Test-Path -LiteralPath $stagingRoot) {
     Remove-Item -LiteralPath $stagingRoot -Recurse -Force
 }
 New-Item -ItemType Directory -Path $stagingRoot | Out-Null
+try {
 Copy-Item -LiteralPath (Join-Path $identityRoot "Assets") `
     -Destination $stagingRoot -Recurse
 
@@ -157,37 +158,20 @@ finally {
 function Find-WindowsSdkTool {
     param([Parameter(Mandatory = $true)][string]$Name)
 
-    $drives = @((Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType = 3' | ForEach-Object { Get-PSDrive -Name $_.DeviceID.TrimEnd(':') }).Root)
-
-    foreach ($drive in $drives) {
-        $path = $drive + "Program Files (x86)\Windows Kits\10\bin"
-        $tool = Get-ChildItem $path -Recurse -Filter $Name -ErrorAction SilentlyContinue |
-            Where-Object { $_.DirectoryName -like "*\x64" } |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
-        if ($tool) {
-            return $tool
+    # SDK tools live beneath Program Files; drive enumeration is unnecessary
+    # and requires permissions unrelated to building an identity package.
+    foreach ($programFilesRoot in @(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Select-Object -Unique) {
+        if ([string]::IsNullOrWhiteSpace($programFilesRoot)) { continue }
+        $sdkBin = Join-Path $programFilesRoot 'Windows Kits\10\bin'
+        if (-not (Test-Path -LiteralPath $sdkBin -PathType Container)) { continue }
+        foreach ($sdk in Get-ChildItem -LiteralPath $sdkBin -Directory | Sort-Object Name -Descending) {
+            $toolPath = Join-Path $sdk.FullName ('x64\' + $Name)
+            if (Test-Path -LiteralPath $toolPath -PathType Leaf) {
+                return Get-Item -LiteralPath $toolPath
+            }
         }
     }
-
-    # $tool = Get-ChildItem `
-    #     "C:\Program Files (x86)\Windows Kits\10\bin" `
-    #         -Recurse -Filter $Name -ErrorAction SilentlyContinue |
-    #     Where-Object { $_.DirectoryName -like "*\x64" } |
-    #     Sort-Object FullName -Descending |
-    #     Select-Object -First 1
-    # if (-not $tool) {
-    #     $tool = Get-ChildItem `
-    #         "C:\Program Files (x86)\Windows Kits\10\bin" `
-    #             -Recurse -Filter $Name -ErrorAction SilentlyContinue |
-    #         Sort-Object FullName -Descending |
-    #         Select-Object -First 1
-    # }
-    if (-not $tool) {
-        throw "$Name was not found. Install the Windows 10 or 11 SDK."
-    }
-
-    return $tool
+    throw "$Name was not found. Install the Windows 10 or 11 SDK."
 }
 
 $makePri = Find-WindowsSdkTool -Name "makepri.exe"
@@ -232,3 +216,10 @@ Copy-Item -LiteralPath $resourcesPath `
 
 Write-Host "Built MultiExplorer identity package: $outputFull"
 Write-Host "Deployed identity visual assets: $externalContentRoot"
+}
+finally {
+    if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($stagingRoot)) -ne $expectedStagingParent) {
+        throw "Refusing to clean an unexpected identity staging directory: $stagingRoot"
+    }
+    Remove-Item -LiteralPath $stagingRoot -Recurse -Force
+}

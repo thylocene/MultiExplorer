@@ -68,12 +68,15 @@ public partial class MainForm : Form, IMessageFilter
     private readonly ContextMenuStrip    _trayMenu;
     private bool _isInSystemTray;
     private CancellationTokenSource? _trayRestoreCancellation;
+    private TrayRestoreProgress? _trayRestoreProgress;
     private bool _forceClose;
     private bool _skipOperationPrompt;
     private bool _exitWhenOperationsComplete;
     private bool _settingsDialogOpen;
     private FileSearchDialog? _fileSearchDialog;
+    private KeyboardShortcutsForm? _keyboardShortcutsForm;
     private readonly OperationManager _operations;
+    private bool _checkingInitialOperationsBeforeClose;
     private readonly CancellationTokenSource _historyLifetime = new();
     private ShellHistoryState _historyState = ShellHistoryState.Unavailable;
     private bool _historyQueryPending;
@@ -106,6 +109,7 @@ public partial class MainForm : Form, IMessageFilter
     {
         ArgumentNullException.ThrowIfNull(settings);
         _settings = settings;
+        SmoothWheelMessageFilter.Enabled = settings.SmoothScrollingEnabled;
         _saveSettings = saveSettings ?? SettingsManager.Save;
         _windowsLongPathSupport = windowsLongPathSupport ?? new WindowsLongPathSupport();
         _ownsOfficeRenderer = officeRenderer is null;
@@ -123,7 +127,7 @@ public partial class MainForm : Form, IMessageFilter
             PrepareDeletionAsync,
             () => _settings.UseFastLocalCopy,
             () => _settings.UseFastLocalMove,
-            () => _settings.UseFastCopyForCompressedDestinations);
+            () => _settings.UseFastCopyForCompressedDestinations, eventOwner: this);
 
         // Keep the form transparent only until its saved layout and loading
         // indicators are ready. Native folder content loads after the first paint.
@@ -223,6 +227,8 @@ public partial class MainForm : Form, IMessageFilter
         _rightPanel.SettingsRequested += OnSettingsRequested;
         _leftPanel.FileSearchRequested += (_, _) => ShowFileSearch(_leftPanel);
         _rightPanel.FileSearchRequested += (_, _) => ShowFileSearch(_rightPanel);
+        _leftPanel.KeyboardShortcutsRequested += (_, _) => ShowKeyboardShortcuts();
+        _rightPanel.KeyboardShortcutsRequested += (_, _) => ShowKeyboardShortcuts();
 
         _leftPanel.StartWithWindowsToggled  += OnStartWithWindowsToggled;
         _rightPanel.StartWithWindowsToggled += OnStartWithWindowsToggled;
@@ -394,8 +400,8 @@ public partial class MainForm : Form, IMessageFilter
             return true;
 
         using var dialog = new DeleteConfirmationDialog(operation, paths);
-        DialogResult result = dialog.ShowDialog(this);
-        return result == DialogResult.OK;
+        dialog.TopMost = true;
+        return dialog.ShowDialog(this) == DialogResult.OK;
     }
 
     private async Task<bool> PrepareDeletionAsync(IReadOnlyList<string> paths)
@@ -432,6 +438,7 @@ public partial class MainForm : Form, IMessageFilter
         _leftPanel.ApplyTheme();
         _rightPanel.ApplyTheme();
         _fileSearchDialog?.ApplyTheme();
+        _keyboardShortcutsForm?.ApplyTheme();
         ThemeManager.ApplyToolStrip(_statusBar);
         ThemeManager.ApplyToolStrip(_trayMenu);
         BackColor = ThemeManager.Background;
@@ -482,6 +489,7 @@ public partial class MainForm : Form, IMessageFilter
                 ? nameof(FileViewerMode.QuickLook) : nameof(FileViewerMode.BuiltIn);
 
         ExplorerHost.FileViewer = _settings.SelectedFileViewer;
+        ExplorerHost.AllowMultipleViewerWindows = _settings.AllowMultipleViewerWindows;
         _settings.QuickLookEnabled = ExplorerHost.QuickLookEnabled;
 
         _initialLeftPaths = _settings.LeftPanelTabs is { Count: > 0 } leftTabs
@@ -563,7 +571,12 @@ public partial class MainForm : Form, IMessageFilter
 
     private void OnStartupLoadingTimeout(object? sender, EventArgs e)
     {
+        if (!_initialPresentationPending || IsDisposed || Disposing) return;
+
         _startupTiming?.Mark("InitialContentTimedOut");
+        AppLog.Debug(nameof(MainForm),
+            $"Startup timeout; app={typeof(MainForm).Assembly.GetName().Version}; "
+            + $"left: {_leftPanel.InitialLoadingStatus}; right: {_rightPanel.InitialLoadingStatus}.");
         AppLog.Warn(null, nameof(MainForm),
             "Initial Explorer content did not finish loading within 30 seconds; "
             + "remaining content will continue loading in the main window.");
@@ -579,6 +592,10 @@ public partial class MainForm : Form, IMessageFilter
         _leftPanel.CompleteInitialLoading(requireActiveHost: timedOut);
         _rightPanel.CompleteInitialLoading(requireActiveHost: timedOut);
         InitialPresentationCompleted?.Invoke(this, EventArgs.Empty);
+        BeginInvoke((Action)(() =>
+        {
+            if (!IsDisposed && !Disposing && Visible) PrepareKeyboardShortcuts();
+        }));
         _ = WarmContextMenuCachesAsync();
         PrepareOfficeRenderer();
     }
@@ -779,6 +796,7 @@ public partial class MainForm : Form, IMessageFilter
     /// <summary>Hides the main window while keeping the app available from the notification area.</summary>
     private void HideMainWindowToTray()
     {
+        _keyboardShortcutsForm?.Close();
         _isInSystemTray = true;
         SaveSettings();
         _pathPollTimer.Stop();
@@ -851,11 +869,44 @@ public partial class MainForm : Form, IMessageFilter
         panel.FocusPaneContent();
     }
 
+    private async Task CloseAfterInitialOperationDiscoveryAsync()
+    {
+        try
+        {
+            await _operations.RefreshStatesAsync().ConfigureAwait(false);
+            void Complete()
+            {
+                _checkingInitialOperationsBeforeClose = false;
+                if (!IsDisposed && !Disposing && _operations.InitialDiscoveryComplete) Close();
+            }
+            if (IsDisposed || Disposing) return;
+            if (InvokeRequired) BeginInvoke((Action)Complete);
+            else Complete();
+        }
+        catch (OperationCanceledException) when (IsDisposed || Disposing) { }
+        catch (Exception ex)
+        {
+            _checkingInitialOperationsBeforeClose = false;
+            AppLog.Warn(ex, nameof(CloseAfterInitialOperationDiscoveryAsync), "Could not check active operations before closing.");
+        }
+    }
+
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
         bool userRequestedExit = _forceClose
             || e.CloseReason == CloseReason.ApplicationExitCall
             || (e.CloseReason == CloseReason.UserClosing && !_settings.MinimizeToTray);
+        if (!_skipOperationPrompt && userRequestedExit
+            && e.CloseReason != CloseReason.WindowsShutDown && !_operations.InitialDiscoveryComplete)
+        {
+            e.Cancel = true;
+            if (!_checkingInitialOperationsBeforeClose)
+            {
+                _checkingInitialOperationsBeforeClose = true;
+                _ = CloseAfterInitialOperationDiscoveryAsync();
+            }
+            return;
+        }
         if (!_skipOperationPrompt && _operations.ActiveCount > 0 && userRequestedExit)
         {
             using var dialog = new OperationExitDialog(
@@ -937,6 +988,8 @@ public partial class MainForm : Form, IMessageFilter
         }
         if (disposing)
         {
+            _keyboardShortcutsForm?.Dispose();
+            _keyboardShortcutsForm = null;
             CancelInitialPresentation();
             CancelTrayRestore();
             _startupNotification?.Dispose();
@@ -994,6 +1047,7 @@ public partial class MainForm : Form, IMessageFilter
 
     private void SaveSettings()
     {
+        _keyboardShortcutsForm?.CapturePlacement();
         Rectangle bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         _settings.WindowX          = bounds.X;
         _settings.WindowY          = bounds.Y;
@@ -1042,56 +1096,40 @@ public partial class MainForm : Form, IMessageFilter
         _startupNotification?.Dispose();
         _startupNotification = null;
         if (_trayRestoreCancellation is not null) return;
+        if (!Visible && _explorerPanelsLaunched)
+        {
+            // Showing/activating a native parent can synchronously enter every
+            // attached browser input queue, before any repaint timeout can run.
+            _isInSystemTray = false;
+            var cancellation = new CancellationTokenSource();
+            _trayRestoreCancellation = cancellation;
+            _ = RestoreFromTrayAsync(cancellation, cancellation.Token, NativeMethods.GetForegroundWindow());
+            return;
+        }
+        ShowPreparedMainWindow();
+    }
 
-        // Showing a previously hidden HWND can expose the light class canvas
-        // before its child windows repaint. DWM keeps a cloaked window composed
-        // while its managed controls and native browser STAs prepare the frame.
-        bool paintBeforeReveal = ThemeManager.IsDark && !Visible && _explorerPanelsLaunched
-            && SetRestoreCloak(cloaked: true);
+    private void ShowPreparedMainWindow()
+    {
         _isInSystemTray = false;
         ShowInTaskbar = true;
         Opacity = _initialPresentationPending || _explorerPanelsLaunched ? 1 : 0;
         Show();
         WindowState = _settings.WindowState == "Maximized"
-                          ? FormWindowState.Maximized
-                          : FormWindowState.Normal;
+            ? FormWindowState.Maximized : FormWindowState.Normal;
         _trayIcon.Visible = false;
-
-        if (paintBeforeReveal)
-        {
-            var cancellation = new CancellationTokenSource();
-            _trayRestoreCancellation = cancellation;
-            _ = PaintTrayRestoreAsync(cancellation, cancellation.Token);
-        }
-
-        if (_initialPresentationPending)
-        {
-            if (!paintBeforeReveal)
-            {
-                Activate();
-                BringToFront();
-            }
-            if (_explorerPanelsLaunched)
-            {
-                BeginFastRefreshWindow();
-                _pathPollTimer.Start();
-            }
-            return;
-        }
-
-        if (!_explorerPanelsLaunched)
+        Activate();
+        BringToFront();
+        if (!_initialPresentationPending && !_explorerPanelsLaunched)
         {
             BeginInitialPresentation();
             return;
         }
-
-        if (!paintBeforeReveal)
+        if (_explorerPanelsLaunched)
         {
-            Activate();
-            BringToFront();
+            BeginFastRefreshWindow();
+            _pathPollTimer.Start();
         }
-        BeginFastRefreshWindow();
-        _pathPollTimer.Start();
     }
 
     private bool SetRestoreCloak(bool cloaked)
@@ -1102,55 +1140,100 @@ public partial class MainForm : Form, IMessageFilter
             ref value, sizeof(int)) >= 0;
     }
 
-    private async Task PaintTrayRestoreAsync(CancellationTokenSource cancellation,
+    private async Task RestoreFromTrayAsync(CancellationTokenSource cancellation,
+        CancellationToken cancellationToken, IntPtr previousForeground)
+    {
+        try
+        {
+            Task ready = PaintNativeTrayRestoreAsync(cancellationToken);
+            try { await ready.WaitAsync(TimeSpan.FromMilliseconds(150), cancellationToken); }
+            catch (TimeoutException)
+            {
+                // This window has its own STA, without any Shell child windows
+                // or attached input queues. Even a stuck extension cannot hang it.
+                _trayRestoreProgress = new TrayRestoreProgress(previousForeground, () =>
+                {
+                    if (IsDisposed || Disposing || !IsHandleCreated) return;
+                    try
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (ReferenceEquals(cancellation, _trayRestoreCancellation)) HideMainWindowToTray();
+                        }));
+                    }
+                    catch (InvalidOperationException ex)
+                    { AppLog.Debug(ex, nameof(RestoreFromTrayAsync), "The window closed before restore cancellation."); }
+                });
+            }
+            await ready;
+            if (cancellationToken.IsCancellationRequested || IsDisposed || Disposing) return;
+            CompleteTrayRestore(cancellation, cancellationToken, previousForeground);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Hiding or closing superseded this restore.
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn(ex, nameof(RestoreFromTrayAsync), "Could not restore the folder views. Please try opening MultiExplorer again.");
+            if (ReferenceEquals(cancellation, _trayRestoreCancellation))
+            {
+                _isInSystemTray = true;
+                CancelTrayRestore();
+            }
+        }
+    }
+
+    private async Task PaintNativeTrayRestoreAsync(CancellationToken cancellationToken)
+    {
+        await Task.WhenAll(_leftPanel.PaintAfterTrayRestoreAsync(cancellationToken),
+            _rightPanel.PaintAfterTrayRestoreAsync(cancellationToken));
+    }
+
+    private void CompleteTrayRestore(CancellationTokenSource cancellation, CancellationToken cancellationToken,
+        IntPtr previousForeground)
+    {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired) { BeginInvoke((Action)(() => CompleteTrayRestore(cancellation, cancellationToken, previousForeground))); return; }
+        if (!ReferenceEquals(cancellation, _trayRestoreCancellation)) return;
+        IntPtr foreground = NativeMethods.GetForegroundWindow();
+        IntPtr progress = _trayRestoreProgress?.WindowHandle ?? IntPtr.Zero;
+        if (foreground != previousForeground && foreground != Handle && (progress == IntPtr.Zero || foreground != progress))
+        {
+            // The user moved on while the Shell was busy. Leave the app in its
+            // tray instead of taking focus when that old request finally finishes.
+            _isInSystemTray = true;
+            CancelTrayRestore();
+            return;
+        }
+        if (ThemeManager.IsDark) SetRestoreCloak(cloaked: true);
+        ShowPreparedMainWindow();
+        _ = FinishTrayRestorePaintAsync(cancellation, cancellationToken);
+    }
+
+    private async Task FinishTrayRestorePaintAsync(CancellationTokenSource cancellation,
         CancellationToken cancellationToken)
     {
         try
         {
-            // A busy Shell extension must not keep the main window invisible.
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(1));
-            await Task.WhenAll(
-                _leftPanel.ActiveHost?.PaintAfterTrayRestoreAsync(timeout.Token) ?? Task.CompletedTask,
-                _rightPanel.ActiveHost?.PaintAfterTrayRestoreAsync(timeout.Token) ?? Task.CompletedTask);
+            await PaintNativeTrayRestoreAsync(timeout.Token);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return;
-        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
         catch (Exception ex)
-        {
-            AppLog.Debug(ex, nameof(PaintTrayRestoreAsync),
-                "Could not finish the native repaint before restoring the window.");
-        }
-
-        if (cancellationToken.IsCancellationRequested || IsDisposed || Disposing) return;
-        // Tests and nested message loops may not retain a WinForms sync context.
-        if (InvokeRequired)
-            BeginInvoke((Action)(() => CompleteTrayRestore(cancellation)));
-        else
-            CompleteTrayRestore(cancellation);
+        { AppLog.Debug(ex, nameof(FinishTrayRestorePaintAsync), "Could not finish the native repaint before revealing the window."); }
+        if (IsDisposed || Disposing || cancellationToken.IsCancellationRequested) return;
+        RevealTrayRestore(cancellation);
     }
 
-    private void CompleteTrayRestore(CancellationTokenSource cancellation)
+    private void RevealTrayRestore(CancellationTokenSource cancellation)
     {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired) { BeginInvoke((Action)(() => RevealTrayRestore(cancellation))); return; }
         if (!ReferenceEquals(cancellation, _trayRestoreCancellation)) return;
-        _trayRestoreCancellation = null;
-        try
-        {
-            if (!IsDisposed && !Disposing && Visible && !_isInSystemTray)
-                ThemeManager.PaintManagedWindowTree(this);
-        }
-        finally
-        {
-            SetRestoreCloak(cloaked: false);
-            cancellation.Dispose();
-        }
-        if (!IsDisposed && !Disposing && Visible && !_isInSystemTray)
-        {
-            Activate();
-            BringToFront();
-        }
+        try { ThemeManager.PaintManagedWindowTree(this); }
+        finally { CancelTrayRestore(); }
     }
 
     private void CancelTrayRestore()
@@ -1159,7 +1242,10 @@ public partial class MainForm : Form, IMessageFilter
         _trayRestoreCancellation = null;
         cancellation?.Cancel();
         cancellation?.Dispose();
-        if (!Visible) SetRestoreCloak(cloaked: false);
+        _trayRestoreProgress?.Dispose();
+        _trayRestoreProgress = null;
+        if (!Visible) _isInSystemTray = true;
+        SetRestoreCloak(cloaked: false);
     }
 
     private void ToggleMainWindowFromGlobalHotkey()
@@ -1203,6 +1289,29 @@ public partial class MainForm : Form, IMessageFilter
         _fileSearchDialog = dialog;
         dialog.FormClosed += (_, _) => _fileSearchDialog = null;
         dialog.Show(this);
+    }
+
+    private void ShowKeyboardShortcuts()
+    {
+        if (!Enabled || _preparingBrowsersForExit) return;
+        KeyboardShortcutsForm popup = PrepareKeyboardShortcuts();
+        if (popup.Visible)
+        {
+            popup.Activate();
+            return;
+        }
+        popup.Show(this);
+        popup.FocusSearch();
+    }
+
+    private KeyboardShortcutsForm PrepareKeyboardShortcuts()
+    {
+        if (_keyboardShortcutsForm is { IsDisposed: false } existing) return existing;
+        var popup = new KeyboardShortcutsForm(_settings);
+        _keyboardShortcutsForm = popup;
+        popup.FormClosed += (_, _) => _keyboardShortcutsForm = null;
+        popup.PrepareForDisplay(this);
+        return popup;
     }
 
     private void ShowCreateShortcut(PanelView sourcePane, PanelView otherPane,
@@ -1642,7 +1751,9 @@ public partial class MainForm : Form, IMessageFilter
             _settings.ArchiveAppendDateTime,
             windowsLongPathsEnabled,
             _settings.FileViewer,
-            _settings.UseFastCopyForCompressedDestinations);
+            _settings.UseFastCopyForCompressedDestinations,
+            _settings.AllowMultipleViewerWindows,
+            _settings.SmoothScrollingEnabled);
         using var dialog = new SettingsForm(state, ExplorerOptions.Open,
             _windowsLongPathSupport.SetEnabledAsync);
 
@@ -1685,6 +1796,7 @@ public partial class MainForm : Form, IMessageFilter
             _settings.MinimizeToTray = dialog.MinimizeToTray;
             _settings.QuickLookEnabled = dialog.QuickLookEnabled;
             _settings.FileViewer = dialog.SelectedFileViewer.ToString();
+            _settings.AllowMultipleViewerWindows = dialog.AllowMultipleViewerWindows;
             _settings.ConfirmFileAndFolderDeletions =
                 dialog.ConfirmFileAndFolderDeletions;
             _settings.OpenExplorerWhenTabDroppedOutside =
@@ -1692,6 +1804,8 @@ public partial class MainForm : Form, IMessageFilter
             _settings.SortFoldersWithFilesByName =
                 dialog.SortFoldersWithFilesByName;
             _settings.UseDirect3DRendering = dialog.UseDirect3DRendering;
+            _settings.SmoothScrollingEnabled = dialog.SmoothScrollingEnabled;
+            SmoothWheelMessageFilter.Enabled = _settings.SmoothScrollingEnabled;
             _settings.BrowseArchivesAsFolders = dialog.BrowseArchivesAsFolders;
             _settings.ArchiveAppendDateTime = dialog.ArchiveAppendDateTime;
             _settings.UseFastLocalCopy = dialog.UseFastLocalCopy;
@@ -1713,6 +1827,7 @@ public partial class MainForm : Form, IMessageFilter
             _leftPanel.SetDirect3DRendering(_settings.UseDirect3DRendering);
             _rightPanel.SetDirect3DRendering(_settings.UseDirect3DRendering);
             ExplorerHost.FileViewer = dialog.SelectedFileViewer;
+            ExplorerHost.AllowMultipleViewerWindows = dialog.AllowMultipleViewerWindows;
             PrepareOfficeRenderer();
             _miMinimizeToTray.Checked = dialog.MinimizeToTray;
             UpdateStartWithWindowsUi();
@@ -1844,10 +1959,19 @@ public partial class MainForm : Form, IMessageFilter
             && modifiers == (Keys.Control | Keys.Shift))
             return CommandBar.Cmd.CopyPaths;
 
+        if (virtualKey.ToInt32() == (int)Keys.B
+            && modifiers == (Keys.Control | Keys.Shift))
+            return CommandBar.Cmd.ToggleNavigationPanes;
+
+        if (virtualKey.ToInt32() == (int)Keys.K
+            && modifiers == (Keys.Control | Keys.Shift))
+            return CommandBar.Cmd.KeyboardShortcuts;
+
         if (modifiers != Keys.Control) return null;
 
         return virtualKey.ToInt32() switch
         {
+            (int)Keys.B => CommandBar.Cmd.ShowNavPane,
             (int)Keys.Z => CommandBar.Cmd.Undo,
             (int)Keys.Y => CommandBar.Cmd.Redo,
             (int)Keys.F => CommandBar.Cmd.FileSearch,
@@ -1869,9 +1993,6 @@ public partial class MainForm : Form, IMessageFilter
 
     internal static bool ShouldShowMainWindowForGlobalHotkey(bool isInSystemTray) =>
         isInSystemTray;
-
-    internal static bool IsQuitShortcut(int message, IntPtr virtualKey, Keys modifiers)
-        => GetApplicationShortcut(message, virtualKey, modifiers) == CommandBar.Cmd.Exit;
 
     private static bool IsQuickLookAvailable()
     {
@@ -1979,6 +2100,21 @@ public partial class MainForm : Form, IMessageFilter
         int usableWidth = Math.Max(0, layoutWidth - SplitterBar.BarWidth);
         int splitterLeft = (int)Math.Round(usableWidth * Math.Clamp(ratio, 0, 1));
         return ConstrainSplitterLeft(splitterLeft, layoutWidth);
+    }
+
+    private void OnNavigationPanesToggleRequested(object? sender, EventArgs e)
+    {
+        if (!Visible || !Enabled) return;
+        PanelView[] panels = new[] { _leftPanel, _rightPanel }
+            .Where(panel => !panel.IsInitialLoading && !panel.IsBrowsingArchive
+                && panel.ActiveHost is not null)
+            .ToArray();
+        bool show = !panels.Any(panel => panel.ActiveHost!.IsNavPaneVisible);
+        foreach (PanelView panel in panels)
+        {
+            if (panel.ActiveHost!.IsNavPaneVisible != show)
+                panel.ExecuteCommand(CommandBar.Cmd.ShowNavPane);
+        }
     }
 
     private void OnEqualizePanesRequested(object? sender, EventArgs e)

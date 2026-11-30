@@ -28,6 +28,10 @@ static class Program
             Environment.ExitCode = WindowsLongPathSupport.SetEnabledForThisMachine(longPathsEnabled);
             return;
         }
+        // Drive letters belong to the user's logon session. Inheriting elevation
+        // from a terminal or installer otherwise hides the desktop's mapped drives.
+        // Keep the explicit machine-configuration command above in its elevated process.
+        if (DesktopSessionLauncher.TryRelaunch(args)) return;
         if (ShouldRelaunchWithIdentity(args)
             && PackageIdentityLauncher.TryRelaunchWithIdentity(args))
             return;
@@ -92,6 +96,7 @@ static class Program
         using var form = new MainForm(settings, startedWithWindows,
             activationPath);
         using var context = new ViewerApplicationContext(form);
+        using var scrolling = new SmoothWheelMessageFilter();
         Application.Run(context);
     }
 

@@ -23,6 +23,7 @@ internal static partial class ThemeManager
     internal static void ApplyTo(Control root)
     {
         ArgumentNullException.ThrowIfNull(root);
+        RefreshSystemPalette();
         // Colour values are cached as GDI objects by the owner-drawn views.
         // The first pass of a theme change releases them; paints after the
         // switch rebuild the cache for the new palette.
@@ -121,7 +122,7 @@ internal static partial class ThemeManager
 
     internal static void ApplyToolStrip(ToolStrip strip)
     {
-        strip.BackColor = strip is CommandBar ? NavigationSurface : Surface;
+        strip.BackColor = strip is CommandBar ? Window : Surface;
         strip.ForeColor = Text;
         if (strip is ToolStripDropDown rootDropDown)
             rootDropDown.DropShadowEnabled = false;
@@ -183,7 +184,7 @@ internal static partial class ThemeManager
     internal static void RepairNativeNavigationTheme(IntPtr root)
     {
         if (root == IntPtr.Zero) return;
-        uint background = ToColorRef(Window);
+        uint background = ToColorRef(NavigationPane);
         uint foreground = ToColorRef(Text);
 
         void RepairTree(IntPtr window)
@@ -238,6 +239,8 @@ internal static partial class ThemeManager
                 || windowClass.Equals("MultiExplorerBrowserHost", StringComparison.OrdinalIgnoreCase)
                 || IsExplorerBrowserFrameWindow(hwnd));
         bool useDarkTheme = IsDark && !legacyExplorerFrame;
+        if (windowClass.Equals("SysTreeView32", StringComparison.OrdinalIgnoreCase))
+            NativeTreeScrollBar.Attach(hwnd);
         // ExplorerBrowser keeps its navigation tree alive across folder changes.
         // Re-sending WM_THEMECHANGED and forcing a recursive redraw on every
         // navigation makes that tree flash through the default white canvas.
@@ -274,7 +277,7 @@ internal static partial class ThemeManager
         }
         else if (windowClass.Equals("SysTreeView32", StringComparison.OrdinalIgnoreCase))
         {
-            NativeMethods.SendMessageI(hwnd, 0x111D, IntPtr.Zero, (IntPtr)background); // TVM_SETBKCOLOR
+            NativeMethods.SendMessageI(hwnd, 0x111D, IntPtr.Zero, (IntPtr)ToColorRef(NavigationPane)); // TVM_SETBKCOLOR
             NativeMethods.SendMessageI(hwnd, 0x111E, IntPtr.Zero, (IntPtr)foreground); // TVM_SETTEXTCOLOR
         }
 
@@ -405,6 +408,8 @@ internal static partial class ThemeManager
         {
             bool isChecked = e.Item is ToolStripButton button && button.Checked;
             bool drawBorder = e.Item.Enabled && (e.Item.Selected || e.Item.Pressed || isChecked);
+            if (e.ToolStrip is CommandBar && !drawBorder)
+                return;
             Color fill = e.Item.Enabled && e.Item.Pressed ? Pressed
                 : drawBorder ? Hover
                 : e.ToolStrip?.BackColor ?? Surface;
@@ -417,7 +422,7 @@ internal static partial class ThemeManager
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using (var brush = new SolidBrush(fill))
                 e.Graphics.FillPath(brush, path);
-            if (drawBorder)
+            if (drawBorder && (e.ToolStrip is not CommandBar || SystemInformation.HighContrast))
             {
                 using var pen = new Pen(Border);
                 e.Graphics.DrawPath(pen, path);
@@ -464,7 +469,7 @@ internal static partial class ThemeManager
                 return;
             }
 
-            using var brush = new SolidBrush(NavigationSurface);
+            using var brush = new SolidBrush(e.ToolStrip.BackColor);
             e.Graphics.FillRectangle(brush, e.AffectedBounds);
         }
 
@@ -511,7 +516,13 @@ internal static partial class ThemeManager
         {
             if (e.ToolStrip is not ToolStripDropDown)
             {
-                base.OnRenderToolStripBorder(e);
+                if (e.ToolStrip is CommandBar)
+                {
+                    using var separator = new Pen(Border);
+                    e.Graphics.DrawLine(separator, 0, e.ToolStrip.Height - 1,
+                        e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+                }
+                else base.OnRenderToolStripBorder(e);
                 return;
             }
 

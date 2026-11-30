@@ -6,8 +6,10 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <Optimize Condition="'$(Configuration)' == 'Debug'">true</Optimize>
     <AssemblyName>MultiExplorer.OperationHost</AssemblyName>
     <RootNamespace>MultiExplorer</RootNamespace>
+    <ApplicationIcon>..\MultiExplorer-Installer.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained Condition="'$(Configuration)' == 'Release'">true</SelfContained>
@@ -22,10 +24,15 @@
     <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\MultiExplorer-Installer.ico" LogicalName="MultiExplorer.MultiExplorer-Installer.ico" />
+    <Compile Include="..\SmoothScrollAnimation.cs" Link="SmoothScrollAnimation.cs" />
+    <Compile Include="..\SmoothWheelMessageFilter.cs" Link="SmoothWheelMessageFilter.cs" />
     <InternalsVisibleTo Include="MultiExplorer.Tests" />
     <Compile Include="..\OperationContracts.cs" Link="OperationContracts.cs" />
+    <Compile Include="..\OperationConfirmationWindow.cs" Link="OperationConfirmationWindow.cs" />
     <Compile Include="..\OperationMetrics.cs" Link="OperationMetrics.cs" />
     <Compile Include="..\CopyPreflight.cs" Link="CopyPreflight.cs" />
+    <Compile Include="..\FileSystemMetadata.cs" Link="FileSystemMetadata.cs" />
     <Compile Include="..\CopyConflictDialog.cs" Link="CopyConflictDialog.cs" />
     <Compile Include="..\CopyConflictSelection.cs" Link="CopyConflictSelection.cs" />
     <Compile Include="..\CopyNameAllocator.cs" Link="CopyNameAllocator.cs" />

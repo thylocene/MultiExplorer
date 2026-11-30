@@ -1,12 +1,13 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 
 namespace MultiExplorer;
 
-/// <summary>A bounded local and network copy pipeline. The Shell handles special filesystem
-/// objects before this starts; never retry through the Shell after writing.</summary>
+/// <summary>A bounded local and network copy pipeline with staged Shell handling
+/// for special items. Never retry a partially written batch through the Shell.</summary>
 internal static class FastFileOperation
 {
     internal const long LargeFileThreshold = 32L * 1024 * 1024;
@@ -23,7 +24,8 @@ internal static class FastFileOperation
         ArgumentNullException.ThrowIfNull(plan);
         if (!request.UseFastLocalCopy || request.Kind != FileOperationKind.Copy
             || request.Sources.Length == 0 || string.IsNullOrWhiteSpace(request.Destination)
-            || !plan.Metrics.IsComplete || plan.RequiresShellCopy
+            || !plan.Metrics.IsComplete || plan.RequiresWholeShellCopy
+            || plan.RequiresShellCopy && (plan.ShellItems.Count == 0 || plan.FastCopyFileCount == 0)
             || plan.PathProfile is not { CanFastCopy: true } profile) return false;
         FileOperationCopyItem[] items = request.GetCopyItems().ToArray();
         string[] destinations = items.Select(static item => item.Destination)
@@ -41,6 +43,7 @@ internal static class FastFileOperation
             // once, avoiding another network stat for every selected file.
             string fullPath = Path.GetFullPath(path);
             bool isDestination = destinationPaths.Contains(path);
+            if (!isDestination && plan.ShellItems.ContainsKey(fullPath)) continue;
             FileAttributes unsupported = isDestination ? unsupportedDestination : SpecialAttributes;
             string? firstParent = isDestination
                 ? fullPath : Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(fullPath));
@@ -71,7 +74,9 @@ internal static class FastFileOperation
     internal static async Task CopyAsync(FileOperationRequest request, CopyPlan plan,
         CopyConflictChoice choice, FileOperationState state, CancellationToken cancellationToken = default,
         Action<FileOperationState>? publishState = null,
-        Func<CopyDirectoryMetadata, CancellationToken, Task>? preserveDirectoryMetadataAsync = null)
+        Func<CopyDirectoryMetadata, CancellationToken, Task>? preserveDirectoryMetadataAsync = null,
+        Func<ShellCopyBatch, Action<FileOperationState>, CancellationToken, Task<FileOperationState>>? copyShellBatchAsync = null,
+        nint ownerWindow = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(plan);
@@ -80,6 +85,7 @@ internal static class FastFileOperation
         FileOperationSourceMetrics metrics = plan.GetMetrics(choice);
         state.TotalItems = metrics.ItemCount;
         state.TotalBytes = metrics.TotalBytes;
+        state.ByteProgressIsEstimated = false;
         state.ItemCountIsComplete = metrics.IsComplete;
         state.UsedFastCopy = true;
         state.Phase = FileOperationPhase.Transferring;
@@ -89,17 +95,18 @@ internal static class FastFileOperation
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var finishMonitoring = new CancellationTokenSource();
         CopyTransferLimits limits = CopyTransferLimits.Create(plan.PathProfile?.UsesNetwork == true, Environment.ProcessorCount);
-        using var largeFileGate = new SemaphoreSlim(limits.LargeFiles, limits.LargeFiles);
         CancellationToken token = cancellation.Token;
         FileAttributes unsupportedDestination = request.UseFastCopyForCompressedDestinations
             ? SpecialDestinationAttributes : SpecialAttributes;
         int workerCount = limits.FileWorkers;
         var progress = new TransferProgress(state, workerCount, publishState ?? FileOperationStore.WriteState);
-        var queue = Channel.CreateBounded<FileWork>(new BoundedChannelOptions(workerCount * 64)
+        var queue = new CopyFileQueue<FileWork>(workerCount * 64, limits.LargeFiles);
+        var shellQueue = Channel.CreateBounded<ShellWork>(new BoundedChannelOptions(64)
         {
             SingleWriter = true, FullMode = BoundedChannelFullMode.Wait,
             AllowSynchronousContinuations = false,
         });
+        copyShellBatchAsync ??= static (batch, publish, token) => batch.ExecuteAsync(publish, token);
         var directoryQueue = Channel.CreateUnbounded<DirectoryCompletion>(new UnboundedChannelOptions
         {
             AllowSynchronousContinuations = false,
@@ -117,6 +124,22 @@ internal static class FastFileOperation
         CopyCandidate[] items = plan.GetItems(request, choice).ToArray();
         foreach (CopyCandidate item in items.Where(item => item.ReplaceExisting)) replacements.Add(item.Source);
         Exception? firstFailure = null;
+        long transferStarted = Stopwatch.GetTimestamp();
+        long transfersFinished = 0;
+
+        ValueTask QueueFileAsync(FileWork file) => queue.WriteAsync(file,
+            file.Length >= LargeFileThreshold, token);
+
+        ValueTask QueueShellAsync(FileSystemMetadata source, string target, bool keepBoth, DirectoryCompletion? parent,
+            CopyCandidate scanned)
+        {
+            return shellQueue.Writer.WriteAsync(new(new(source.FullPath, Path.GetDirectoryName(target)!)
+            {
+                ItemCount = scanned.ItemCount, Bytes = scanned.Bytes, IsDirectory = source.IsDirectory,
+                KeepBoth = keepBoth, ReplaceExisting = choice == CopyConflictChoice.Replace
+                    || replacements.Contains(source.FullPath),
+            }, Path.GetFileName(target), parent), token);
+        }
 
         void CompleteDirectoryQueueIfFinished()
         {
@@ -162,14 +185,14 @@ internal static class FastFileOperation
             {
                 Dictionary<CopyCandidate, string> names = CopyNameAllocator.Allocate(items,
                     () => token.IsCancellationRequested);
-                var pending = new Stack<(FileSystemInfo Source, string Target, bool KeepBoth, DirectoryCompletion? Parent)>();
+                var pending = new Stack<(FileSystemMetadata Source, string Target, bool KeepBoth,
+                    DirectoryCompletion? Parent, CopyCandidate? ShellItem)>();
                 foreach (CopyCandidate item in items.Reverse())
                 {
-                    FileAttributes attributes = File.GetAttributes(item.Source);
-                    FileSystemInfo source = (attributes & FileAttributes.Directory) != 0
-                        ? new DirectoryInfo(item.Source) : new FileInfo(item.Source);
+                    FileSystemMetadata source = FileSystemMetadata.Read(item.Source);
                     pending.Push((source, Path.Combine(item.Destination,
-                        names.GetValueOrDefault(item) ?? source.Name), item.KeepBoth, null));
+                        names.GetValueOrDefault(item) ?? source.Name), item.KeepBoth, null,
+                        item.UseShellCopy ? item : null));
                 }
                 var options = new EnumerationOptions
                 {
@@ -178,20 +201,25 @@ internal static class FastFileOperation
                 while (pending.TryPop(out var work))
                 {
                     await progress.WaitForResumeAsync(token).ConfigureAwait(false);
-                    FileSystemInfo source = work.Source;
+                    FileSystemMetadata source = work.Source;
                     FileAttributes attributes = source.Attributes;
-                    CheckOrdinaryItem(source.FullName, attributes);
-                    if (source is FileInfo file)
+                    if (work.ShellItem is { } shellItem || plan.ShellItems.TryGetValue(source.FullPath, out shellItem))
                     {
-                        await queue.Writer.WriteAsync(new(file.FullName, work.Target, file.Length,
-                            replacements.Contains(file.FullName), file.CreationTimeUtc,
-                            file.LastAccessTimeUtc, file.LastWriteTimeUtc, work.Parent), token).ConfigureAwait(false);
+                        await QueueShellAsync(source, work.Target, work.KeepBoth, work.Parent, shellItem).ConfigureAwait(false);
+                        continue;
+                    }
+                    CheckOrdinaryItem(source.FullPath, attributes);
+                    if (!source.IsDirectory)
+                    {
+                        await QueueFileAsync(new(source.FullPath, work.Target, source.Length,
+                            replacements.Contains(source.FullPath), source.CreationTimeUtc,
+                            source.LastAccessTimeUtc, source.LastWriteTimeUtc, work.Parent)).ConfigureAwait(false);
                         continue;
                     }
                     // Reserve keep-both roots atomically; never merge into a
                     // numbered folder created by another process after review.
                     bool created = CreateDirectory(work.Target, allowMerge: !work.KeepBoth, unsupported: unsupportedDestination);
-                    var completion = new DirectoryCompletion(source.FullName, work.Parent,
+                    var completion = new DirectoryCompletion(source.FullPath, work.Parent,
                         created ? new(work.Target, source.CreationTimeUtc,
                             source.LastWriteTimeUtc, source.LastAccessTimeUtc, attributes) : null,
                         ready =>
@@ -200,29 +228,39 @@ internal static class FastFileOperation
                                 throw new InvalidOperationException("The folder-completion queue closed before copying finished.");
                         });
                     Interlocked.Increment(ref pendingDirectories);
-                    var children = new List<DirectoryInfo>();
-                    foreach (FileSystemInfo child in ((DirectoryInfo)source).EnumerateFileSystemInfos("*", options))
+                    var children = new List<FileSystemMetadata>();
+                    // Enumerate live again after review: new files, links and
+                    // metadata changes must not be hidden by a stale copy plan.
+                    foreach (FileSystemMetadata child in FileSystemMetadata.Enumerate(
+                                 source.FullPath, options, token, FileMetadataTimestamps.All))
                     {
                         await progress.WaitForResumeAsync(token).ConfigureAwait(false);
-                        CheckOrdinaryItem(child.FullName, child.Attributes);
                         completion.AddChild();
-                        if (child is DirectoryInfo directory) children.Add(directory);
+                        if (plan.ShellItems.TryGetValue(child.FullPath, out CopyCandidate? shellChild))
+                            await QueueShellAsync(child, Path.Combine(work.Target, child.Name), false, completion,
+                                shellChild).ConfigureAwait(false);
+                        else if (child.IsDirectory)
+                        {
+                            CheckOrdinaryItem(child.FullPath, child.Attributes);
+                            children.Add(child);
+                        }
                         else
                         {
-                            var childFile = (FileInfo)child;
-                            await queue.Writer.WriteAsync(new(child.FullName, Path.Combine(work.Target, child.Name),
-                                childFile.Length, replacements.Contains(child.FullName), child.CreationTimeUtc,
-                                child.LastAccessTimeUtc, child.LastWriteTimeUtc, completion), token).ConfigureAwait(false);
+                            CheckOrdinaryItem(child.FullPath, child.Attributes);
+                            await QueueFileAsync(new(child.FullPath, Path.Combine(work.Target, child.Name),
+                                child.Length, replacements.Contains(child.FullPath), child.CreationTimeUtc,
+                                child.LastAccessTimeUtc, child.LastWriteTimeUtc, completion)).ConfigureAwait(false);
                         }
                     }
-                    foreach (DirectoryInfo child in children)
-                        pending.Push((child, Path.Combine(work.Target, child.Name), false, completion));
+                    foreach (FileSystemMetadata child in children)
+                        pending.Push((child, Path.Combine(work.Target, child.Name), false, completion, null));
                     completion.CompleteChild(); // Release the enumeration sentinel.
                 }
             }
             finally
             {
-                queue.Writer.TryComplete();
+                queue.Complete();
+                shellQueue.Writer.TryComplete();
                 Volatile.Write(ref producerFinished, 1);
                 CompleteDirectoryQueueIfFinished();
             }
@@ -231,11 +269,9 @@ internal static class FastFileOperation
         async Task CopyWorkerAsync(int index)
         {
             ulong completedBytes = 0;
-            await foreach (FileWork file in queue.Reader.ReadAllAsync(token).ConfigureAwait(false))
+            while (await queue.ReadAsync(token).ConfigureAwait(false) is { } entry)
             {
-                await progress.WaitForResumeAsync(token).ConfigureAwait(false);
-                bool large = file.Length >= LargeFileThreshold;
-                if (large) await largeFileGate.WaitAsync(token).ConfigureAwait(false);
+                FileWork file = entry.Item;
                 try
                 {
                     await progress.WaitForResumeAsync(token).ConfigureAwait(false);
@@ -258,7 +294,37 @@ internal static class FastFileOperation
                 {
                     throw new IOException($"Could not copy '{file.Source}' to '{file.Target}': {ex.Message}", ex);
                 }
-                finally { if (large) largeFileGate.Release(); }
+                finally { queue.CompleteItem(entry); }
+            }
+        }
+
+        async Task CopyShellItemsAsync()
+        {
+            ulong completedBytes = 0;
+            int completedItems = 0;
+            while (await shellQueue.Reader.WaitToReadAsync(token).ConfigureAwait(false))
+            {
+                await progress.WaitForResumeAsync(token).ConfigureAwait(false);
+                var work = new List<ShellWork>(64);
+                while (work.Count < 64 && shellQueue.Reader.TryRead(out ShellWork? item)) work.Add(item);
+                CopyCandidate[] candidates = work.Select(static item => item.Candidate).ToArray();
+                var names = work.ToDictionary(static item => item.Candidate, static item => item.Name);
+                var batch = new ShellCopyBatch(request, candidates, names, ownerWindow);
+                FileOperationState result = await copyShellBatchAsync(batch, value =>
+                    progress.SetShellProgress(AddSaturating(completedBytes, value.BytesCompleted),
+                        completedItems + value.CompletedItems, value.CurrentItem), token).ConfigureAwait(false);
+                if (result.Status == FileOperationStatus.Cancelled) throw new OperationCanceledException();
+                if (result.Status != FileOperationStatus.Completed)
+                    throw new IOException($"Windows could not copy a special item: {result.Error}",
+                        result.Result < 0 ? result.Result : unchecked((int)0x80004005));
+                foreach (ShellWork item in work)
+                {
+                    completedBytes = AddSaturating(completedBytes, (ulong)item.Candidate.Bytes);
+                    completedItems += (int)item.Candidate.ItemCount;
+                    item.Parent?.CompleteChild();
+                }
+                progress.SetShellProgress(completedBytes, completedItems, result.CurrentItem);
+                if (!string.IsNullOrWhiteSpace(result.Warning)) progress.AddWarning(result.Warning);
             }
         }
 
@@ -290,9 +356,12 @@ internal static class FastFileOperation
             .Select(index => Task.Run(() => GuardAsync(() => CopyWorkerAsync(index)), CancellationToken.None)).ToArray();
         Task[] directoryWorkers = Enumerable.Range(0, limits.DirectoryWorkers)
             .Select(_ => Task.Run(() => GuardAsync(CompleteDirectoriesAsync), CancellationToken.None)).ToArray();
+        Task shellWorker = Task.Run(() => GuardAsync(CopyShellItemsAsync), CancellationToken.None);
         async Task CompleteTransfersAsync()
         {
-            await Task.WhenAll(workers.Append(producer)).ConfigureAwait(false);
+            await Task.WhenAll(workers.Append(producer).Append(shellWorker)).ConfigureAwait(false);
+            transfersFinished = Stopwatch.GetTimestamp();
+            state.CopyTransferMilliseconds = Stopwatch.GetElapsedTime(transferStarted, transfersFinished).TotalMilliseconds;
             progress.FinishTransfers();
         }
         try
@@ -311,12 +380,16 @@ internal static class FastFileOperation
             await monitor.ConfigureAwait(false);
         }
         state.Status = FileOperationStatus.Completed;
+        state.CopyFinalizationMilliseconds = Stopwatch.GetElapsedTime(transfersFinished).TotalMilliseconds;
+        progress.ApplyCounters();
         state.CompletedItems = state.TotalItems;
         state.BytesCompleted = state.TotalBytes;
         state.WorkCompleted = state.TotalWork;
         state.UpdatedUtc = DateTime.UtcNow;
         (publishState ?? FileOperationStore.WriteState)(state);
     }
+
+    private sealed record ShellWork(CopyCandidate Candidate, string Name, DirectoryCompletion? Parent);
 
     private static void CheckOrdinaryItem(string path, FileAttributes attributes, FileAttributes unsupported = SpecialAttributes)
     {
@@ -371,6 +444,11 @@ internal static class FastFileOperation
     {
         private readonly long[] _workerBytes = new long[workerCount];
         private long _completedItems;
+        private int _fastFiles;
+        private long _shellBytes;
+        private int _shellItems;
+        private int _hasShellProgress;
+        private string? _warning;
         private string? _currentItem;
         private int _paused;
         private int _transfersFinished;
@@ -387,7 +465,27 @@ internal static class FastFileOperation
         internal void SetCurrentItem(string path) => Volatile.Write(ref _currentItem, path);
         internal void SetWorkerBytes(int index, ulong bytes) =>
             Interlocked.Exchange(ref _workerBytes[index], (long)Math.Min((ulong)long.MaxValue, bytes));
-        internal void CompleteFile() => Interlocked.Increment(ref _completedItems);
+        internal void CompleteFile()
+        {
+            Interlocked.Increment(ref _fastFiles);
+            Interlocked.Increment(ref _completedItems);
+        }
+        internal void SetShellProgress(ulong bytes, int items, string? currentItem)
+        {
+            Volatile.Write(ref _hasShellProgress, 1);
+            Interlocked.Exchange(ref _shellBytes, (long)Math.Min((ulong)long.MaxValue, bytes));
+            Volatile.Write(ref _shellItems, items);
+            if (currentItem is not null) SetCurrentItem(currentItem);
+        }
+        internal void AddWarning(string warning) => _warning = string.IsNullOrWhiteSpace(_warning)
+            ? warning : _warning + " " + warning;
+        internal void ApplyCounters()
+        {
+            state.FastCopyFiles = Volatile.Read(ref _fastFiles);
+            state.ShellCopyItems = Volatile.Read(ref _shellItems);
+            state.ByteProgressIsEstimated = Volatile.Read(ref _hasShellProgress) != 0;
+            state.Warning = _warning;
+        }
         internal void FinishTransfers() => Volatile.Write(ref _transfersFinished, 1);
         internal void CompleteDirectory(string path)
         {
@@ -419,14 +517,16 @@ internal static class FastFileOperation
             _nextPublishAt = now + 150;
             _publishedStatus = status;
             _publishedPhase = phase;
-            ulong bytes = 0;
+            ulong bytes = (ulong)Interlocked.Read(ref _shellBytes);
             for (int index = 0; index < _workerBytes.Length; index++)
                 bytes = AddSaturating(bytes, (ulong)Interlocked.Read(ref _workerBytes[index]));
             state.Status = status;
             state.Phase = phase;
             state.CurrentItem = Volatile.Read(ref _currentItem);
             state.BytesCompleted = Math.Max(state.BytesCompleted, Math.Min(state.TotalBytes, bytes));
-            state.CompletedItems = (int)Math.Min(state.TotalItems, Interlocked.Read(ref _completedItems));
+            state.CompletedItems = (int)Math.Min(state.TotalItems,
+                Interlocked.Read(ref _completedItems) + Volatile.Read(ref _shellItems));
+            ApplyCounters();
             state.WorkCompleted = Math.Min(state.TotalWork,
                 AddSaturating(state.BytesCompleted, (ulong)state.CompletedItems));
             state.UpdatedUtc = DateTime.UtcNow;

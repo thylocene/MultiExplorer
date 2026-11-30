@@ -33,11 +33,11 @@ public sealed class ShellWebNavigationTests
         Assert.Null(ShellWebNavigation.GetTarget(Device, _ => null));
     }
 
-    [Fact]
+    [OptionalFact("MULTIEXPLORER_DEVICE_METADATA_FIXTURES")]
+    [Trait("Category", "Integration")]
     public void DesignatedNetworkDevices_PresentationMetadataIsReadableWithoutLaunchingTheirPages()
     {
-        string? fixtures = Environment.GetEnvironmentVariable("MULTIEXPLORER_DEVICE_METADATA_FIXTURES");
-        if (fixtures is null) return;
+        string fixtures = OptionalTestEnvironment.Require("MULTIEXPLORER_DEVICE_METADATA_FIXTURES");
         using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fixtures));
         foreach (System.Text.Json.JsonElement device in document.RootElement.EnumerateArray())
             Assert.Equal(new Uri(device.GetProperty("Url").GetString()!).AbsoluteUri,

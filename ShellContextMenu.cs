@@ -556,38 +556,6 @@ internal static class ShellContextMenu
         }
     }
 
-    internal static bool TryInvokeDefaultShellCommand(
-        NativeMethods.IContextMenu contextMenu, IntPtr ownerWindow)
-    {
-        ArgumentNullException.ThrowIfNull(contextMenu);
-
-        IntPtr menu = NativeMethods.CreatePopupMenu();
-        if (menu == IntPtr.Zero) return false;
-
-        try
-        {
-            if (contextMenu.QueryContextMenu(menu, 0, 1, 0x7FFF,
-                    NativeMethods.CMF_DEFAULTONLY) < 0)
-                return false;
-
-            uint commandId = GetMenuDefaultItem(menu, false, 0);
-            if (commandId is 0 or uint.MaxValue or > 0x7FFF)
-            {
-                int itemCount = NativeMethods.GetMenuItemCount(menu);
-                commandId = Enumerable.Range(0, Math.Max(0, itemCount))
-                    .Select(position => GetMenuItemID(menu, position))
-                    .FirstOrDefault(static id => id is > 0 and <= 0x7FFF);
-            }
-
-            return commandId is > 0 and <= 0x7FFF
-                && InvokeShellCommand(contextMenu, ownerWindow, commandId - 1);
-        }
-        finally
-        {
-            NativeMethods.DestroyMenu(menu);
-        }
-    }
-
     internal static bool TryInvokeNamedShellCommand(
         NativeMethods.IContextMenu contextMenu,
         IntPtr ownerWindow, params string[] verbs) =>
@@ -651,10 +619,6 @@ internal static class ShellContextMenu
 
     [DllImport("user32.dll")]
     private static extern uint GetMenuItemID(IntPtr menu, int position);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetMenuDefaultItem(IntPtr menu,
-        [MarshalAs(UnmanagedType.Bool)] bool byPosition, uint flags);
 
     private sealed class ShellContextMenuMessageWindow : NativeWindow, IDisposable
     {
