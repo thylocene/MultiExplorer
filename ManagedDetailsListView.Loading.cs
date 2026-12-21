@@ -11,7 +11,6 @@ internal sealed partial class ManagedDetailsListView
     private PreparedDirectoryRows? _preparedRows;
     private readonly LinkedList<(string Path, IDisposable Watch)> _recentFolderWatches = [];
     private readonly Dictionary<string, int> _retainedFolderSizes = new(StringComparer.OrdinalIgnoreCase);
-    private string _displayedDirectoryPath = string.Empty;
     private CancellationTokenSource? _navigationPreparationCancellation;
     private Task? _navigationPreparationTask;
     private string? _navigationPreparationPath;
@@ -49,7 +48,7 @@ internal sealed partial class ManagedDetailsListView
             {
                 PreparedDirectoryRows prepared = PrepareDirectoryRows(snapshot, hidden, extensions, columns, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!prepared.TryGetCachedOrder(sort, out _)) prepared.GetDisplayOrder([], sort);
+                if (!prepared.TryGetCachedOrder(sort, out _)) prepared.GetDisplayOrder([], sort, new Dictionary<string, int>());
             }, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -61,15 +60,12 @@ internal sealed partial class ManagedDetailsListView
     }
 
     internal bool IsLoadingDirectory(string path) =>
-        _loadCancellation is { IsCancellationRequested: false }
-        && string.Equals(path, _folderPath, StringComparison.OrdinalIgnoreCase)
-        && !HasCompletedLoad(path);
+        _navigationPresentation.IsLoadingDirectory(path);
 
     private bool TryBindPreparedDirectory(DirectorySnapshot snapshot, bool hidden,
         bool extensions, IReadOnlyList<ColumnDefinition> columns, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested || IsDisposed || Disposing
-            || !string.Equals(snapshot.Path, _folderPath, StringComparison.OrdinalIgnoreCase)) return false;
+        if (Disposing || !_navigationPresentation.CanAccept(snapshot.Path, cancellationToken)) return false;
         _retainedFolderSizes[snapshot.Path] = snapshot.Items.Count;
         TrimRetainedWatches();
         PreparedDirectoryRows? cached;
@@ -82,7 +78,7 @@ internal sealed partial class ManagedDetailsListView
             return false;
         // Retain metadata ties from the last visit. A same-folder refresh can
         // reuse them only while that order is still the one on screen.
-        if (_sortColumnId != "Name" && string.Equals(_displayedDirectoryPath, snapshot.Path,
+        if (_sortColumnId != "Name" && string.Equals(_navigationPresentation.DisplayedPath, snapshot.Path,
                 StringComparison.OrdinalIgnoreCase) && !ReferenceEquals(_displayEntries, rows)) return false;
         lock (_preparedDirectoryGate)
         {
@@ -93,8 +89,7 @@ internal sealed partial class ManagedDetailsListView
         _entries = cached.Entries;
         BindDisplayEntries(CollectSelectedPaths(), rows);
         ApplyResponsiveColumnWidths();
-        _successfulLoadPath = snapshot.Path;
-        CompleteLoad(snapshot.Path, cancellationToken);
+        CompleteLoad(snapshot.Path, cancellationToken, success: true);
         return true;
     }
 
@@ -241,10 +236,11 @@ internal sealed partial class ManagedDetailsListView
     }
 
     private static ManagedFileItem[] PrepareDisplayOrder(IReadOnlyList<ManagedFileItem> source,
-        IReadOnlyList<ManagedFileItem> previous, DisplaySortState state, PreparedDirectoryRows? prepared)
+        IReadOnlyList<ManagedFileItem> previous, DisplaySortState state, PreparedDirectoryRows? prepared,
+        IReadOnlyDictionary<string, int> sortPriority)
     {
         ManagedFileItem[] rows = prepared is null || !ReferenceEquals(source, prepared.Entries)
-            ? BuildDisplayEntries(source, previous, state) : prepared.GetDisplayOrder(previous, state);
+            ? BuildDisplayEntries(source, previous, state, sortPriority) : prepared.GetDisplayOrder(previous, state, sortPriority);
         return state.GroupColumn is { } group && rows.Length >= VirtualizationThreshold
             ? AddVirtualGroupHeaders(rows, group) : rows;
     }
@@ -333,17 +329,21 @@ internal sealed partial class ManagedDetailsListView
             return true;
         }
 
-        internal ManagedFileItem[] GetDisplayOrder(IReadOnlyList<ManagedFileItem> previous, DisplaySortState state)
+        internal ManagedFileItem[] GetDisplayOrder(IReadOnlyList<ManagedFileItem> previous, DisplaySortState state,
+            IReadOnlyDictionary<string, int> sortPriority)
         {
             // Name sorting is independent of the previous order. Metadata ties
             // can reuse an order only when it is still the one displayed by the
             // caller. A different previous order must resolve its ties again.
             // Group labels can change with the date, so never retain those sorts.
-            bool reusable = state.GroupColumn is null;
+            // Also never cache when sort priority is active (non-empty).
+            bool reusable = state.GroupColumn is null && sortPriority.Count == 0;
             lock (_sortGate)
+            {
                 if (reusable && _cachedSort == state && _cachedOrder is { } cached
                     && (state.SortColumnId == "Name" || ReferenceEquals(previous, cached)))
                     return cached;
+            }
             ManagedFileItem[] sorted;
             lock (_sortGate)
             {
@@ -351,7 +351,7 @@ internal sealed partial class ManagedDetailsListView
                     && _changedEntries is { } changes
                     && (state.SortColumnId == "Name" || ReferenceEquals(previous, basis))
                         ? MergeChangedOrder(basis, changes, state, Entries.Count)
-                        : BuildDisplayEntries(Entries, previous, state);
+                        : BuildDisplayEntries(Entries, previous, state, sortPriority);
                 // Do not retain a chain of previous sorted arrays across refreshes.
                 _incrementalBaseOrder = null;
                 _incrementalBaseSort = null;

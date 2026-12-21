@@ -56,6 +56,9 @@ internal sealed class BusySpinner : Control
             (ClientSize.Height - diameter) / 2, diameter, diameter);
         _trackPen.Width = stroke;
         _arcPen.Width = stroke;
+        bool darkSurface = BackColor.GetBrightness() < .5F;
+        _trackPen.Color = darkSurface ? ThemeManager.Border : Color.FromArgb(220, 231, 243);
+        _arcPen.Color = darkSurface ? ThemeManager.AccentText : Color.FromArgb(0, 103, 192);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         e.Graphics.DrawEllipse(_trackPen, bounds);
         float sweep = 110 + 50 * (float)Math.Sin(_phase * Math.PI / 180);

@@ -63,6 +63,7 @@ public partial class MainForm : Form, IMessageFilter
     private LogEntry? _currentStatusEntry;
 
     private readonly NotifyIcon          _trayIcon;
+    private readonly ArchiveErrorNotifier _archiveNotifier;
     private StartupTrayNotification? _startupNotification;
     private readonly ToolStripMenuItem   _miMinimizeToTray;
     private readonly ContextMenuStrip    _trayMenu;
@@ -105,10 +106,13 @@ public partial class MainForm : Form, IMessageFilter
         Func<Task>? synchronizeStartupRegistration = null,
         Action<AppSettings>? saveSettings = null,
         IWindowsLongPathSupport? windowsLongPathSupport = null,
-        IOfficeDocumentRenderer? officeRenderer = null)
+        IOfficeDocumentRenderer? officeRenderer = null,
+        ArchiveOperationManager? archiveOperations = null,
+        IArchiveCreationService? archiveCreationService = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         _settings = settings;
+        _archiveOperations = archiveOperations ?? new ArchiveOperationManager();
         SmoothWheelMessageFilter.Enabled = settings.SmoothScrollingEnabled;
         _saveSettings = saveSettings ?? SettingsManager.Save;
         _windowsLongPathSupport = windowsLongPathSupport ?? new WindowsLongPathSupport();
@@ -154,10 +158,10 @@ public partial class MainForm : Form, IMessageFilter
         MinimumSize = SizeFromClientSize(new Size(MinimumWindowWidth, 600));
 
         _layoutPanel = new Panel { Dock = DockStyle.Fill };
-        var archivePreferences = new ArchiveCreationPreferences(_settings, _saveSettings);
+        var archivePreferences = new ArchiveCreationPreferences(_settings, SaveArchivePreferences);
         var renameService = new FileRenameService(new RenameDialogInteraction(this), _operations.StartFolderMergeAsync);
-        _leftPanel   = new PanelView(archivePreferences, renameService: renameService, officeRenderer: _officeRenderer, viewerShutdown: _viewerShutdown) { TabIndex = 0, AccessibleName = "Left pane" };
-        _rightPanel  = new PanelView(archivePreferences, renameService: renameService, officeRenderer: _officeRenderer, viewerShutdown: _viewerShutdown) { TabIndex = 2, AccessibleName = "Right pane" };
+        _leftPanel   = new PanelView(archivePreferences, archiveCreationService, renameService: renameService, officeRenderer: _officeRenderer, viewerShutdown: _viewerShutdown, archiveOperations: _archiveOperations) { TabIndex = 0, AccessibleName = "Left pane" };
+        _rightPanel  = new PanelView(archivePreferences, archiveCreationService, renameService: renameService, officeRenderer: _officeRenderer, viewerShutdown: _viewerShutdown, archiveOperations: _archiveOperations) { TabIndex = 2, AccessibleName = "Right pane" };
         InitializeComponent();
         _leftPanel.SetMaximumTabsPerPane(_settings.MaximumTabsPerPane);
         _rightPanel.SetMaximumTabsPerPane(_settings.MaximumTabsPerPane);
@@ -344,7 +348,12 @@ public partial class MainForm : Form, IMessageFilter
         _trayIcon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowMainWindow(); };
         _trayIcon.BalloonTipClicked += (_, _) => ShowMainWindow();
 
+        _archiveNotifier = new ArchiveErrorNotifier(this, _trayIcon, () => _isInSystemTray);
+        _leftPanel.SetArchiveNotifier(_archiveNotifier);
+        _rightPanel.SetArchiveNotifier(_archiveNotifier);
+
         _operations.OperationsChanged += OnOperationsChanged;
+        _archiveOperations.OperationsChanged += OnArchiveOperationsChanged;
         _operations.OperationsBecameIdle += OnOperationsBecameIdle;
         _operations.OperationFinished += OnOperationFinished;
         _leftPanel.HistoryRequested += OnHistoryRequested;
@@ -380,6 +389,8 @@ public partial class MainForm : Form, IMessageFilter
         Rectangle workArea = screen.WorkingArea;
         return new OperationWindowPlacement
         {
+            OwnerWindowHandle = Handle.ToInt64(),
+            OwnerProcessId = Environment.ProcessId,
             AnchorLeft = anchor.Left,
             AnchorTop = anchor.Top,
             AnchorWidth = anchor.Width,
@@ -400,7 +411,6 @@ public partial class MainForm : Form, IMessageFilter
             return true;
 
         using var dialog = new DeleteConfirmationDialog(operation, paths);
-        dialog.TopMost = true;
         return dialog.ShowDialog(this) == DialogResult.OK;
     }
 
@@ -439,6 +449,14 @@ public partial class MainForm : Form, IMessageFilter
         _rightPanel.ApplyTheme();
         _fileSearchDialog?.ApplyTheme();
         _keyboardShortcutsForm?.ApplyTheme();
+        foreach (Form window in Application.OpenForms.Cast<Form>().ToArray())
+        {
+            if (window is ArchiveCreateDialog or ArchiveExtractionProgressForm)
+            {
+                ThemeManager.ApplyTo(window);
+                if (window.IsHandleCreated) ThemeManager.ApplyNativeWindow(window.Handle);
+            }
+        }
         ThemeManager.ApplyToolStrip(_statusBar);
         ThemeManager.ApplyToolStrip(_trayMenu);
         BackColor = ThemeManager.Background;
@@ -907,10 +925,10 @@ public partial class MainForm : Form, IMessageFilter
             }
             return;
         }
-        if (!_skipOperationPrompt && _operations.ActiveCount > 0 && userRequestedExit)
+        if (!_skipOperationPrompt && ActiveOperationCount > 0 && userRequestedExit)
         {
             using var dialog = new OperationExitDialog(
-                _operations.ActiveCount, _operations.DescribeActiveOperations());
+                ActiveOperationCount, DescribeActiveWork(), _archiveOperations.ActiveCount);
             dialog.ShowDialog(this);
             switch (dialog.Choice)
             {
@@ -921,13 +939,16 @@ public partial class MainForm : Form, IMessageFilter
                     _forceClose = false;
                     _exitWhenOperationsComplete = true;
                     HideMainWindowToTray();
+                    BeginInvoke((MethodInvoker)(() => OnOperationsBecameIdle(this, EventArgs.Empty)));
                     return;
                 case OperationExitChoice.CancelAndExit:
                     e.Cancel = true;
                     _forceClose = false;
                     _exitWhenOperationsComplete = true;
                     _operations.CancelAll();
+                    _archiveOperations.CancelAll();
                     HideMainWindowToTray();
+                    BeginInvoke((MethodInvoker)(() => OnOperationsBecameIdle(this, EventArgs.Empty)));
                     return;
                 default:
                     e.Cancel = true;
@@ -958,11 +979,22 @@ public partial class MainForm : Form, IMessageFilter
             return;
         }
 
+        if (e.CloseReason == CloseReason.WindowsShutDown)
+            _archiveOperations.CancelAll();
+        else
+        {
+            _archiveOperations.StopAcceptingNewOperations();
+            foreach (ArchiveCreateDialog window in Application.OpenForms.OfType<ArchiveCreateDialog>().ToArray())
+                window.MainWindowClosed(_archiveOperations);
+            _leftPanel.ContinueArchivesAfterMainWindowCloses();
+            _rightPanel.ContinueArchivesAfterMainWindowCloses();
+        }
         CancelInitialPresentation();
         CancelTrayRestore();
         Application.RemoveMessageFilter(this);
         _startupNotification?.Dispose();
         _startupNotification = null;
+        _archiveNotifier.Dispose();
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         _pathPollTimer.Stop();
@@ -971,6 +1003,7 @@ public partial class MainForm : Form, IMessageFilter
         _statusClearTimer.Dispose();
         AppLog.MessageLogged -= OnLogMessage;
         _operations.OperationsChanged -= OnOperationsChanged;
+        _archiveOperations.OperationsChanged -= OnArchiveOperationsChanged;
         _operations.OperationsBecameIdle -= OnOperationsBecameIdle;
         _operations.OperationFinished -= OnOperationFinished;
         _operations.Dispose();
@@ -995,11 +1028,20 @@ public partial class MainForm : Form, IMessageFilter
             _startupNotification?.Dispose();
             _startupNotification = null;
             _operations.OperationsChanged -= OnOperationsChanged;
+            _archiveOperations.OperationsChanged -= OnArchiveOperationsChanged;
             _operations.OperationsBecameIdle -= OnOperationsBecameIdle;
             _operations.OperationFinished -= OnOperationFinished;
             _operations.Dispose();
         }
         base.Dispose(disposing);
+        // The window and its children are destroyed, so the UI thread no longer
+        // answers accessibility requests that could wait on a browser STA. Only
+        // now let the hidden exit-time browser hosts finish their slow teardown.
+        if (disposing)
+        {
+            _leftPanel.ReleaseDetachedBrowsers();
+            _rightPanel.ReleaseDetachedBrowsers();
+        }
     }
 
     internal Task ShutdownFileViewersAsync()
@@ -1384,7 +1426,7 @@ public partial class MainForm : Form, IMessageFilter
 
     private void OnOperationsBecameIdle(object? sender, EventArgs e)
     {
-        if (!_exitWhenOperationsComplete) return;
+        if (!_exitWhenOperationsComplete || ActiveOperationCount > 0) return;
         _exitWhenOperationsComplete = false;
         _skipOperationPrompt = true;
         _forceClose = true;
@@ -1393,10 +1435,10 @@ public partial class MainForm : Form, IMessageFilter
 
     private void UpdateOperationTrayStatus()
     {
-        int active = _operations.ActiveCount;
+        int active = ActiveOperationCount;
         _trayIcon.Text = active == 0
             ? "MultiExplorer"
-            : $"MultiExplorer — {active} file operation(s) active";
+            : $"MultiExplorer — {active} operation(s) active";
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -2253,6 +2295,8 @@ public partial class MainForm : Form, IMessageFilter
         _saveSettings(_settings);
         UpdateStartWithWindowsUi();
     }
+
+    private void MainForm_Disposed(object? sender, EventArgs e) => _archiveNotifier?.Dispose();
 
     private void OnMinimizeToTrayToggled(object? sender, EventArgs e) =>
         _miMinimizeToTray.Checked = !_settings.MinimizeToTray;

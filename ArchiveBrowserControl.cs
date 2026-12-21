@@ -40,10 +40,33 @@ internal sealed partial class ArchiveBrowserControl : UserControl
 
     internal async Task LoadArchiveAsync()
     {
-        ArchiveCatalog catalog = await ArchiveCatalog.LoadAsync(ArchivePath, _lifetime.Token, _passwords);
-        if (IsDisposed || Disposing) return;
-        _catalog = catalog;
-        ShowFolder(string.Empty);
+        StartOperation();
+        CancellationTokenSource operation = _operation!;
+        prgReading.Value = 0;
+        prgReading.Style = ProgressBarStyle.Marquee;
+        prgReading.Visible = true;
+        var progress = new CoalescingUiProgress<ArchiveLoadingProgress>(this, update =>
+        {
+            if (!ReferenceEquals(_operation, operation) || operation.IsCancellationRequested) return;
+            lblStatus.Text = update.Percentage is { } percentage
+                ? $"Reading archive: {percentage}% — {update.EntriesRead:N0} entries"
+                : $"Reading archive: {update.EntriesRead:N0} entries";
+            if (update.CurrentItem is { } item) lblStatus.Text += Environment.NewLine + item;
+            prgReading.Style = update.Percentage.HasValue ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
+            prgReading.Value = Math.Clamp(update.Percentage ?? 0, 0, 100);
+        });
+        try
+        {
+            ArchiveCatalog catalog = await ArchiveCatalog.LoadAsync(ArchivePath, operation.Token, _passwords, progress);
+            if (IsDisposed || Disposing) return;
+            _catalog = catalog;
+            ShowFolder(string.Empty);
+        }
+        finally
+        {
+            if (!IsDisposed && !Disposing) prgReading.Visible = false;
+            FinishOperation();
+        }
     }
 
     private string? PromptForPassword(ArchivePasswordException exception)

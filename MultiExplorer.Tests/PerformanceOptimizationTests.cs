@@ -282,7 +282,7 @@ public sealed class PerformanceOptimizationTests
         object state = Activator.CreateInstance(sortType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
             null, [column, ascending, foldersWithFiles, group, groupAscending], null)!;
         var sorted = (IEnumerable)typeof(ManagedDetailsListView).GetMethod("BuildDisplayEntries", HiddenStatic)!
-            .Invoke(null, [rows, previous, state])!;
+            .Invoke(null, [rows, previous, state, new Dictionary<string, int>()])!;
         return sorted.Cast<object>().Select(row => (string)row.GetType().GetProperty("Name")!.GetValue(row)!).ToArray();
     }
 

@@ -10,8 +10,8 @@ internal sealed partial class ManagedDetailsListView
 
     bool ISmoothWheelTarget.TrySmoothWheel(int delta, bool horizontal, Func<bool> motionEnabled)
     {
-        if (_navigationFrameLoading) return true;
-        if (_navigationReveal < 1) FinishNavigationPresentation();
+        if (_navigationPresentation.IsLoadingFrame) return true;
+        if (_navigationPresentation.Reveal < 1) FinishNavigationPresentation();
         if (horizontal || Control.ModifierKeys != Keys.None || !Direct3DRenderingActive
             || _groupColumn is not null || IsInlineRenameActive() || _displayEntries.Count == 0) return false;
         int height = SmoothRowHeight();
@@ -29,7 +29,7 @@ internal sealed partial class ManagedDetailsListView
     void ISmoothWheelTarget.CancelSmoothWheel()
     {
         _smoothWheel?.Stop();
-        if (!_navigationFrameLoading && _navigationReveal < 1) FinishNavigationPresentation();
+        if (!_navigationPresentation.IsLoadingFrame && _navigationPresentation.Reveal < 1) FinishNavigationPresentation();
     }
 
     private void ApplySmoothWheel(double position)

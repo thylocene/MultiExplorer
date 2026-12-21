@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using Xunit.Abstractions;
@@ -36,7 +36,6 @@ public sealed class ReviewRegressionTests(ITestOutputHelper output)
                 Set(host, "_currentPath", path);
                 Set(host, "_networkPathStatus", NetworkPathStatus.Available);
                 Set(host, "_nextNetworkCheckTick", long.MaxValue);
-                Set(host, "_nextPathRefreshTick", long.MaxValue);
                 Set(panel, "_lastActivePath", path);
                 Invoke(panel, "RefreshManagedDetailsView", true);
                 try { await WaitUntil(() => list.Visible && list.HasLoadedDirectory(path)); }
@@ -83,7 +82,6 @@ public sealed class ReviewRegressionTests(ITestOutputHelper output)
     {
         await WithPanel(async (panel, host, list, folder) =>
         {
-            Set(host, "_nextPathRefreshTick", long.MaxValue);
             foreach (int count in new[] { 10000, 50000, 100000 })
             {
                 DateTime stamp = DateTime.Now;

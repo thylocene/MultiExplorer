@@ -280,6 +280,8 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
         // Run on the owning STA, before the tree can paint. Applying the theme
         // only after navigation completes exposes its default white background.
         ThemeManager.ApplyNativeWindow(thread.Handle);
+        ThemeManager.RepairNativeNavigationTheme(thread.Handle);
+        InstallNativeDetailsSeparatorHook();
         if (ReadNativeFileViewLayout(thread) is { } layout)
             Volatile.Write(ref _fileViewLayout, layout);
         PostToUi(() =>
@@ -296,6 +298,8 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
                 // Shell can create more children between the layout callback
                 // and this reveal. Theme those too before their first paint.
                 ThemeManager.ApplyNativeWindow(thread.Handle);
+                ThemeManager.RepairNativeNavigationTheme(thread.Handle);
+                InstallNativeDetailsSeparatorHook();
                 NativeMethods.ShowWindow(thread.Handle, 4); // SW_SHOWNOACTIVATE
             });
         });
@@ -831,6 +835,8 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
                     ref _queuedNativeThemeThread, null, thread), thread)
                 || !ReferenceEquals(thread, _browserThread)) return;
             ThemeManager.ApplyNativeWindow(thread.Handle);
+            ThemeManager.RepairNativeNavigationTheme(thread.Handle);
+            InstallNativeDetailsSeparatorHook();
         });
     }
 
@@ -1135,9 +1141,13 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
                     || generation != Volatile.Read(ref _networkProbeGeneration)
                     || _networkPathStatus != NetworkPathStatus.NotNetwork) return;
                 string? livePath = QueryLivePath();
+                // A network folder here is the Shell's previous view while a
+                // redirected local browse is still pending; network
+                // navigations always pass through the availability check.
                 if (livePath is not null && ReferenceEquals(thread, _browserThread)
                     && !_shutdownForDisposal && generation == Volatile.Read(ref _networkProbeGeneration)
-                    && _networkPathStatus == NetworkPathStatus.NotNetwork)
+                    && _networkPathStatus == NetworkPathStatus.NotNetwork
+                    && !IsNetworkPath(livePath))
                     _currentPath = livePath;
             }
             finally { Interlocked.CompareExchange(ref _pathPollPendingThread, null, thread); }
@@ -1993,6 +2003,11 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
+        QueueNavigationThemeRefresh();
+    }
+
+    private void QueueNavigationThemeRefresh()
+    {
         _navigationThemeRefreshCancellation?.Cancel();
         _navigationThemeRefreshCancellation?.Dispose();
         _navigationThemeRefreshCancellation = null;
@@ -3234,7 +3249,7 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
         if (_browser == null) return;
 
         var settings = CreateHeaderEnabledFolderSettings(viewMode);
-        int hr = _browser.SetFolderSettings(ref settings);
+        _ = _browser.SetFolderSettings(ref settings);
     }
 
     /// <summary>Selects all items in the current shell view.</summary>
@@ -3962,6 +3977,14 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
         ArgumentNullException.ThrowIfNull(targets);
         if (IsDisposed || Disposing) return false;
 
+        // Navigation callbacks publish both the current and pending location.
+        // An unrelated view does not need a live Shell round trip before a
+        // delete can be queued, especially while that view is busy enumerating.
+        string currentPath = GetCurrentPath();
+        if (!string.IsNullOrWhiteSpace(currentPath)
+            && FindDeletionEscapePath([currentPath, Volatile.Read(ref _pendingNavigationPath)], targets) is null)
+            return true;
+
         BrowserThread? thread = _browserThread;
         string? livePath = null;
         if (thread is not null && _browser is not null)
@@ -4449,7 +4472,10 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             _nativeDetailsSeparatorHook?.Dispose();
             _nativeDetailsSeparatorHook = nativeList == IntPtr.Zero ? null
                 : new NativeDetailsSeparatorHook(nativeList,
-                    () => Volatile.Read(ref _currentViewMode) == (int)FVM_DETAILS);
+                    () => Volatile.Read(ref _currentViewMode) == (int)FVM_DETAILS,
+                    // Local folders also use DirectUI's own dark canvas when
+                    // the managed Details list is not covering the native view.
+                    () => Volatile.Read(ref _managedFileListActive) == 0);
         }
         _nativeDetailsSeparatorHook?.InvalidateView();
     }
@@ -4908,6 +4934,14 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     private bool _launchAfterTeardown;
     private bool _shutdownForDisposal;
     private bool _detachBrowserForDisposal;
+    private BrowserThread? _detachedExitBrowserThread;
+
+    /// <summary>
+    /// Destroys a browser host that an application-exit shutdown left alive.
+    /// Does not wait for the Shell's deregistration to finish.
+    /// </summary>
+    internal void ReleaseDetachedBrowser() =>
+        Interlocked.Exchange(ref _detachedExitBrowserThread, null)?.FinishDetachedShutdown();
 
     internal Task BrowserTeardown => _browserTeardown;
     internal Task BrowserWindowDetached =>
@@ -4924,6 +4958,9 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     internal void CancelDisposalPreparation()
     {
         if (IsDisposed || Disposing) return;
+        // The cancelled exit left its hidden browser host alive; finish it off
+        // before a replacement browser is created.
+        ReleaseDetachedBrowser();
         bool relaunch = _browserWasLaunched || _browserThread is not null || !_browserTeardown.IsCompleted;
         _shutdownForDisposal = false;
         _detachBrowserForDisposal = false;
@@ -4997,6 +5034,7 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     private void BeginBrowserThreadShutdown(BrowserThread thread, Action? cleanup = null)
     {
         _retiringBrowserThread = thread;
+        if (_detachBrowserForDisposal) _detachedExitBrowserThread = thread;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _browserTeardown = completion.Task;
         _ = FinishBrowserTeardownAsync(thread, thread.ShutdownAsync(cleanup, _detachBrowserForDisposal), completion);
@@ -5048,7 +5086,13 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             _events = null;
             if (browser is NativeMethods.IObjectWithSite ows)
                 ows.SetSite(null);
-            if (_browserThread is not { } owner || NativeMethods.GetWindowThreadProcessId(owner.Handle, out _) != 0)
+            // At application exit the view is already hidden and detached.
+            // Destroy() unregisters Shell change notifications with a
+            // synchronous SendMessage to a window outside this process, which can
+            // take many seconds and also blocks UI Automation calls during exit.
+            // The process ending releases those registrations and windows.
+            if (!_detachBrowserForDisposal
+                && (_browserThread is not { } owner || NativeMethods.GetWindowThreadProcessId(owner.Handle, out _) != 0))
                 browser.Destroy();
         }
         catch (Exception ex)
@@ -5121,7 +5165,11 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             // selection Windows restores on Back/Forward. Network idle polling
             // deliberately avoids these Shell queries.
             RequestSelectionSnapshotRefresh();
-            PostToUi(() => NavigationChanged?.Invoke(this, EventArgs.Empty));
+            PostToUi(() =>
+            {
+                QueueNavigationThemeRefresh();
+                NavigationChanged?.Invoke(this, EventArgs.Empty);
+            });
         }
         if (isCurrentNetworkBrowse)
             PostToUi(() =>
@@ -5147,6 +5195,9 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             return unchecked((int)0x80004004); // Open HTTP(S) externally; retain the current Shell view.
 
         if (TryRedirectNetworkShortcutNavigation(path))
+            return unchecked((int)0x80004004); // E_ABORT cancels this navigation.
+
+        if (TryRedirectShellNetworkNavigation(path))
             return unchecked((int)0x80004004); // E_ABORT cancels this navigation.
 
         Volatile.Write(ref _pendingNavigationPath, path);

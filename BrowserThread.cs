@@ -77,7 +77,7 @@ internal sealed class BrowserThread : IDisposable
     {
         EnsureClassRegistered();
 
-        _thread = new Thread(() => ThreadMain(parent, width, height))
+        _thread = new Thread(() => ThreadMain(width, height))
         {
             IsBackground = true,
             Name         = "MultiExplorer.BrowserThread",
@@ -123,7 +123,7 @@ internal sealed class BrowserThread : IDisposable
         }
     }
 
-    private void ThreadMain(IntPtr parent, int width, int height)
+    private void ThreadMain(int width, int height)
     {
         try
         {
@@ -383,6 +383,19 @@ internal sealed class BrowserThread : IDisposable
                     // The UI parent can then close without destroying a busy child.
                     if (detachFromParent) DetachHostWindow();
                     cleanup?.Invoke();
+                    if (detachFromParent)
+                    {
+                        // Application exit: the host is already hidden and has no
+                        // parent. Destroying it would close the Shell view's windows,
+                        // which unregister change notifications with a synchronous
+                        // SendMessage to a window outside this process and can wait
+                        // for many seconds. Keep this background STA pumping instead
+                        // (so cross-apartment calls made during exit are answered);
+                        // FinishDetachedShutdown destroys the host later.
+                        _detachedHostAlive = true;
+                        _nativeCleanup.TrySetResult();
+                        return;
+                    }
                     DestroyHostWindow();
                     // The parent can now be disposed or recreated. OLE apartment
                     // rundown may continue independently after all owned UI and
@@ -397,7 +410,8 @@ internal sealed class BrowserThread : IDisposable
                 }
                 finally
                 {
-                    NativeMethods.PostThreadMessageW(_threadId, NativeMethods.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+                    if (!detachFromParent || !_nativeCleanup.Task.IsCompletedSuccessfully)
+                        NativeMethods.PostThreadMessageW(_threadId, NativeMethods.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
                 }
             };
             // Once the host HWND is gone an OLE modal loop may ignore thread
@@ -415,6 +429,32 @@ internal sealed class BrowserThread : IDisposable
     }
 
     public void Dispose() => _ = ShutdownAsync();
+
+    private bool _detachedHostAlive;
+
+    /// <summary>
+    /// Completes a shutdown that left its hidden host window alive (see
+    /// <see cref="ShutdownAsync"/> with <c>detachFromParent</c>): destroys the host
+    /// and ends the thread. Call once nothing on the UI thread can wait on this
+    /// STA any more. Does not wait; the Shell's change-notification
+    /// deregistration may take seconds on this background thread.
+    /// </summary>
+    internal void FinishDetachedShutdown()
+    {
+        lock (_workGate)
+        {
+            // Queued after the shutdown work item, so this sees its outcome.
+            _work.Enqueue(() =>
+            {
+                if (!_detachedHostAlive) return;
+                _detachedHostAlive = false;
+                try { DestroyHostWindow(); }
+                catch (Exception ex) { AppLog.Debug(ex, nameof(FinishDetachedShutdown), "Could not destroy the detached browser host."); }
+                finally { NativeMethods.PostThreadMessageW(_threadId, NativeMethods.WM_QUIT, IntPtr.Zero, IntPtr.Zero); }
+            });
+            WakePump();
+        }
+    }
 
     [DllImport("ole32.dll", ExactSpelling = true)]
     private static extern int CoWaitForMultipleHandles(uint flags, uint timeout, uint count,

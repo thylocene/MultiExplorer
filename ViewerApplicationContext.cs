@@ -1,13 +1,13 @@
 namespace MultiExplorer;
 
-/// <summary>Keeps the UI message loop alive until owned viewer cleanup finishes.</summary>
+/// <summary>Keeps the UI message loop alive for compression and viewer cleanup after the main window closes.</summary>
 internal sealed class ViewerApplicationContext : ApplicationContext
 {
     private readonly Func<Task> _shutdown;
     private bool _exiting;
 
     internal ViewerApplicationContext(MainForm mainForm)
-        : this(mainForm, (mainForm ?? throw new ArgumentNullException(nameof(mainForm))).ShutdownFileViewersAsync) { }
+        : this(mainForm, (mainForm ?? throw new ArgumentNullException(nameof(mainForm))).ShutdownForApplicationExitAsync) { }
 
     internal ViewerApplicationContext(Form mainForm, Func<Task> shutdown) : base(mainForm)
     {

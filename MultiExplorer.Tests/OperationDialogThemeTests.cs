@@ -10,22 +10,30 @@ namespace MultiExplorer.Tests;
 public sealed class OperationDialogThemeTests
 {
     [Theory]
-    [InlineData(false, 1F)]
-    [InlineData(false, 1.5F)]
-    [InlineData(false, 2F)]
-    [InlineData(false, 2.5F)]
-    [InlineData(true, 1F)]
-    [InlineData(true, 1.5F)]
-    [InlineData(true, 2F)]
-    [InlineData(true, 2.5F)]
-    public Task HostDialogs_ThemeAllControlsAndNativeFramesAtSupportedScalesAsync(bool dark, float scale) => OnStaAsync(() =>
+    [InlineData(false, 1F, false)]
+    [InlineData(false, 1.5F, false)]
+    [InlineData(false, 2F, false)]
+    [InlineData(false, 2.5F, false)]
+    [InlineData(true, 1F, false)]
+    [InlineData(true, 1.5F, false)]
+    [InlineData(true, 2F, false)]
+    [InlineData(true, 2.5F, false)]
+    [InlineData(false, 1F, true)]
+    [InlineData(false, 1.5F, true)]
+    [InlineData(false, 2F, true)]
+    [InlineData(false, 2.5F, true)]
+    [InlineData(true, 1F, true)]
+    [InlineData(true, 1.5F, true)]
+    [InlineData(true, 2F, true)]
+    [InlineData(true, 2.5F, true)]
+    public Task HostDialogs_ThemeAllControlsAndNativeFramesAtSupportedScalesAsync(bool dark, float scale, bool moving) => OnStaAsync(() =>
     {
         Host.ApplicationTheme previous = Host.ThemeManager.Current;
         try
         {
             Host.ThemeManager.SetCurrent(dark ? Host.ApplicationTheme.Dark : Host.ApplicationTheme.Light);
-            using var choice = new Host.CopyConflictDialog(4);
-            using var review = new Host.CopyConflictReviewDialog(MakePlan());
+            using var choice = new Host.CopyConflictDialog(4, moving ? Host.FileOperationKind.Move : Host.FileOperationKind.Copy);
+            using var review = new Host.CopyConflictReviewDialog(MakePlan(), moving ? Host.FileOperationKind.Move : Host.FileOperationKind.Copy);
             using var progress = new Host.OperationProgressForm();
             var state = new Host.FileOperationState
             {
@@ -41,6 +49,14 @@ public sealed class OperationDialogThemeTests
                 form.Scale(new SizeF(scale, scale));
                 form.Show();
                 form.PerformLayout();
+                string? captureRoot = Environment.GetEnvironmentVariable("MULTIEXPLORER_MOVE_THEME_CAPTURE_DIR");
+                if (!string.IsNullOrWhiteSpace(captureRoot) && form is not Host.OperationProgressForm)
+                {
+                    Directory.CreateDirectory(captureRoot);
+                    using var capture = new Bitmap(form.Width, form.Height);
+                    form.DrawToBitmap(capture, new Rectangle(Point.Empty, capture.Size));
+                    capture.Save(Path.Combine(captureRoot, $"{(moving ? "move" : "copy")}-{(dark ? "dark" : "light")}-{scale}-{form.GetType().Name}.png"));
+                }
                 AssertPalette(form, dark);
                 Assert.All(Descendants(form).OfType<Host.RoundedButton>(), button =>
                 {

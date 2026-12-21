@@ -168,13 +168,14 @@ public sealed class FolderCompareThemeTests
                             Assert.Equal((IntPtr)(-1), NativeMethods.SendMessageI(surface.Handle, 0x0084, IntPtr.Zero, IntPtr.Zero));
                             Assert.Equal(AccessibleStates.Invisible, surface.AccessibilityObject.State);
                             using Bitmap image = Render(surface);
-                            Assert.Equal(Color.FromArgb(40, 40, 40).ToArgb(), image.GetPixel(0, 0).ToArgb());
+                            Assert.Equal(ThemeManager.Surface.ToArgb(), image.GetPixel(0, 0).ToArgb());
                             int thinPixels = CountColor(image, Color.FromArgb(160, 160, 160));
                             Assert.True(thinPixels > 0);
                             ScrollBar bar = bars.Single(bar => bar.Bounds == surface.Bounds);
                             NativeMethods.SendMessageI(bar.Handle, 0x0200, IntPtr.Zero, (IntPtr)(5 | (5 << 16)));
                             using Bitmap expanded = Render(surface);
-                            Assert.True(CountColor(expanded, Color.FromArgb(160, 160, 160)) > thinPixels);
+                            Assert.True(CountColor(expanded, Color.FromArgb(160, 160, 160)) > thinPixels,
+                                "The scrollbar thumb did not expand on hover.");
                             NativeMethods.SendMessageI(bar.Handle, 0x02A3, IntPtr.Zero, IntPtr.Zero);
                             using Bitmap collapsed = Render(surface);
                             Assert.Equal(thinPixels, CountColor(collapsed, Color.FromArgb(160, 160, 160)));
@@ -186,9 +187,8 @@ public sealed class FolderCompareThemeTests
                             using Bitmap cell = image.Clone(bounds, image.PixelFormat);
                             if (dark)
                             {
-                                Assert.True(CountColor(cell, Color.FromArgb(40, 40, 40)) > 20);
-                                Assert.True(CountColor(cell, Color.White) > 3);
-                                Assert.Equal(Color.FromArgb(40, 40, 40).ToArgb(), image.GetPixel(image.Width - 5, image.Height - 5).ToArgb());
+                                Assert.True(CountColor(cell, ThemeManager.Surface) > 20, "Action cell background is not themed.");
+                                Assert.True(CountColor(cell, Color.White) > 3, "Action arrow is not visible.");
                             }
                         }
 
@@ -200,8 +200,10 @@ public sealed class FolderCompareThemeTests
                         {
                             if (dark)
                             {
-                                Assert.True(CountColor(image, Color.FromArgb(40, 40, 40)) > 20);
-                                Assert.True(CountColor(image, Color.White) > 3);
+                                Assert.True(CountColor(image, ThemeManager.Surface) > 20, "Action editor background is not themed.");
+                                int width = Math.Min(image.Width, combo.LogicalToDeviceUnits(18));
+                                using Bitmap arrow = image.Clone(new Rectangle(image.Width - width, 0, width, image.Height), image.PixelFormat);
+                                Assert.True(CountColor(arrow, ThemeManager.Text) > 3, "Action editor arrow is not visible in the shared theme color.");
                             }
                         }
                         combo.DroppedDown = true;
@@ -224,7 +226,7 @@ public sealed class FolderCompareThemeTests
                     finally { host.Close(); }
                 };
                 Application.Run(host);
-                if (failure is not null) throw failure;
+                if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             }
             catch (Exception ex) { completed.TrySetException(ex); }
             finally

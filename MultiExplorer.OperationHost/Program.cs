@@ -12,7 +12,9 @@ internal static class Program
         {
             bool exitWhenIdle = args.Contains(
                 "--exit-when-idle", StringComparer.OrdinalIgnoreCase);
-            return RunBroker(exitWhenIdle);
+            TimeSpan? idleTimeout = args.Contains("--reuse", StringComparer.OrdinalIgnoreCase)
+                ? FileOperationStore.BrokerReuseTimeout : null;
+            return RunBroker(exitWhenIdle, idleTimeout);
         }
 
         string? requestPath = args.Length == 2 && args[0] == "--request"
@@ -52,7 +54,7 @@ internal static class Program
         }
     }
 
-    private static int RunBroker(bool exitWhenIdle)
+    private static int RunBroker(bool exitWhenIdle, TimeSpan? idleTimeout)
     {
         using var mutex = new Mutex(initiallyOwned: false,
             FileOperationStore.BrokerMutexName);
@@ -67,7 +69,19 @@ internal static class Program
         }
 
         if (!ownsMutex)
-            return 0;
+        {
+            if (OperationBrokerWakeup.TryNotify()) return 0;
+            // A broker that withdrew readiness may be releasing its lifetime
+            // mutex. This launcher is a separate process, not the application's
+            // UI thread. Give that handover a bounded opportunity to finish.
+            try { ownsMutex = mutex.WaitOne(TimeSpan.FromSeconds(2)); }
+            catch (AbandonedMutexException) { ownsMutex = true; }
+            if (!ownsMutex)
+            {
+                OperationBrokerWakeup.TryNotify();
+                return 0;
+            }
+        }
 
         try
         {
@@ -75,7 +89,7 @@ internal static class Program
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            using var context = new OperationBrokerContext(exitWhenIdle);
+            using var context = new OperationBrokerContext(exitWhenIdle, idleTimeout: idleTimeout);
             using var scrolling = new SmoothWheelMessageFilter();
             Application.Run(context);
             return 0;

@@ -33,36 +33,52 @@ public sealed class LogMaintenanceTests
         finally { root.Delete(recursive: true); }
     }
 
-    [Fact]
-    public async Task SettingsDiagnostics_ClearActionIsAwaitedAndReportsCompletion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SettingsLogButtons_RunImmediatelyAndPreservePendingChanges(bool changeSetting)
     {
         await PanelInitialLoadingTests.RunOnStaAsync(async owner =>
         {
             var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             int requests = 0;
+            int openRequests = 0;
             using var settings = new SettingsForm(new SettingsDialogState(ApplicationTheme.Light,
                 0, 0, false, false, false, true, false, false, false), () => { },
-                clearLog: token => { token.ThrowIfCancellationRequested(); requests++; return pending.Task; });
+                clearLog: token => { token.ThrowIfCancellationRequested(); requests++; return pending.Task; },
+                openLog: () => openRequests++);
             settings.Location = new Point(-30000, -30000);
             settings.Show(owner);
             var tabs = (TabControl)settings.Controls.Find("tabSettings", true).Single();
             tabs.SelectedTab = tabs.TabPages["tabIntegration"];
-            var diagnostics = (RoundedButton)settings.Controls.Find("btnDiagnostics", true).Single();
-            Assert.True(diagnostics.Visible);
-            var menu = (ContextMenuStrip)typeof(SettingsForm).GetField("cmsDiagnostics",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .GetValue(settings)!;
-            Assert.False(menu.Visible);
-            var clear = (ToolStripMenuItem)menu.Items["mnuClearLog"]!;
+            var open = (RoundedButton)settings.Controls.Find("btnOpenLog", true).Single();
+            var clear = (RoundedButton)settings.Controls.Find("btnClearLog", true).Single();
+            var dismiss = (RoundedButton)settings.Controls.Find("btnCancel", true).Single();
+            Assert.True(open.Visible);
+            Assert.True(clear.Visible);
+            Assert.Equal("Open application log", open.Text);
+            Assert.Equal("Clear application log", clear.Text);
+            Assert.Equal("Close", dismiss.Text);
+            if (changeSetting)
+                ((CheckBox)settings.Controls.Find("chkMinimizeToTray", true).Single()).Checked = true;
+            string expectedDismissText = changeSetting ? "Cancel" : "Close";
+            open.PerformClick();
+            Assert.Equal(1, openRequests);
+            Assert.Equal(expectedDismissText, dismiss.Text);
             var status = (Label)settings.Controls.Find("lblLogStatus", true).Single();
             clear.PerformClick();
             Assert.Equal(1, requests);
             Assert.False(clear.Enabled);
             Assert.Contains("Clearing", status.Text);
+            Assert.Equal(expectedDismissText, dismiss.Text);
+            clear.PerformClick();
+            Assert.Equal(1, requests);
             pending.SetResult();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             while (!clear.Enabled) await Task.Delay(10, timeout.Token);
             Assert.Equal("Application log cleared.", status.Text);
+            Assert.Equal(expectedDismissText, dismiss.Text);
+            Assert.Equal(DialogResult.None, settings.DialogResult);
         });
     }
 }

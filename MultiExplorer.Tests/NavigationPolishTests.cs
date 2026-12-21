@@ -21,13 +21,11 @@ public sealed class NavigationPolishTests(Xunit.Abstractions.ITestOutputHelper o
                 { Dock = DockStyle.Fill };
             form.Controls.Add(list);
             list.SetSortState(sort, ascending);
-            list.SetFitColumnContents(true);
             var clock = Stopwatch.StartNew();
             list.ShowDirectory(first.Path, true);
             await Until(() => list.HasLoadedDirectory(first.Path));
             double cold = clock.Elapsed.TotalMilliseconds;
             object rows = Field(list, "_displayEntries");
-            object widths = Field(list, "_measuredContentWidths");
             list.ShowDirectory(second.Path, true);
             await Until(() => list.HasLoadedDirectory(second.Path));
             clock.Restart();
@@ -35,7 +33,6 @@ public sealed class NavigationPolishTests(Xunit.Abstractions.ITestOutputHelper o
             double warm = clock.Elapsed.TotalMilliseconds;
             Assert.True(list.HasLoadedDirectory(first.Path), "A valid revisit must bind synchronously.");
             Assert.Same(rows, Field(list, "_displayEntries"));
-            Assert.Same(widths, Field(list, "_measuredContentWidths"));
             Assert.Equal(30_000, list.VirtualListSize);
             output.WriteLine($"30,000 rows, {sort}: first bind {cold:F1} ms; prepared revisit {warm:F2} ms.");
         });

@@ -2,6 +2,7 @@
 
 namespace MultiExplorer.Tests;
 
+[Collection(nameof(ThemePaletteCollection))]
 public sealed class CreateShortcutTests
 {
     [Fact]
@@ -216,7 +217,7 @@ public sealed class CreateShortcutTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         thread.Join();
-        if (failure is not null) throw failure;
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     private sealed class TemporaryFolders : IDisposable

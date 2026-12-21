@@ -12,19 +12,6 @@ if (-not (Test-Path -LiteralPath $publishRoot -PathType Container)) {
     throw "Published application directory does not exist: $publishRoot"
 }
 
-$requiredIdentityVisuals = @(
-    "resources.pri"
-    "Assets\Square44x44Logo.png"
-    "Assets\Square44x44Logo.targetsize-32_altform-unplated.png"
-)
-$missingIdentityVisuals = @($requiredIdentityVisuals | Where-Object {
-    -not (Test-Path -LiteralPath (Join-Path $publishRoot $_) -PathType Leaf)
-})
-if ($missingIdentityVisuals.Count -gt 0) {
-    throw "Published application is missing sparse-package taskbar assets: " +
-        ($missingIdentityVisuals -join ", ")
-}
-
 # Reject a stale pre-reduction publish even when a caller forces -SkipPublish.
 & (Join-Path $PSScriptRoot '..\MultiExplorer.ViewerHost\Optimize-ViewerRuntime.ps1') `
     -RuntimeDirectory (Join-Path $publishRoot 'BuiltInViewer') -VerifyOnly

@@ -50,6 +50,12 @@ public sealed class MainFormStartupTests(ITestOutputHelper output)
                         .Invoke(form, [form, EventArgs.Empty]);
                     Assert.Equal(new[] { nullLeft ? leftFolder : leftTab }, GetField<List<string>>(form, "_initialLeftPaths"));
                     Assert.Equal(new[] { nullRight ? rightFolder : rightTab }, GetField<List<string>>(form, "_initialRightPaths"));
+                    var leftBar = GetField<PanelView>(form, "_leftPanel").Controls.OfType<CommandBar>().Single();
+                    var rightBar = GetField<PanelView>(form, "_rightPanel").Controls.OfType<CommandBar>().Single();
+                    ToolStripItem menu = Assert.Single(new[] { leftBar, rightBar }
+                        .SelectMany(bar => bar.Items.Cast<ToolStripItem>())
+                        .Where(item => item.AccessibleName == "More commands" && item.Available));
+                    Assert.Same(rightBar, menu.Owner);
                 }
                 finally { DisposeNonControlResources(form); }
             });

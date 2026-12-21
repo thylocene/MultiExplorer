@@ -39,7 +39,7 @@ public sealed partial class PathBar : UserControl, ISmoothWheelTarget
     private Font _font = null!;
     private Font _editorFont = null!;
     private Font _glyphFont = null!;
-    private readonly ToolTip _toolTip = new();
+    private readonly ThemedToolTip _toolTip = new();
     private readonly List<string> _history = new();
     private HistoryPopup? _historyPopup;
     private BreadcrumbFolderPopup? _folderPopup;
@@ -882,7 +882,7 @@ public sealed partial class PathBar : UserControl, ISmoothWheelTarget
         try { SwitchToNav(); }
         finally { _committingEdit = false; }
         if (typed.Length == 0) return;
-        Navigate?.Invoke(this, Environment.ExpandEnvironmentVariables(typed));
+        Navigate?.Invoke(this, UserPathInput.Expand(typed));
     }
 
     private void ShowHistoryMenu()

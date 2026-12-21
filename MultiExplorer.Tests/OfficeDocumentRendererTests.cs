@@ -109,30 +109,4 @@ public sealed class OfficeDocumentRendererTests
         }
         finally { Directory.Delete(root, recursive: true); }
     }
-
-    [OptionalFact("MULTIEXPLORER_OFFICE_SAMPLE")]
-    [Trait("Category", "Performance")]
-    public async Task ExampleDocument_ReportsColdWarmAndRepeatedPreviewTimes()
-    {
-        string sample = OptionalTestEnvironment.Require("MULTIEXPLORER_OFFICE_SAMPLE");
-        byte[] original = await File.ReadAllBytesAsync(sample);
-        await using var renderer = new OfficeDocumentRenderer(EngineDirectory);
-        var timer = Stopwatch.StartNew();
-        await renderer.WarmUpAsync();
-        double prepare = timer.Elapsed.TotalSeconds;
-        timer.Restart();
-        await using OfficeDocumentPreview first = await renderer.RenderAsync(sample);
-        double firstSeconds = timer.Elapsed.TotalSeconds;
-        timer.Restart();
-        await using OfficeDocumentPreview repeat = await renderer.RenderAsync(sample);
-        double repeatSeconds = timer.Elapsed.TotalSeconds;
-        Assert.Equal(original, await File.ReadAllBytesAsync(sample));
-        Assert.Equal(await File.ReadAllBytesAsync(first.Path), await File.ReadAllBytesAsync(repeat.Path));
-        Assert.Equal(1, renderer.ConversionCount);
-        Assert.Equal(1, renderer.CacheHitCount);
-        string? capture = Environment.GetEnvironmentVariable("MULTIEXPLORER_VIEWER_CAPTURE");
-        if (capture is not null)
-            await File.WriteAllTextAsync(Path.Combine(capture, "office-performance.json"),
-                System.Text.Json.JsonSerializer.Serialize(new { prepare, firstSeconds, repeatSeconds, sourceBytes = original.Length }));
-    }
 }

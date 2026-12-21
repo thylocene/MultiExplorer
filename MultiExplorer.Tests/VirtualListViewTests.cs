@@ -4,6 +4,7 @@ using System.Windows.Forms;
 
 namespace MultiExplorer.Tests;
 
+[Collection(nameof(ThemePaletteCollection))]
 public sealed class VirtualListViewTests
 {
     [Fact]

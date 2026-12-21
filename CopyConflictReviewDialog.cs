@@ -3,186 +3,81 @@ using System.Windows.Forms;
 
 namespace MultiExplorer;
 
-internal sealed class CopyConflictReviewDialog : OperationDialogForm
+internal sealed partial class CopyConflictReviewDialog : OperationDialogForm
 {
     private readonly CopyConflictSelection _selection;
-    private readonly ConflictGrid _grid;
-    private readonly CheckBox _sourceHeader;
-    private readonly CheckBox _destinationHeader;
-    private readonly CheckBox _skipMatching;
-    private readonly ToolTip _toolTip = new();
+    private readonly ThemedToolTip _toolTip = new();
 
     internal CopyPlan SelectedPlan => _selection.CreatePlan();
 
-    internal CopyConflictReviewDialog(CopyPlan plan)
+    internal CopyConflictReviewDialog(CopyPlan plan, FileOperationKind kind = FileOperationKind.Copy)
     {
         ArgumentNullException.ThrowIfNull(plan);
         _selection = new(plan);
+        InitializeComponent();
         Text = $"{plan.Conflicts:N0} Total File Conflicts";
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        StartPosition = FormStartPosition.CenterParent;
-        ShowInTaskbar = false;
-        MinimizeBox = false;
-        ClientSize = new Size(820, 600);
-        MinimumSize = new Size(580, 360);
-        Font = new Font("Segoe UI", 10);
-        BackColor = ThemeManager.Background;
-        ForeColor = ThemeManager.Text;
-
-        var layout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(20),
-        };
-        layout.ColumnStyles.Add(new(SizeType.Percent, 100));
-        layout.RowStyles.Add(new(SizeType.AutoSize));
-        layout.RowStyles.Add(new(SizeType.AutoSize));
-        layout.RowStyles.Add(new(SizeType.AutoSize));
-        layout.RowStyles.Add(new(SizeType.Percent, 100));
-        layout.RowStyles.Add(new(SizeType.AutoSize));
-        layout.RowStyles.Add(new(SizeType.AutoSize));
-        layout.Controls.Add(new Label
-        {
-            Text = "Which files do you want to keep?", AutoSize = true, Dock = DockStyle.Fill,
-            Font = new Font(Font.FontFamily, 13), Margin = new Padding(0, 0, 0, 8),
-        }, 0, 0);
-        layout.Controls.Add(new Label
-        {
-            Text = "Select both versions to keep both. The copied file will have a number added to its name.\n"
-                + "Files left unselected are skipped.",
-            AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 16),
-        }, 0, 1);
-        var headers = new TableLayoutPanel
-        {
-            AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty,
-        };
-        headers.ColumnStyles.Add(new(SizeType.Percent, 50));
-        headers.ColumnStyles.Add(new(SizeType.Percent, 50));
-        _sourceHeader = CreateHeader("Files being copied", source: true);
-        _destinationHeader = CreateHeader("Files already in the destination", source: false);
-        headers.Controls.Add(_sourceHeader, 0, 0);
-        headers.Controls.Add(_destinationHeader, 1, 0);
-        layout.Controls.Add(headers, 0, 2);
-
-        _grid = new ConflictGrid
-        {
-            Name = "ConflictFiles", AccessibleName = "File conflict choices",
-            Dock = DockStyle.Fill, Margin = new Padding(0, 8, 0, 8),
-            VirtualMode = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
-            AllowUserToResizeRows = false, AllowUserToResizeColumns = false,
-            RowHeadersVisible = false, ColumnHeadersVisible = false,
-            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None,
-            SelectionMode = DataGridViewSelectionMode.CellSelect, MultiSelect = false,
-            BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
-            BackgroundColor = ThemeManager.Surface, GridColor = ThemeManager.Background,
-            DefaultCellStyle = new DataGridViewCellStyle
-            {
-                BackColor = ThemeManager.Surface, ForeColor = ThemeManager.Text,
-                SelectionBackColor = ThemeManager.Surface, SelectionForeColor = ThemeManager.Text,
-                Alignment = DataGridViewContentAlignment.MiddleLeft,
-            },
-        };
-        for (int side = 0; side < 2; side++)
-        {
-            _grid.Columns.Add(new DataGridViewCheckBoxColumn
-            {
-                Name = side == 0 ? "KeepSource" : "KeepDestination",
-                HeaderText = side == 0 ? "Keep source" : "Keep destination", Width = 34,
-                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
-                SortMode = DataGridViewColumnSortMode.NotSortable,
-                DefaultCellStyle = new() { Alignment = DataGridViewContentAlignment.MiddleCenter },
-            });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn
-            {
-                Name = side == 0 ? "SourceDetails" : "DestinationDetails",
-                HeaderText = side == 0 ? "Source file details" : "Destination file details",
-                ReadOnly = true, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-                FillWeight = 50, SortMode = DataGridViewColumnSortMode.NotSortable,
-            });
-        }
-        _grid.RowTemplate.Height = 104;
-        _grid.CellValueNeeded += (_, e) =>
-        {
-            if (e.RowIndex < 0) return;
-            bool source = e.ColumnIndex < 2;
-            e.Value = e.ColumnIndex % 2 == 0 ? _selection.IsSelected(e.RowIndex, source)
-                : string.Join(Environment.NewLine, Details(GetEntry(e.RowIndex, source)));
-        };
-        _grid.CellValuePushed += (_, e) =>
-        {
-            if (e.RowIndex < 0 || e.ColumnIndex % 2 != 0) return;
-            _selection.Select(e.RowIndex, e.ColumnIndex == 0, e.Value is true);
-            UpdateHeaders();
-            _grid.InvalidateRow(e.RowIndex);
-        };
-        _grid.CurrentCellDirtyStateChanged += (_, _) =>
-        {
-            if (_grid.IsCurrentCellDirty) _grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
-        };
-        _grid.CellBeginEdit += (_, e) => e.Cancel = _selection.IsSkipped(e.RowIndex);
-        _grid.CellPainting += PaintDetails;
-        _grid.CellToolTipTextNeeded += (_, e) =>
-        {
-            if (e.RowIndex < 0) return;
-            CopyEntryInfo entry = GetEntry(e.RowIndex, e.ColumnIndex < 2);
-            e.ToolTipText = entry.FullPath + Environment.NewLine
-                + $"Modified: {entry.LastWriteTimeUtc.ToLocalTime():G}"
-                + (entry.IsDirectory ? "\nFolder" : $"\n{entry.Length:N0} bytes")
-                + (_selection.IsSkipped(e.RowIndex) ? "\nSkipped: same date and size." : string.Empty);
-        };
+        _skipMatching.Text = $"Skip {_selection.MatchingCount:N0} files with the same date and size";
+        _skipMatching.Enabled = _selection.MatchingCount > 0;
         _grid.RowCount = _selection.Items.Count;
-        layout.Controls.Add(_grid, 0, 3);
-
-        _skipMatching = new CheckBox
+        if (kind == FileOperationKind.Move)
         {
-            Name = "SkipMatching", Text = $"Skip {_selection.MatchingCount:N0} files with the same date and size",
-            AutoSize = true, Dock = DockStyle.Fill, Enabled = _selection.MatchingCount > 0,
-            Margin = new Padding(0, 4, 0, 12),
-        };
-        _toolTip.SetToolTip(_skipMatching, "Keep destination files whose size and last modified time match. File contents are not compared.");
-        _skipMatching.CheckedChanged += (_, _) =>
-        {
-            _grid.EndEdit();
-            _selection.SkipMatching = _skipMatching.Checked;
-            _grid.Invalidate();
-            UpdateHeaders();
-        };
-        layout.Controls.Add(_skipMatching, 0, 4);
-        var actions = new FlowLayoutPanel
-        {
-            AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false, Margin = Padding.Empty,
-        };
-        var cancel = CreateButton("Cancel", DialogResult.Cancel);
-        var continueButton = CreateButton("Continue", DialogResult.OK);
-        continueButton.Click += (_, _) => _grid.EndEdit();
-        actions.Controls.Add(cancel);
-        actions.Controls.Add(continueButton);
-        layout.Controls.Add(actions, 0, 5);
-        Controls.Add(layout);
-        AcceptButton = continueButton;
-        CancelButton = cancel;
-        ActiveControl = _grid;
+            _sourceHeader.Text = "Files being moved";
+            lblInstructions.Text = "Select both versions to keep both. The moved file will have a number added to its name.\nFiles left unselected remain in the source.";
+        }
     }
 
-    private CheckBox CreateHeader(string text, bool source)
+    private void grid_CellValueNeeded(object? sender, DataGridViewCellValueEventArgs e)
     {
-        var header = new CheckBox
-        {
-            Text = text, AutoSize = true, Dock = DockStyle.Fill, AutoCheck = false, ThreeState = true,
-            Margin = new Padding(0, 0, 8, 0),
-        };
-        _toolTip.SetToolTip(header, source
-            ? "Select or clear all source files. Select only the source to replace the destination."
-            : "Select or clear all destination files. Select both versions to keep both.");
-        header.Click += (_, _) =>
-        {
-            _grid.EndEdit();
-            _selection.SelectAll(source, header.CheckState != CheckState.Checked);
-            _grid.Invalidate();
-            UpdateHeaders();
-        };
-        return header;
+        if (e.RowIndex < 0) return;
+        bool source = e.ColumnIndex < 2;
+        e.Value = e.ColumnIndex % 2 == 0 ? _selection.IsSelected(e.RowIndex, source)
+            : string.Join(Environment.NewLine, Details(GetEntry(e.RowIndex, source)));
+    }
+
+    private void grid_CellValuePushed(object? sender, DataGridViewCellValueEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex % 2 != 0) return;
+        _selection.Select(e.RowIndex, e.ColumnIndex == 0, e.Value is true);
+        UpdateHeaders();
+        _grid.InvalidateRow(e.RowIndex);
+    }
+
+    private void grid_CurrentCellDirtyStateChanged(object? sender, EventArgs e)
+    {
+        if (_grid.IsCurrentCellDirty) _grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+    }
+
+    private void grid_CellToolTipTextNeeded(object? sender, DataGridViewCellToolTipTextNeededEventArgs e)
+    {
+        if (e.RowIndex < 0) return;
+        CopyEntryInfo entry = GetEntry(e.RowIndex, e.ColumnIndex < 2);
+        e.ToolTipText = entry.FullPath + Environment.NewLine
+            + $"Modified: {entry.LastWriteTimeUtc.ToLocalTime():G}"
+            + (entry.IsDirectory ? "\nFolder" : $"\n{entry.Length:N0} bytes")
+            + (_selection.IsSkipped(e.RowIndex) ? "\nSkipped: same date and size." : string.Empty);
+    }
+
+    private void skipMatching_CheckedChanged(object? sender, EventArgs e)
+    {
+        _grid.EndEdit();
+        _selection.SkipMatching = _skipMatching.Checked;
+        _grid.Invalidate();
+        UpdateHeaders();
+    }
+
+    private void grid_CellBeginEdit(object? sender, DataGridViewCellCancelEventArgs e) =>
+        e.Cancel = _selection.IsSkipped(e.RowIndex);
+
+    private void continue_Click(object? sender, EventArgs e) => _grid.EndEdit();
+    private void sourceHeader_Click(object? sender, EventArgs e) => SelectHeader(source: true);
+    private void destinationHeader_Click(object? sender, EventArgs e) => SelectHeader(source: false);
+
+    private void SelectHeader(bool source)
+    {
+        _grid.EndEdit();
+        _selection.SelectAll(source, (source ? _sourceHeader : _destinationHeader).CheckState != CheckState.Checked);
+        _grid.Invalidate();
+        UpdateHeaders();
     }
 
     private void UpdateHeaders()
@@ -289,16 +184,9 @@ internal sealed class CopyConflictReviewDialog : OperationDialogForm
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _toolTip.Dispose();
         base.Dispose(disposing);
+        if (disposing) { _toolTip.Dispose(); _dialogFont?.Dispose(); _headingFont?.Dispose(); }
     }
-
-    private static RoundedButton CreateButton(string text, DialogResult result) => new()
-    {
-        Text = text, DialogResult = result, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-        MinimumSize = new Size(112, 38), Padding = new Padding(12, 6, 12, 6),
-        Margin = new Padding(8, 0, 0, 0), BackColor = ThemeManager.Surface, ForeColor = ThemeManager.Text,
-    };
 
     private sealed class ConflictGrid : DataGridView
     {

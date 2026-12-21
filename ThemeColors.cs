@@ -26,6 +26,14 @@ internal static partial class ThemeManager
         : IsDark ? Color.FromArgb(36, 42, 50) : Window;
     internal static Color Window => _highContrast ? SystemColors.Window
         : IsDark ? Color.FromArgb(30, 35, 43) : Color.White;
+    internal static Color CommandBarBackground => _highContrast || IsDark
+        ? Window : Color.FromArgb(233, 243, 252); // #e9f3fc
+    internal static Color ApplicationMenuBackground => _highContrast ? SystemColors.ButtonFace
+        : IsDark ? Background : Color.FromArgb(203, 223, 242); // #cbdff2
+    internal static Color ApplicationMenuHover => _highContrast || IsDark
+        ? Hover : Color.FromArgb(185, 211, 235);
+    internal static Color ApplicationMenuPressed => _highContrast || IsDark
+        ? Pressed : Color.FromArgb(167, 198, 227);
     internal static Color Text => _highContrast ? SystemColors.WindowText
         : IsDark ? Color.FromArgb(231, 236, 243) : Color.FromArgb(28, 36, 47);
     internal static Color MutedText => _highContrast ? SystemColors.WindowText

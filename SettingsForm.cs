@@ -28,6 +28,8 @@ internal sealed partial class SettingsForm : Form
     private readonly Action _openExplorerOptions;
     private readonly Func<bool, CancellationToken, Task<bool>> _setWindowsLongPaths;
     private readonly Func<CancellationToken, Task> _clearLog;
+    private readonly Action _openLog;
+    private readonly SettingsDialogState? _initialSettings;
     private bool _clearingLog;
     private readonly CancellationTokenSource _longPathCancellation = new();
     private bool? _windowsLongPathsEnabled;
@@ -63,12 +65,14 @@ internal sealed partial class SettingsForm : Form
 
     internal SettingsForm(SettingsDialogState state, Action openExplorerOptions,
         Func<bool, CancellationToken, Task<bool>>? setWindowsLongPaths = null,
-        Func<CancellationToken, Task>? clearLog = null)
+        Func<CancellationToken, Task>? clearLog = null,
+        Action? openLog = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(openExplorerOptions);
         _openExplorerOptions = openExplorerOptions;
         _clearLog = clearLog ?? AppLog.ClearAsync;
+        _openLog = openLog ?? AppLog.OpenLogFile;
         var longPathSupport = new WindowsLongPathSupport();
         _setWindowsLongPaths = setWindowsLongPaths ?? longPathSupport.SetEnabledAsync;
         _windowsLongPathsEnabled = state.WindowsLongPathsEnabled;
@@ -103,7 +107,39 @@ internal sealed partial class SettingsForm : Form
         UpdateHotkeyDescription();
         UpdateLongPathStatus();
         ThemeManager.ApplyTo(this);
-        ThemeManager.ApplyToolStrip(cmsDiagnostics);
+        _initialSettings = CapturePendingSettings();
+        UpdateDismissButton();
+    }
+
+    // Immediate actions, including the Windows long-path switch, are not pending settings.
+    private SettingsDialogState CapturePendingSettings() => new(
+        Theme: SelectedTheme,
+        HotkeyModifiers: SelectedHotkeyModifiers,
+        HotkeyVirtualKey: SelectedHotkeyVirtualKey,
+        StartWithWindows: StartWithWindows,
+        MinimizeToTray: MinimizeToTray,
+        QuickLookEnabled: QuickLookEnabled,
+        ConfirmFileAndFolderDeletions: ConfirmFileAndFolderDeletions,
+        OpenExplorerWhenTabDroppedOutside: OpenExplorerWhenTabDroppedOutside,
+        SortFoldersWithFilesByName: SortFoldersWithFilesByName,
+        UseDirect3DRendering: UseDirect3DRendering,
+        MaximumTabsPerPane: MaximumTabsPerPane,
+        BrowseArchivesAsFolders: BrowseArchivesAsFolders,
+        ShowStartupNotification: ShowStartupNotification,
+        UseFastLocalCopy: UseFastLocalCopy,
+        UseFastLocalMove: UseFastLocalMove,
+        ArchiveAppendDateTime: ArchiveAppendDateTime,
+        FileViewer: SelectedFileViewer.ToString(),
+        UseFastCopyForCompressedDestinations: UseFastCopyForCompressedDestinations,
+        AllowMultipleViewerWindows: AllowMultipleViewerWindows,
+        SmoothScrollingEnabled: SmoothScrollingEnabled);
+
+    private void PendingSetting_Changed(object? sender, EventArgs e) => UpdateDismissButton();
+
+    private void UpdateDismissButton()
+    {
+        if (_initialSettings is null) return;
+        btnCancel.Text = CapturePendingSettings() != _initialSettings ? "Cancel" : "Close";
     }
 
     protected override void Dispose(bool disposing)
@@ -217,50 +253,21 @@ internal sealed partial class SettingsForm : Form
             ThemeManager.ApplyNativeWindow(option.Handle, includeChildren: false);
     }
 
-    private void cmbTheme_HandleCreated(object? sender, EventArgs e)
-    {
-        if (sender is not ComboBox comboBox) return;
-        ThemeManager.ApplyNativeWindow(comboBox.Handle, includeChildren: false);
-        // Explorer's combo theme leaves the closed selection field white.
-        if (ThemeManager.IsDark)
-            NativeMethods.SetWindowTheme(comboBox.Handle, "DarkMode_CFD", null);
-    }
-
-    private void cmbTheme_DrawItem(object? sender, DrawItemEventArgs e)
-    {
-        if (sender is not ComboBox comboBox || e.Index < 0 || e.Index >= comboBox.Items.Count)
-            return;
-
-        bool selected = (e.State & DrawItemState.Selected) != 0;
-        Color background = selected ? ThemeManager.MenuHighlight : ThemeManager.Window;
-        Color foreground = selected ? ThemeManager.MenuHighlightText : ThemeManager.Text;
-        using var brush = new SolidBrush(background);
-        e.Graphics.FillRectangle(brush, e.Bounds);
-        TextRenderer.DrawText(e.Graphics, comboBox.GetItemText(comboBox.Items[e.Index]),
-            e.Font, Rectangle.Inflate(e.Bounds, -4, 0), foreground,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter
-            | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-        e.DrawFocusRectangle();
-    }
-
     private void SettingsForm_DpiChanged(object? sender, DpiChangedEventArgs e) =>
         BeginInvoke((Action)FitHeightToContent);
 
     private void btnOpenExplorerOptions_Click(object? sender, EventArgs e) =>
         _openExplorerOptions();
 
-    private void btnDiagnostics_Click(object? sender, EventArgs e) =>
-        cmsDiagnostics.Show(btnDiagnostics, new Point(0, btnDiagnostics.Height));
+    private void btnOpenLog_Click(object? sender, EventArgs e) => _openLog();
 
-    private void mnuOpenLog_Click(object? sender, EventArgs e) => AppLog.OpenLogFile();
-
-    private async void mnuClearLog_Click(object? sender, EventArgs e)
+    private async void btnClearLog_Click(object? sender, EventArgs e)
     {
         if (_clearingLog) return;
         _clearingLog = true;
         try
         {
-            mnuClearLog.Enabled = false;
+            btnClearLog.Enabled = false;
             lblLogStatus.Text = "Clearing application log…";
             await _clearLog(_longPathCancellation.Token);
             if (!IsDisposed && !Disposing) lblLogStatus.Text = "Application log cleared.";
@@ -269,13 +276,13 @@ internal sealed partial class SettingsForm : Form
         { return; }
         catch (Exception ex)
         {
-            AppLog.Warn(ex, nameof(mnuClearLog_Click), "Could not clear the application log.");
+            AppLog.Warn(ex, nameof(btnClearLog_Click), "Could not clear the application log.");
             if (!IsDisposed && !Disposing) lblLogStatus.Text = "Could not clear the log: " + ex.Message;
         }
         finally
         {
             _clearingLog = false;
-            if (!IsDisposed && !Disposing) mnuClearLog.Enabled = true;
+            if (!IsDisposed && !Disposing) btnClearLog.Enabled = true;
         }
     }
 
@@ -296,6 +303,7 @@ internal sealed partial class SettingsForm : Form
         _hotkeyModifiers = dialog.SelectedModifiers;
         _hotkeyVirtualKey = dialog.SelectedVk;
         UpdateHotkeyDescription();
+        UpdateDismissButton();
     }
 
     private void UpdateHotkeyDescription() =>

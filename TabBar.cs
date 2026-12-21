@@ -51,7 +51,7 @@ public sealed partial class TabBar : UserControl, ISmoothWheelTarget
     private int Radius => LogicalToDeviceUnits(7);
 
     private readonly Font         _font;
-    private readonly ToolTip      _tabTip = new ToolTip { AutomaticDelay = 400, ShowAlways = true };
+    private readonly ToolTip      _tabTip = new ThemedToolTip { AutomaticDelay = 400, ShowAlways = true };
     private readonly List<string> _labels   = new();
     private readonly List<string> _tooltips = new();
     private int  _active      = 0;

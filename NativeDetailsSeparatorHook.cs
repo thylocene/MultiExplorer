@@ -3,20 +3,25 @@ using Accessibility;
 
 namespace MultiExplorer;
 
-/// <summary>Adds column rules to the Shell's DirectUI Details renderer.</summary>
+/// <summary>Matches the native file-view canvas and Details rules to the application palette.</summary>
 internal sealed class NativeDetailsSeparatorHook : NativeWindow, IDisposable
 {
     private readonly Func<bool> _isDetailsView;
+    private readonly Func<bool> _useApplicationBackground;
+    private readonly NativeNetworkBackgroundDrawing _networkBackground = new();
+    private readonly NativeNetworkBackgroundDrawing _networkHeaderBackground = new();
     private Rectangle[] _previousColumns = [];
     private bool _painting;
     private bool _disposed;
 
-    internal NativeDetailsSeparatorHook(IntPtr window, Func<bool> isDetailsView)
+    internal NativeDetailsSeparatorHook(IntPtr window, Func<bool> isDetailsView,
+        Func<bool>? useApplicationBackground = null)
     {
         if (window == IntPtr.Zero)
             throw new ArgumentException("A native file-view window is required.", nameof(window));
         ArgumentNullException.ThrowIfNull(isDetailsView);
         _isDetailsView = isDetailsView;
+        _useApplicationBackground = useApplicationBackground ?? (static () => false);
         AssignHandle(window);
     }
 
@@ -46,13 +51,13 @@ internal sealed class NativeDetailsSeparatorHook : NativeWindow, IDisposable
 
     internal void InvalidateView()
     {
-        if (!_disposed && Handle != IntPtr.Zero && _isDetailsView())
+        if (!_disposed && Handle != IntPtr.Zero && (_isDetailsView() || _useApplicationBackground()))
             NativeMethods.RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, 0x0001);
     }
 
     private void Repaint()
     {
-        if (_painting || !_isDetailsView()) return;
+        if (_painting || (!_isDetailsView() && !_useApplicationBackground())) return;
         // Clip child scrollbars and the inline rename editor out of the overlay.
         IntPtr dc = GetDCEx(Handle, IntPtr.Zero, 0x0002 | 0x0008 | 0x0010);
         if (dc == IntPtr.Zero) return;
@@ -62,12 +67,25 @@ internal sealed class NativeDetailsSeparatorHook : NativeWindow, IDisposable
 
     private void PaintSeparators(IntPtr dc)
     {
-        if (_painting || !_isDetailsView()) return;
+        if (_painting) return;
 
         _painting = true;
         try
         {
+            bool details = _isDetailsView();
+            bool matchBackground = _useApplicationBackground() && ThemeManager.IsDark && !SystemInformation.HighContrast;
+            if (!details && !matchBackground) return;
+            if (matchBackground
+                && NativeMethods.GetClientRect(Handle, out var bounds))
+                _networkBackground.Paint(dc, new Size(bounds.Right, bounds.Bottom), ThemeManager.Window);
+
             Rectangle[] columns = ReadHeaderColumns(Handle, out Rectangle client);
+            int headerBottom = columns.Length == 0 ? 0 : columns.Max(column => column.Bottom);
+            if (matchBackground && headerBottom > 0)
+                _networkHeaderBackground.Paint(dc, new Size(client.Width, headerBottom),
+                    ThemeManager.Surface, normalizePixels: true);
+            if (!details) return;
+
             if (!_previousColumns.SequenceEqual(columns))
             {
                 // A header-only repaint can follow a resize, reorder or scroll.
@@ -76,7 +94,6 @@ internal sealed class NativeDetailsSeparatorHook : NativeWindow, IDisposable
                 _previousColumns = columns;
             }
             if (columns.Length == 0) return;
-            int headerBottom = columns.Max(bounds => bounds.Bottom);
             if (headerBottom <= 0 || headerBottom >= client.Bottom) return;
 
             using Graphics graphics = Graphics.FromHdc(dc);
@@ -175,6 +192,8 @@ internal sealed class NativeDetailsSeparatorHook : NativeWindow, IDisposable
         if (_disposed) return;
         _disposed = true;
         ReleaseHandle();
+        _networkBackground.Dispose();
+        _networkHeaderBackground.Dispose();
     }
 
     [DllImport("user32.dll")]

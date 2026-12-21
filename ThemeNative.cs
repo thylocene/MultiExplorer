@@ -24,6 +24,8 @@ internal static partial class ThemeManager
                 DwmSetWindowAttribute(handle, 19, ref dark, sizeof(int));
         }
         SetDialogWindowTheme(handle, IsDark ? "DarkMode_Explorer" : "Explorer", null);
+        if (Control.FromHandle(handle) is TextBoxBase or ListBox or ScrollableControl { AutoScroll: true })
+            NativeTextScrollBars.Attach(handle);
     }
 
     internal static void ApplyLightViewerWindowTheme(IntPtr handle)

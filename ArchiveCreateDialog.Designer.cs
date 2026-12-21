@@ -1,3 +1,5 @@
+#nullable enable
+
 namespace MultiExplorer;
 
 internal sealed partial class ArchiveCreateDialog
@@ -9,6 +11,8 @@ internal sealed partial class ArchiveCreateDialog
     private TrackBar trkLevel = null!;
     private Label lblLevelValue = null!;
     private Label lblStatus = null!;
+    private Label lblProgress = null!;
+    private Icon? _archiveIcon;
     private ProgressBar prgCreation = null!;
     private RoundedButton btnBrowse = null!;
     private RoundedButton btnCreate = null!;
@@ -36,7 +40,8 @@ internal sealed partial class ArchiveCreateDialog
         lblLevelValue = new Label();
         var lblHint = new Label();
         lblStatus = new Label();
-        prgCreation = new ProgressBar();
+        lblProgress = new Label();
+        prgCreation = new ThemedProgressBar();
         var pnlButtons = new FlowLayoutPanel();
         btnCreate = new RoundedButton();
         btnCancel = new RoundedButton();
@@ -44,11 +49,11 @@ internal sealed partial class ArchiveCreateDialog
         pnlLayout.Dock = DockStyle.Fill;
         pnlLayout.Padding = new Padding(20);
         pnlLayout.ColumnCount = 1;
-        pnlLayout.RowCount = 5;
+        pnlLayout.RowCount = 6;
         pnlLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         pnlLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        for (int row = 2; row < 5; row++) pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        for (int row = 2; row < 6; row++) pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         lblTitle.Text = "Select a destination and create archive";
         lblTitle.AutoSize = true;
         lblTitle.Margin = new Padding(3, 0, 3, 20);
@@ -161,18 +166,28 @@ internal sealed partial class ArchiveCreateDialog
         lblStatus.Dock = DockStyle.Fill;
         lblStatus.Margin = new Padding(3, 8, 3, 8);
         pnlLayout.Controls.Add(lblStatus, 0, 2);
+        lblProgress.Name = "lblProgress";
+        lblProgress.AutoSize = true;
+        lblProgress.Dock = DockStyle.Fill;
+        lblProgress.Margin = new Padding(3, 0, 3, 6);
+        lblProgress.Visible = false;
+        pnlLayout.Controls.Add(lblProgress, 0, 3);
         prgCreation.Name = "prgCreation";
+        prgCreation.AccessibleName = "Archive creation progress";
         prgCreation.Dock = DockStyle.Fill;
         prgCreation.Height = 16;
+        prgCreation.Minimum = 0;
+        prgCreation.Maximum = 100;
         prgCreation.Style = ProgressBarStyle.Marquee;
         prgCreation.Visible = false;
-        pnlLayout.Controls.Add(prgCreation, 0, 3);
+        pnlLayout.Controls.Add(prgCreation, 0, 4);
         pnlButtons.AutoSize = true;
         pnlButtons.Dock = DockStyle.Fill;
         pnlButtons.FlowDirection = FlowDirection.RightToLeft;
         pnlButtons.Margin = new Padding(0, 16, 0, 0);
         btnCreate.Name = "btnCreate";
         btnCreate.Text = "Create";
+        btnCreate.Enabled = false;
         btnCreate.AutoSize = true;
         btnCreate.Padding = new Padding(20, 7, 20, 7);
         btnCreate.Click += new EventHandler(btnCreate_Click);
@@ -183,7 +198,7 @@ internal sealed partial class ArchiveCreateDialog
         btnCancel.Click += new EventHandler(btnCancel_Click);
         pnlButtons.Controls.Add(btnCancel);
         pnlButtons.Controls.Add(btnCreate);
-        pnlLayout.Controls.Add(pnlButtons, 0, 4);
+        pnlLayout.Controls.Add(pnlButtons, 0, 5);
         Controls.Add(pnlLayout);
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -191,13 +206,27 @@ internal sealed partial class ArchiveCreateDialog
         MinimumSize = new Size(420, 300);
         Text = "Create archive";
         StartPosition = FormStartPosition.CenterParent;
-        ShowInTaskbar = false;
+        ShowInTaskbar = true;
+        ShowIcon = true;
+        _archiveIcon = ArchiveWindowIdentity.CreateIcon();
+        Icon = _archiveIcon;
         MaximizeBox = false;
-        MinimizeBox = false;
+        MinimizeBox = true;
         AcceptButton = btnCreate;
         CancelButton = btnCancel;
         Shown += new EventHandler(ArchiveCreateDialog_Shown);
         FormClosing += new FormClosingEventHandler(ArchiveCreateDialog_FormClosing);
         ResumeLayout(true);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _creationCancellation?.Cancel();
+            _archiveIcon?.Dispose();
+            _archiveIcon = null;
+        }
+        base.Dispose(disposing);
     }
 }

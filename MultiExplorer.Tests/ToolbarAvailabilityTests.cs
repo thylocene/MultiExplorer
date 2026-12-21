@@ -179,7 +179,7 @@ public sealed class ToolbarAvailabilityTests
                         throw new InvalidOperationException($"Empty-tab state: active={left.ActiveTabIndex}, "
                             + $"host={left.ActiveHost?.GetCurrentPath()}, visible={files.Visible}, "
                             + $"folder={GetField<string>(files, "_folderPath")}, "
-                            + $"completed={GetField<string>(files, "_completedLoadPath")}, "
+                            + $"completed={files.NavigationPresentation.CompletedPath}, "
                             + $"suppressed={GetField<bool>(left, "_managedDetailsOverlaySuppressed")}, "
                             + $"mode={left.ActiveHost?.CurrentViewMode}.", ex);
                     }

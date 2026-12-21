@@ -56,6 +56,7 @@ internal sealed partial class ArchiveBrowserControl
         CancellationTokenSource? operation = null;
         ArchiveExtractionProgressForm? window = null;
         string summary = "Extraction finished.";
+        string? completedStatus = null;
         try
         {
             _ = Handle;
@@ -75,7 +76,8 @@ internal sealed partial class ArchiveBrowserControl
             CancellationToken token = _operation!.Token;
             int conflicts = overwrite.HasValue ? 0 : await catalog.CountDropConflictsAsync(destination,
                 folder, selected!, token).ConfigureAwait(false);
-            if (IsDisposed || Disposing || token.IsCancellationRequested) return;
+            token.ThrowIfCancellationRequested();
+            if (IsDisposed || Disposing) return;
             bool replace = overwrite ?? false;
             if (conflicts > 0)
             {
@@ -93,7 +95,7 @@ internal sealed partial class ArchiveBrowserControl
                 folder, selected, replace, window, token, _passwords).ConfigureAwait(false);
             DirectorySnapshotCache.Invalidate(destination);
             summary = $"Extracted {result.Extracted:N0} files; skipped {result.Skipped:N0} existing files.";
-            SetStatus(summary + $" Destination: {destination}");
+            completedStatus = summary + $" Destination: {destination}";
         }
         catch (OperationCanceledException) { summary = "Extraction cancelled. Completed files have been kept."; SetStatus(summary); }
         catch (Exception ex)
@@ -105,12 +107,12 @@ internal sealed partial class ArchiveBrowserControl
         }
         finally
         {
-            updates?.Report(new(destination, 0, Finished: true));
             try
             {
                 await RunArchiveUiAsync(() =>
                 {
                     window?.Complete(summary);
+                    SetStatus(completedStatus ?? summary);
                     if (ReferenceEquals(_dropProgressForm, window)) _dropProgressForm = null;
                     if (ReferenceEquals(operation, _operation)) FinishOperation();
                 }, lifetimeToken).ConfigureAwait(false);
@@ -123,6 +125,9 @@ internal sealed partial class ArchiveBrowserControl
                     Interlocked.CompareExchange(ref _operation, null, operation);
                     operation?.Dispose();
                 }
+                // Stop the window's timer updates before notifying observers that
+                // extraction is finished, including when an observer pumps messages.
+                updates?.Report(new(destination, 0, Finished: true));
             }
         }
     }

@@ -6,6 +6,9 @@ namespace MultiExplorer.Tests;
 [Collection(nameof(ThemePaletteCollection))]
 public sealed class FileSearchDialogTests
 {
+    private static readonly string CaptureDirectory = Environment.GetEnvironmentVariable("MULTIEXPLORER_SEARCH_CAPTURE")
+        ?? Path.Combine(Path.GetTempPath(), "MultiExplorer.SearchDialogPreview." + Guid.NewGuid().ToString("N"));
+
     [Fact]
     public async Task SemicolonRoots_SurviveInitialFolderBrowseRepeatedSearchAndHistory()
     {
@@ -77,8 +80,10 @@ public sealed class FileSearchDialogTests
                 Assert.Equal(process, renderer.ProcessId);
                 var controller = (FilePreviewController)typeof(FileSearchDialog)
                     .GetField("_filePreviewController", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!;
-                var viewer = (BundledFileViewerSession)typeof(FilePreviewController)
+                var viewers = (BuiltInFileViewerManager)typeof(FilePreviewController)
                     .GetField("_builtInViewer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(controller)!;
+                var viewer = (BundledFileViewerSession)typeof(BuiltInFileViewerManager)
+                    .GetField("_primary", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(viewers)!;
                 Assert.Contains("PDFViewer", viewer.CurrentPreview!.Renderer);
                 dialog.Close();
                 await controller.DisposeAsync();
@@ -348,7 +353,7 @@ public sealed class FileSearchDialogTests
                 await dialog.StartOrToggleAsync();
                 if (scale == 1f)
                 {
-                    string folder = System.IO.Path.GetFullPath(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tmp", "SearchDialogPreview"));
+                    string folder = CaptureDirectory;
                     Directory.CreateDirectory(folder);
                     using var bitmap = new Bitmap(dialog.Width, dialog.Height);
                     dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
@@ -368,7 +373,7 @@ public sealed class FileSearchDialogTests
                 }
                 if (scale == 1f)
                 {
-                    string folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tmp", "SearchDialogPreview"));
+                    string folder = CaptureDirectory;
                     using var bitmap = new Bitmap(dialog.Width, dialog.Height);
                     dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
                     bitmap.Save(Path.Combine(folder, dark ? "search-dates-dark.png" : "search-dates-light.png"));
@@ -524,7 +529,7 @@ public sealed class FileSearchDialogTests
                 }
                 if (scale == 1f)
                 {
-                    string folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tmp", "SearchDialogPreview"));
+                    string folder = CaptureDirectory;
                     Directory.CreateDirectory(folder);
                     using var bitmap = new Bitmap(picker.Width, picker.Height);
                     picker.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
@@ -732,7 +737,7 @@ public sealed class FileSearchDialogTests
                     hits.ScrollToCaret();
                     if (scale == 1f)
                     {
-                        string folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tmp", "SearchDialogPreview"));
+                        string folder = CaptureDirectory;
                         Directory.CreateDirectory(folder);
                         using var bitmap = new Bitmap(dialog.Width, dialog.Height);
                         dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));

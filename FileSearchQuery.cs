@@ -65,7 +65,7 @@ internal static class SearchFolders
     {
         ArgumentNullException.ThrowIfNull(input);
         string[] paths = Split(input)
-            .Select(Environment.ExpandEnvironmentVariables)
+            .Select(UserPathInput.Expand)
             .Select(path => Path.IsPathFullyQualified(path)
                 ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))
                 : throw new ArgumentException($"Use a full folder path: {path}"))

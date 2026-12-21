@@ -461,8 +461,10 @@ public sealed class OperationHostTests
         }
     }
 
-    [Fact]
-    public async Task BrokerProcess_ExitsForInstallerSessionShutdownAsync()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BrokerProcess_ExitsForInstallerSessionShutdownAsync(bool reuse)
     {
         string testRoot = Path.Combine(
             Path.GetTempPath(),
@@ -479,6 +481,7 @@ public sealed class OperationHostTests
         };
         startInfo.Environment[
             FileOperationStore.DirectoryOverrideEnvironmentVariable] = operationDirectory;
+        if (reuse) startInfo.ArgumentList.Add("--reuse");
 
         using Process? process = Process.Start(startInfo);
         Assert.NotNull(process);
@@ -858,7 +861,8 @@ public sealed class OperationHostTests
 
             var title = new System.Text.StringBuilder(128);
             NativeMethods.GetWindowText(window, title, title.Capacity);
-            if (!title.ToString().EndsWith("% complete", StringComparison.Ordinal))
+            string caption = title.ToString();
+            if (!caption.EndsWith("% complete", StringComparison.Ordinal) && caption != "File operations")
                 return true;
 
             result = window;

@@ -8,7 +8,6 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using System.ComponentModel;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using QuickLook.Common.Plugin;
@@ -17,10 +16,16 @@ namespace MultiExplorer.ViewerHost;
 
 internal sealed class RendererApplication(string pipeName, string log) : Application
 {
+    private readonly ViewerAppearance _appearance = new(message => Program.Trace(log, message));
     private readonly JavaScriptSerializer _json = new();
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly List<IViewer> _plugins = [];
+    private sealed class PluginEntry(Type type, int priority)
+    {
+        internal Type Type { get; } = type;
+        internal int Priority { get; } = priority;
+    }
+    private readonly List<PluginEntry> _pluginEntries = [];
     private readonly Dictionary<string, string> _pluginFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _loadedPluginFiles = new(StringComparer.OrdinalIgnoreCase);
     private NamedPipeClientStream? _pipe;
@@ -35,11 +40,6 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
     private bool _resetting;
     private int _openRequest;
     private IntPtr _owner;
-    private Control? _contentSurface;
-    private DependencyPropertyDescriptor? _backgroundDescriptor;
-    private DependencyPropertyDescriptor? _foregroundDescriptor;
-    private bool _applyingAppearance;
-    private WebView2? _webView;
     private FrameworkElement? _mediaElement;
     private EventInfo? _mediaOpenedEvent;
     private RoutedEventHandler? _mediaOpenedHandler;
@@ -49,6 +49,7 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
 
     internal void InitializeRendererResources()
     {
+        _appearance.WebDocumentReady += WebDocumentReady;
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         foreach (string name in new[] { "Wpf.Ui", "Wpf.Ui.Violeta" })
         {
@@ -76,7 +77,7 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
             DispatcherUnhandledException += (_, error) =>
             {
                 error.Handled = true;
-                File.AppendAllText(log, error.Exception + Environment.NewLine);
+                Program.Trace(log, error.Exception.ToString());
                 _ = SendAsync(new() { Type = "Error", RequestId = _openRequest, Error = error.Exception.Message });
             };
             _pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
@@ -88,6 +89,7 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
             // Load reusable rendering resources only. Never instantiate QuickLook.App,
             // its preview window, global selection hooks, public pipe or tray services.
             DiscoverPlugins();
+            await PrepareWindowResourcesAsync();
             await SendAsync(new()
             {
                 Type = "Ready", Plugins = _pluginFiles.Keys.Select(name => name + ".Plugin").ToArray(),
@@ -105,7 +107,7 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { Shutdown(); }
         catch (Exception ex)
         {
-            File.AppendAllText(log, ex + Environment.NewLine);
+            Program.Trace(log, ex.ToString());
             await SendAsync(new() { Type = "Error", Error = ex.GetBaseException().Message });
             Shutdown(1);
         }
@@ -123,7 +125,40 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
             throw new IOException("No bundled preview plug-ins were found.");
     }
 
-    private void LoadPlugins(IEnumerable<string> names)
+    private async Task PrepareWindowResourcesAsync()
+    {
+        // Window creation and theme setup otherwise happen on the first file's path.
+        // Exercise them without loading user content or activating a preview window.
+        Program.Trace(log, "Preparing shared preview window resources.");
+        Window? preparation = null;
+        try
+        {
+            await _appearance.ApplyThemeAsync(false, _lifetime.Token);
+            preparation = new Window
+            {
+                Style = null, AllowsTransparency = false,
+                Width = 1, Height = 1, Left = -32000, Top = -32000,
+                WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
+                ShowActivated = false, ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+            };
+            preparation.Show();
+            preparation.UpdateLayout();
+            await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+            Program.Trace(log, "Shared preview window resources prepared.");
+        }
+        catch (Exception ex)
+        {
+            Program.Trace(log, "Deferring shared window setup to the interactive preview: " + ex);
+        }
+        finally
+        {
+            preparation?.Close();
+            if (ReferenceEquals(MainWindow, preparation)) MainWindow = null;
+        }
+    }
+
+    private void LoadPluginTypes(IEnumerable<string> names)
     {
         foreach (string name in names)
         {
@@ -132,50 +167,61 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
             {
                 Program.Trace(log, "Loading plug-in " + Path.GetFileName(file) + ".");
                 Assembly assembly = Assembly.LoadFrom(file);
-                // The bundled contract declares one Plugin entry point per
-                // assembly. Enumerating every exported helper type eagerly
-                // loads unrelated native/graphics dependencies before any preview.
                 Type? entryPoint = assembly.GetType(Path.GetFileNameWithoutExtension(file) + ".Plugin",
                     throwOnError: false, ignoreCase: false);
                 if (entryPoint is null || entryPoint.IsAbstract || !typeof(IViewer).IsAssignableFrom(entryPoint))
                     throw new TypeLoadException("The bundled plug-in has no supported Plugin entry point: " + file);
-                var plugin = (IViewer)Activator.CreateInstance(entryPoint)!;
-                if (!IsPluginInstaller(plugin)) plugin.Init();
-                _plugins.Add(plugin);
+                int priority = 0;
+                try { if (Activator.CreateInstance(entryPoint) is IViewer probe) priority = probe.Priority; } catch { }
+                _pluginEntries.Add(new PluginEntry(entryPoint, priority));
                 Program.Trace(log, "Plug-in ready: " + entryPoint.FullName + ".");
             }
             catch (Exception ex)
             {
-                // A third-party format boundary must not disable unrelated previews.
                 Program.Trace(log, "Could not load plug-in " + Path.GetFileName(file) + ": " + ex);
             }
         }
-        _plugins.Sort((first, second) => second.Priority.CompareTo(first.Priority));
+        _pluginEntries.Sort((first, second) => second.Priority.CompareTo(first.Priority));
     }
 
     private IViewer? SelectPlugin(string path)
     {
-        // Hints come from the pinned format catalogue. CanHandle remains the
-        // authority, and ambiguous or unknown formats retain full discovery.
         var candidates = new HashSet<string>(ViewerPluginHints.FindCandidates(path), StringComparer.OrdinalIgnoreCase);
-        LoadPlugins(candidates);
-        IViewer? preferred = _plugins.FirstOrDefault(plugin => candidates.Contains(plugin.GetType().Namespace!) && CanHandle(plugin, path));
+        LoadPluginTypes(candidates);
+        IViewer? preferred = CreateFirstHandler(candidates, path);
         if (preferred is not null) return preferred;
-        LoadPlugins(_pluginFiles.Keys);
-        if (_plugins.Count == 0)
+        LoadPluginTypes(_pluginFiles.Keys);
+        if (_pluginEntries.Count == 0)
             throw new IOException("No bundled preview plug-ins could be loaded. See the renderer log for details.");
-        return _plugins.FirstOrDefault(plugin => CanHandle(plugin, path));
+        return CreateFirstHandler(null, path);
     }
 
-    private bool CanHandle(IViewer plugin, string path)
+    private IViewer? CreateFirstHandler(HashSet<string>? namespaceFilter, string path)
     {
-        if (IsPluginInstaller(plugin)) return false;
-        try { return plugin.CanHandle(path); }
-        catch (Exception ex)
+        foreach (PluginEntry entry in _pluginEntries)
         {
-            Program.Trace(log, plugin.GetType().Name + " declined preview: " + ex.Message);
-            return false;
+            if (namespaceFilter is not null && !namespaceFilter.Contains(entry.Type.Namespace!)) continue;
+            IViewer? plugin = null;
+            try
+            {
+                plugin = (IViewer)Activator.CreateInstance(entry.Type)!;
+                if (!IsPluginInstaller(plugin)) plugin.Init();
+                if (!plugin.CanHandle(path))
+                {
+                    try { plugin.Cleanup(); } catch { }
+                    if (plugin is IDisposable disposable) disposable.Dispose();
+                    continue;
+                }
+                return plugin;
+            }
+            catch (Exception ex)
+            {
+                Program.Trace(log, entry.Type.Name + " declined preview: " + ex.Message);
+                try { plugin?.Cleanup(); } catch { }
+                if (plugin is IDisposable disposable) try { disposable.Dispose(); } catch { }
+            }
         }
+        return null;
     }
 
     private async Task HandleAsync(ViewerHostMessage message)
@@ -199,7 +245,9 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
                     _window?.ResizeViewport(message.Width, message.Height);
                     _resizeNotifications++;
                     break;
-                case "Theme": ApplyTheme(); break;
+                case "Theme":
+                    await _appearance.ApplyThemeAsync(message.Dark, _lifetime.Token);
+                    break;
                 case "Inspect": await SendAsync(await DescribeAsync(message)); break;
                 case "ActivateLink": await ActivateLinkAsync(message); break;
                 case "Close": _closing = true; Shutdown(); break;
@@ -207,13 +255,14 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         }
         catch (Exception ex)
         {
-            File.AppendAllText(log, ex + Environment.NewLine);
+            Program.Trace(log, ex.ToString());
             await SendAsync(new() { Type = "Error", RequestId = message.RequestId, Error = ex.GetBaseException().Message });
         }
     }
 
     private async Task OpenAsync(ViewerHostMessage message)
     {
+        Program.Trace(log, "Opening preview: " + message.Path);
         if (string.IsNullOrWhiteSpace(message.Path)) throw new ArgumentException("A preview path is required.");
         bool exists = await Task.Run(() => File.Exists(message.Path) || Directory.Exists(message.Path), _lifetime.Token);
         if (!exists) throw new FileNotFoundException("The selected file is no longer available.", message.Path);
@@ -224,7 +273,8 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         CleanupPlugin();
         if (_window is null)
         {
-            var previewWindow = new PreviewContentWindow(new IntPtr(message.ParentHandle), message.Width, message.Height);
+            Program.Trace(log, "Creating and attaching the preview content window.");
+            var previewWindow = new PreviewContentWindow(new IntPtr(message.ParentHandle), message.Width, message.Height, message.Dark);
             _window = previewWindow;
             MainWindow = previewWindow;
             previewWindow.Closed += (_, _) =>
@@ -247,7 +297,6 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
                     PrepareMediaPlayback(_window.Context.ViewerContent as Control);
                 if (change.PropertyName is nameof(ContextObject.Title) or nameof(ContextObject.IsBusy))
                 {
-                    if (!_window.Context.IsBusy) ApplyContentAppearance();
                     string title = _window.Context.Title;
                     if (_path is not null && _renderedPath is not null && _path != _renderedPath)
                         title = title.Replace(Path.GetFileName(_renderedPath), Path.GetFileName(_path));
@@ -256,15 +305,18 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
                 }
             };
             _window.Show();
+            Program.Trace(log, "Preview content window attached.");
             _keyboard = new ViewerKeyboardHook(() => Dispatcher.BeginInvoke((Action)(() => _window?.Close())),
                 () => _owner);
         }
         _window.Context.Reset();
-        ApplyTheme();
+        await _appearance.ApplyThemeAsync(message.Dark, _lifetime.Token);
         _path = message.SourcePath ?? message.Path;
         _renderedPath = message.Path;
         _fragment = message.Fragment;
+        Program.Trace(log, "Selecting the preview plug-in.");
         _plugin = SelectPlugin(message.Path!); // Validated above; net462 lacks nullable flow annotations.
+        _appearance.Attach(_window, _plugin, _path!);
         if (_plugin is null)
         {
             _window.Context.ViewerContent = new TextBlock { Text = "A rendered preview is not available for this file type.", Margin = new Thickness(24), TextWrapping = TextWrapping.Wrap };
@@ -274,14 +326,28 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         {
             if (_plugin.GetType().Namespace?.EndsWith("VideoViewer", StringComparison.Ordinal) == true)
                 Assembly.LoadFrom(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "QuickLook.exe"));
-            _window.Context.IsBusy = true;
-            _plugin.Prepare(message.Path, _window.Context);
-            _plugin.View(message.Path, _window.Context);
+            try
+            {
+                RenderWithPlugin(_plugin, message.Path!);
+            }
+            catch (Exception ex)
+            {
+                Program.Trace(log, "Retrying preview with a fresh plug-in instance: " + ex);
+                _appearance.Detach();
+                try { _plugin.Cleanup(); } catch { }
+                if (_plugin is IDisposable disposable) try { disposable.Dispose(); } catch { }
+                _window.Context.Reset();
+                await _appearance.ApplyThemeAsync(message.Dark, _lifetime.Token);
+                _plugin = (IViewer)Activator.CreateInstance(_plugin.GetType())!;
+                if (!IsPluginInstaller(_plugin)) _plugin.Init();
+                _appearance.Attach(_window, _plugin, _path!);
+                RenderWithPlugin(_plugin, message.Path!);
+            }
             if (_offscreenMedia && _mediaElement is { } media)
                 media.GetType().GetProperty("Volume")?.SetValue(media, 0d);
-            ApplyContentAppearance();
         }
         _window.ResizeViewport(message.Width, message.Height);
+        Program.Trace(log, "Waiting for initial preview layout.");
         await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
         if (_path != _renderedPath && _window.Context.ViewerContent is Control document
             && _plugin?.GetType().Namespace?.EndsWith("PDFViewer", StringComparison.Ordinal) == true)
@@ -294,6 +360,16 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
             WindowHandle = _window.NativeHandle.ToInt64(), ApplicationType = GetType().FullName,
         });
         Program.Trace(log, "Rendered inside MultiExplorer: " + message.Path);
+    }
+
+    private void RenderWithPlugin(IViewer plugin, string path)
+    {
+        _window!.Context.IsBusy = true;
+        Program.Trace(log, "Preparing content with " + plugin.GetType().FullName + ".");
+        plugin.Prepare(path, _window.Context);
+        Program.Trace(log, "Creating preview content.");
+        plugin.View(path, _window.Context);
+        Program.Trace(log, "Preview content created.");
     }
 
     private void PrepareMediaPlayback(Control? content)
@@ -370,114 +446,22 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         }
         Program.Trace(log, "Office page-width zoom was unavailable before the document finished loading.");
     }
-    private void ApplyTheme()
-    {
-        Type? theme = Assembly.Load("Wpf.Ui.Violeta").GetType("Wpf.Ui.Violeta.Appearance.ThemeManager");
-        MethodInfo? apply = theme?.GetMethods(BindingFlags.Static | BindingFlags.Public).FirstOrDefault(method => method.Name == "Apply"
-            && method.GetParameters().Length > 0 && method.GetParameters()[0].ParameterType.IsEnum);
-        if (apply is not null)
-        {
-            ParameterInfo[] parameters = apply.GetParameters();
-            object?[] arguments = new object?[parameters.Length];
-            arguments[0] = Enum.Parse(parameters[0].ParameterType, "Light");
-            for (int index = 1; index < parameters.Length; index++) arguments[index] = parameters[index].HasDefaultValue ? parameters[index].DefaultValue : Type.Missing;
-            apply.Invoke(null, arguments);
-        }
-        _window?.ApplyTheme();
-        ApplyContentAppearance();
-    }
+    private WebView2? CurrentBrowser => (_window?.Context.ViewerContent as ContentControl)?.Content as WebView2
+        ?? (_window is { } window ? Descendants(window).OfType<WebView2>().FirstOrDefault() : null);
 
-    private void ApplyContentAppearance()
-    {
-        if (_applyingAppearance || _window?.Context.ViewerContent is not Control control) return;
-        if (!ReferenceEquals(_contentSurface, control))
-        {
-            DetachContentAppearance();
-            _contentSurface = control;
-            _backgroundDescriptor = DependencyPropertyDescriptor.FromProperty(Control.BackgroundProperty, control.GetType());
-            _foregroundDescriptor = DependencyPropertyDescriptor.FromProperty(Control.ForegroundProperty, control.GetType());
-            _backgroundDescriptor?.AddValueChanged(control, ContentAppearanceChanged);
-            _foregroundDescriptor?.AddValueChanged(control, ContentAppearanceChanged);
-            control.Loaded += ContentLoaded;
-        }
-        _applyingAppearance = true;
-        try
-        {
-            control.Background = _window.Background;
-            control.Foreground = _window.Foreground;
-        }
-        finally { _applyingAppearance = false; }
-        ConfigureWebContent(control);
-    }
-
-    private void ContentAppearanceChanged(object? sender, EventArgs e) => ApplyContentAppearance();
-    private void ContentLoaded(object? sender, RoutedEventArgs e) => ApplyContentAppearance();
-
-    private void ConfigureWebContent(Control content)
-    {
-        WebView2? web = (content as ContentControl)?.Content as WebView2
-            ?? Descendants(content).OfType<WebView2>().FirstOrDefault();
-        if (web is null) return;
-        if (!ReferenceEquals(_webView, web))
-        {
-            DetachWebContent();
-            _webView = web;
-            web.CoreWebView2InitializationCompleted += WebInitializationCompleted;
-            web.NavigationCompleted += WebNavigationCompleted;
-        }
-        ApplyWebPalette();
-    }
-
-    private void ApplyWebPalette()
-    {
-        if (_webView is null) return;
-        _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(250, 250, 250);
-        if (_webView.CoreWebView2 is { } core)
-            core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Light;
-    }
-
-    private void WebInitializationCompleted(object? sender, CoreWebView2InitializationCompletedEventArgs e)
-    {
-        try { if (e.IsSuccess) ApplyWebPalette(); }
-        catch (Exception ex) { Program.Trace(log, "Could not apply browser preview colors: " + ex); }
-    }
-
-    private async void WebNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    private async void WebDocumentReady(object? sender, EventArgs e)
     {
         try
         {
-            ApplyWebPalette();
-            if (_webView?.CoreWebView2 is { } core && _plugin?.GetType().Namespace?.EndsWith("MarkdownViewer", StringComparison.Ordinal) == true)
-                await core.ExecuteScriptAsync("""
-                    (() => {
-                      let style = document.getElementById('multiexplorer-viewer-colors');
-                      if (!style) {
-                        style = document.createElement('style');
-                        style.id = 'multiexplorer-viewer-colors';
-                        document.head.appendChild(style);
-                      }
-                      style.textContent = 'html,body.markdown-body{color-scheme:light;background-color:#fafafa!important;--bgColor-default:#fafafa;}';
-                    })();
-                    """);
-            if (_webView?.CoreWebView2 is { } browser && !string.IsNullOrEmpty(_fragment))
+            if (CurrentBrowser?.CoreWebView2 is { } browser && !string.IsNullOrEmpty(_fragment))
                 await browser.ExecuteScriptAsync("document.getElementById(decodeURIComponent(" + _json.Serialize(_fragment) + "))?.scrollIntoView()");
         }
-        catch (Exception ex) { Program.Trace(log, "Could not apply web document preview colors: " + ex); }
-    }
-
-    private void DetachWebContent()
-    {
-        if (_webView is not null)
-        {
-            _webView.CoreWebView2InitializationCompleted -= WebInitializationCompleted;
-            _webView.NavigationCompleted -= WebNavigationCompleted;
-        }
-        _webView = null;
+        catch (Exception ex) { Program.Trace(log, "Could not navigate the web preview fragment: " + ex); }
     }
 
     private async Task ActivateLinkAsync(ViewerHostMessage message)
     {
-        if (_webView?.CoreWebView2 is not { } browser)
+        if (CurrentBrowser?.CoreWebView2 is not { } browser)
             throw new InvalidOperationException("The preview does not contain a web document.");
         string text = _json.Serialize(message.LinkText);
         string result = await browser.ExecuteScriptAsync("(() => { const link = Array.from(document.querySelectorAll('a[href]')).find(a => a.textContent.trim() === "
@@ -486,24 +470,10 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         await SendAsync(new() { Type = "LinkActivated", RequestId = message.RequestId });
     }
 
-    private void DetachContentAppearance()
-    {
-        if (_contentSurface is not null)
-        {
-            _backgroundDescriptor?.RemoveValueChanged(_contentSurface, ContentAppearanceChanged);
-            _foregroundDescriptor?.RemoveValueChanged(_contentSurface, ContentAppearanceChanged);
-            _contentSurface.Loaded -= ContentLoaded;
-        }
-        _contentSurface = null;
-        _backgroundDescriptor = null;
-        _foregroundDescriptor = null;
-    }
-
     private void CleanupPlugin()
     {
         DetachMediaPlayback();
-        DetachWebContent();
-        DetachContentAppearance();
+        _appearance.Detach();
         if (_window is not null) _window.Context.ViewerContent = null;
         _plugin?.Cleanup();
         _plugin = null;
@@ -554,6 +524,12 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
             result.MediaIsPlaying = type.GetProperty("IsPlaying")?.GetValue(media) is true;
         }
         DependencyObject[] visual = Descendants(_window).ToArray();
+        result.TableCellForegrounds = visual.OfType<DataGridCell>()
+            .Where(cell => !cell.IsSelected && cell.IsVisible)
+            .SelectMany(cell => Descendants(cell).OfType<TextBlock>())
+            .Where(text => !string.IsNullOrEmpty(text.Text))
+            .Select(text => (text.Foreground as SolidColorBrush)?.Color.ToString())
+            .OfType<string>().Distinct().ToArray();
         object? web = visual.FirstOrDefault(item => item.GetType().Name == "WebView2");
         object? core = web?.GetType().GetProperty("CoreWebView2")?.GetValue(web);
         if (core is not null)
@@ -648,6 +624,7 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         _lifetime.Cancel();
         _keyboard?.Dispose();
         CleanupPlugin();
+        _appearance.WebDocumentReady -= WebDocumentReady;
         _pipe?.Dispose();
         base.OnExit(e);
     }

@@ -1,6 +1,5 @@
 extern alias OperationHost;
 using System.Diagnostics;
-using Xunit.Abstractions;
 using Host = OperationHost::MultiExplorer;
 
 namespace MultiExplorer.Tests;
@@ -12,48 +11,11 @@ public sealed class FastPermanentDeleteTests : IDisposable
         "MultiExplorer.FastDelete.Tests", Guid.NewGuid().ToString("N"))).FullName;
     private readonly string? _previousStore = Environment.GetEnvironmentVariable(
         FileOperationStore.DirectoryOverrideEnvironmentVariable);
-    private readonly ITestOutputHelper _output;
 
-    public FastPermanentDeleteTests(ITestOutputHelper output)
+    public FastPermanentDeleteTests()
     {
-        _output = output;
         Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable,
             Path.Combine(_root, "operations"));
-    }
-
-    [OptionalFact("MULTIEXPLORER_DELETE_BENCHMARK=1")]
-    [Trait("Category", "Performance")]
-    public async Task ParallelDeleteBenchmarkAsync()
-    {
-        OptionalTestEnvironment.Require("MULTIEXPLORER_DELETE_BENCHMARK", "1");
-        int[] workerCounts = [1, 2, 4, 8];
-        var samples = new List<(int Workers, double Milliseconds)>();
-        for (int round = 0; round < 3; round++)
-        {
-            for (int position = 0; position < workerCounts.Length; position++)
-            {
-                int workers = workerCounts[(position + round) % workerCounts.Length];
-                string source = CreateLargeTree(120, 60);
-                Host.FileOperationRequest request = Request([source]);
-                Host.FileOperationState state = State(request);
-                Host.FastPermanentDelete? plan = await Host.FastPermanentDelete.TryCreateAsync(request, state);
-                Assert.NotNull(plan);
-                var watch = Stopwatch.StartNew();
-                await plan.DeleteAsync(state, default, null, workers);
-                double elapsed = watch.Elapsed.TotalMilliseconds;
-                Assert.Equal(Host.FileOperationStatus.Completed, state.Status);
-                Assert.Equal(state.TotalItems, state.CompletedItems);
-                Assert.False(Directory.Exists(source));
-                samples.Add((workers, elapsed));
-                _output.WriteLine($"delete workers {workers}, round {round + 1}: {elapsed:F1} ms; {state.TotalItems} items");
-            }
-        }
-        foreach (int workers in workerCounts)
-        {
-            double median = samples.Where(sample => sample.Workers == workers)
-                .Select(sample => sample.Milliseconds).OrderBy(static value => value).ElementAt(1);
-            _output.WriteLine($"median delete workers {workers}: {median:F1} ms");
-        }
     }
 
     [Fact]
@@ -318,13 +280,13 @@ public sealed class FastPermanentDeleteTests : IDisposable
         string moved = Path.Combine(_root, "original-source");
         VerifyFixturePath(source);
         VerifyFixturePath(moved);
-        Directory.Move(source, moved);
+        await MoveFixtureAsync(source, moved);
         string target = Directory.CreateDirectory(Path.Combine(_root, "target")).FullName;
         // Use the full original subtree as the target so every planned pathname
         // resolves to an ordinary file through the new junction.
         string targetTree = Path.Combine(target, "tree");
         VerifyFixturePath(targetTree);
-        Directory.Move(moved, targetTree);
+        await MoveFixtureAsync(moved, targetTree);
         await CreateJunctionAsync(source, targetTree);
         try
         {
@@ -406,18 +368,6 @@ public sealed class FastPermanentDeleteTests : IDisposable
         return source;
     }
 
-    private string CreateLargeTree(int folders, int filesPerFolder)
-    {
-        string source = Directory.CreateDirectory(Path.Combine(_root, $"bench-{Guid.NewGuid():N}")).FullName;
-        for (int index = 0; index < folders; index++)
-        {
-            string folder = Directory.CreateDirectory(Path.Combine(source, $"folder-{index:D3}")).FullName;
-            for (int file = 0; file < filesPerFolder; file++)
-                File.WriteAllText(Path.Combine(folder, $"file-{file:D3}.bin"), "test");
-        }
-        return source;
-    }
-
     private void ClearReadOnlyFixtureFiles(IEnumerable<string> paths)
     {
         foreach (string path in paths)
@@ -439,6 +389,22 @@ public sealed class FastPermanentDeleteTests : IDisposable
         Id = request.Id, Kind = request.Kind, Status = Host.FileOperationStatus.Running,
         CreatedUtc = request.CreatedUtc,
     };
+
+    private async Task MoveFixtureAsync(string source, string destination,
+        CancellationToken cancellationToken = default)
+    {
+        VerifyFixturePath(source);
+        VerifyFixturePath(destination);
+        // Only fixture preparation retries transient Windows sharing/access
+        // failures. The deletion under test still executes exactly once.
+        for (int attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try { Directory.Move(source, destination); return; }
+            catch (IOException ex) when (attempt < 40 && (ex.HResult & 0xFFFF) is 5 or 32 or 33)
+            { await Task.Delay(50, cancellationToken); }
+        }
+    }
 
     private async Task CreateJunctionAsync(string link, string target)
     {

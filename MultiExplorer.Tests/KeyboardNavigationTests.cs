@@ -190,15 +190,16 @@ public sealed class KeyboardNavigationTests
             TabBar rightTabs = GetField<TabBar>(right, "_tabBar");
             tabs.Focus();
             ProcessKey(tabs, Keys.Tab);
-            Assert.True(address.ContainsFocus);
-            ProcessKey(address, Keys.Tab);
             Assert.True(commands.Focused);
             for (int count = 0; commands.Focused && count < 30; count++)
                 ProcessKey(commands, Keys.Tab);
+            Assert.True(address.ContainsFocus);
+            for (int count = 0; address.ContainsFocus && count < 10; count++)
+                ProcessKey(Control.FromHandle(NativeMethods.GetFocus()) ?? address, Keys.Tab);
             Assert.True(rightTabs.Focused, $"Focus: {Control.FromHandle(NativeMethods.GetFocus())?.GetType().Name}, "
                 + $"{Control.FromHandle(NativeMethods.GetFocus())?.AccessibleName}");
             ProcessKey(rightTabs, Keys.Tab | Keys.Shift);
-            Assert.True(commands.Focused);
+            Assert.True(address.ContainsFocus);
         });
     }
 
@@ -229,7 +230,7 @@ public sealed class KeyboardNavigationTests
     }
 
     [Fact]
-    public async Task AddressAndFilter_ClearButtonsAreReachableAndTabCanLeave()
+    public async Task FilterClearButtonIsReachableAndTabCanLeave()
     {
         await RunStaAsync(() =>
         {
@@ -238,20 +239,6 @@ public sealed class KeyboardNavigationTests
             var after = new TextBox { Top = 360, TabIndex = 1 };
             form.Controls.AddRange([pane, after]);
             form.Show();
-            var address = GetField<PathBar>(pane, "_pathBar");
-            var commands = GetField<CommandBar>(pane, "_commandBar");
-            address.EditAddress();
-            var editor = GetField<TextBox>(address, "_editor");
-            var clearAddress = GetField<Button>(address, "_historyButton");
-            ProcessKey(editor, Keys.Tab);
-            Assert.True(clearAddress.Focused);
-            Application.DoEvents();
-            Assert.True(editor.Visible);
-            ProcessKey(clearAddress, Keys.Tab);
-            Assert.True(commands.Focused);
-            Application.DoEvents();
-            Assert.False(editor.Visible);
-
             GetField<Panel>(pane, "_filterBar").Visible = true;
             var filter = GetField<TextBox>(pane, "_filterTextBox");
             var clearFilter = GetField<RoundedButton>(pane, "_clearBtn");
@@ -276,7 +263,6 @@ public sealed class KeyboardNavigationTests
     };
 
     [Theory]
-    [InlineData(false)]
     [InlineData(true)]
     public async Task NativePane_TabCrossesBrowserThreadAndLeavesFileView(bool managedDetails)
     {

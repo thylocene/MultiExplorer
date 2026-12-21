@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 
 namespace MultiExplorer.Tests;
 
@@ -7,6 +8,92 @@ namespace MultiExplorer.Tests;
 public sealed class FolderTransitionTests
 {
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    [Fact]
+    public Task PendingNavigationProvidesEveryVirtualSubitem() =>
+        PanelInitialLoadingTests.RunOnStaAsync(async form =>
+        {
+            using var folders = new Fixture();
+            var ready = new TaskCompletionSource<DirectorySnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var list = new ManagedDetailsListView((path, token) => path == folders.First
+                ? Task.FromResult(Snapshot(path, "before", 600)) : ready.Task.WaitAsync(token)) { Dock = DockStyle.Fill };
+            form.Controls.Add(list);
+            list.ShowDirectory(folders.First, true);
+            await NavigationPolishTests.Until(() => list.HasLoadedDirectory(folders.First));
+            Assert.True(list.VirtualMode);
+            list.ShowDirectory(folders.Second, true);
+            Assert.True(list.HasNavigationPresentation(folders.Second));
+            Assert.Equal(600, list.VirtualListSize);
+            Assert.Empty(list.SelectedPaths);
+
+            list.SetVisibleColumns(
+            [
+                .. list.VisibleColumnDefinitions,
+                new("System.StorageProviderState", "Availability", 140, 99),
+                new("System.FilePlaceholderStatus", "Status", 140, 99),
+            ]);
+            foreach (int index in new[] { 0, 599 })
+            {
+                var request = new RetrieveVirtualItemEventArgs(index);
+                typeof(ManagedDetailsListView).GetMethod("OnRetrieveVirtualItem", Hidden | BindingFlags.DeclaredOnly)!
+                    .Invoke(list, [list, request]);
+                Assert.NotNull(request.Item);
+                Assert.True(request.Item.SubItems.Count >= list.Columns.Count);
+                Assert.Null(request.Item.Tag);
+                Assert.All(request.Item.SubItems.Cast<ListViewItem.ListViewSubItem>(), cell => Assert.Empty(cell.Text));
+            }
+
+            // Exercise the native request that previously reached WmReflectNotify
+            // with an incomplete placeholder and opened the exception dialog.
+            IntPtr text = Marshal.AllocHGlobal(128);
+            try
+            {
+                Marshal.WriteInt16(text, 0);
+                var item = new NativeMethods.LVITEMW
+                {
+                    iSubItem = list.Columns.Count - 1,
+                    pszText = text,
+                    cchTextMax = 64,
+                };
+                NativeMethods.SendMessageLv(list.Handle, 0x1073 /* LVM_GETITEMTEXTW */, IntPtr.Zero, ref item);
+                Assert.Equal(string.Empty, Marshal.PtrToStringUni(text));
+            }
+            finally { Marshal.FreeHGlobal(text); }
+
+            ready.SetResult(Snapshot(folders.Second, "after", 20));
+            await NavigationPolishTests.Until(() => list.HasLoadedDirectory(folders.Second));
+            Assert.Contains("after", list.Items[0].Text);
+            Assert.True(list.Items[0].SubItems.Count >= list.Columns.Count);
+        });
+
+    [Fact]
+    public Task ChangingVirtualColumnsRecreatesCachedRowValues() =>
+        PanelInitialLoadingTests.RunOnStaAsync(async form =>
+        {
+            using var folders = new Fixture();
+            using var list = new ManagedDetailsListView((path, _) => Task.FromResult(Snapshot(path, "file", 600)))
+                { Dock = DockStyle.Fill };
+            form.Controls.Add(list);
+            list.ShowDirectory(folders.First, true);
+            await NavigationPolishTests.Until(() => list.HasLoadedDirectory(folders.First));
+            Assert.True(list.VirtualMode);
+            ListViewItem cached = list.Items[0];
+            string name = cached.Text;
+            string type = cached.SubItems[2].Text;
+            var columns = list.VisibleColumnDefinitions.ToArray();
+            list.SetVisibleColumns([columns[0], columns[2]]);
+            ListViewItem changed = list.Items[0];
+            Assert.NotSame(cached, changed);
+            Assert.Equal(name, changed.Text);
+            Assert.Equal(type, changed.SubItems[1].Text);
+            list.SetVisibleColumns(
+            [
+                .. columns,
+                new("System.StorageProviderState", "Availability", 140, 99),
+            ]);
+            Assert.True(list.Items[0].SubItems.Count >= list.Columns.Count);
+            Assert.Equal(name, list.Items[0].Text);
+        });
 
     [Fact]
     public Task SmallerFoldersKeepTheExistingVirtualHandleAndRenderer() =>
@@ -105,7 +192,7 @@ public sealed class FolderTransitionTests
                 Assert.True(list.Direct3DRenderingActive);
             }
             await NavigationPolishTests.Until(() => !list.HasNavigationPresentation(folders.Second));
-            Assert.False((bool)Field(list, "_navigationFrameLoading"));
+            Assert.False(list.NavigationPresentation.IsLoadingFrame);
             Assert.False(list.UseWaitCursor);
         });
 

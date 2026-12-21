@@ -9,7 +9,7 @@
     <Optimize Condition="'$(Configuration)' == 'Debug'">true</Optimize>
     <AssemblyName>MultiExplorer.OperationHost</AssemblyName>
     <RootNamespace>MultiExplorer</RootNamespace>
-    <ApplicationIcon>..\MultiExplorer-Installer.ico</ApplicationIcon>
+    <ApplicationIcon>Assets\FileOperations.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained Condition="'$(Configuration)' == 'Release'">true</SelfContained>
@@ -24,22 +24,39 @@
     <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Assets\FileOperations.ico" LogicalName="MultiExplorer.FileOperations.ico" />
     <EmbeddedResource Include="..\MultiExplorer-Installer.ico" LogicalName="MultiExplorer.MultiExplorer-Installer.ico" />
     <Compile Include="..\SmoothScrollAnimation.cs" Link="SmoothScrollAnimation.cs" />
     <Compile Include="..\SmoothWheelMessageFilter.cs" Link="SmoothWheelMessageFilter.cs" />
     <InternalsVisibleTo Include="MultiExplorer.Tests" />
     <Compile Include="..\OperationContracts.cs" Link="OperationContracts.cs" />
+    <Compile Include="..\OperationBrokerWakeup.cs" Link="OperationBrokerWakeup.cs" />
     <Compile Include="..\OperationConfirmationWindow.cs" Link="OperationConfirmationWindow.cs" />
     <Compile Include="..\OperationMetrics.cs" Link="OperationMetrics.cs" />
     <Compile Include="..\CopyPreflight.cs" Link="CopyPreflight.cs" />
+    <Compile Include="..\MoveConflictPreparation.cs" Link="MoveConflictPreparation.cs" />
     <Compile Include="..\FileSystemMetadata.cs" Link="FileSystemMetadata.cs" />
     <Compile Include="..\CopyConflictDialog.cs" Link="CopyConflictDialog.cs" />
+    <Compile Include="..\CopyConflictDialog.Designer.cs" Link="CopyConflictDialog.Designer.cs" />
     <Compile Include="..\CopyConflictSelection.cs" Link="CopyConflictSelection.cs" />
     <Compile Include="..\CopyNameAllocator.cs" Link="CopyNameAllocator.cs" />
     <Compile Include="..\CopyConflictReviewDialog.cs" Link="CopyConflictReviewDialog.cs" />
+    <Compile Include="..\CopyConflictReviewDialog.Designer.cs" Link="CopyConflictReviewDialog.Designer.cs" />
     <Compile Include="..\RoundedButton.cs" Link="RoundedButton.cs" />
     <Compile Include="..\ThemeColors.cs" Link="ThemeColors.cs" />
+    <Compile Include="..\ThemeRegistration.cs" Link="ThemeRegistration.cs" />
     <Compile Include="..\DisabledControlTheme.cs" Link="DisabledControlTheme.cs" />
+    <Compile Include="..\ChoiceControlTheme.cs" Link="ChoiceControlTheme.cs" />
+    <Compile Include="..\UpDownControlTheme.cs" Link="UpDownControlTheme.cs" />
+    <Compile Include="..\ThemedProgressBar.cs" Link="ThemedProgressBar.cs" />
+    <Compile Include="..\ThemedToolTip.cs" Link="ThemedToolTip.cs" />
+    <Compile Include="..\NativeTextScrollBars.cs" Link="NativeTextScrollBars.cs" />
+    <Compile Include="..\DarkGridScrollBar.cs" Link="DarkGridScrollBar.cs" />
+    <Compile Include="..\ExplorerScrollBarDrawing.cs" Link="ExplorerScrollBarDrawing.cs" />
+    <Compile Include="..\GlobalThemeAliases.cs" Link="GlobalThemeAliases.cs" />
+    <Compile Include="..\ThemedMessageBox.cs" Link="ThemedMessageBox.cs" />
+    <Compile Include="..\ThemedMessageDialog.cs" Link="ThemedMessageDialog.cs" />
+    <Compile Include="..\ThemedMessageDialog.Designer.cs" Link="ThemedMessageDialog.Designer.cs" />
     <Compile Include="..\ThemeNative.cs" Link="ThemeNative.cs" />
     <Compile Include="..\OperationDialogForm.cs" Link="OperationDialogForm.cs" />
     <Compile Include="..\StreamlessFileCopy.cs" Link="StreamlessFileCopy.cs" />

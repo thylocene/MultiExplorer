@@ -17,7 +17,7 @@ internal sealed class PreviewContentWindow : Window
     internal ContextObject Context { get; }
     internal IntPtr NativeHandle => new WindowInteropHelper(this).Handle;
 
-    internal PreviewContentWindow(IntPtr parent, int width, int height)
+    internal PreviewContentWindow(IntPtr parent, int width, int height, bool dark)
     {
         _parent = parent;
         _width = Math.Max(1, width);
@@ -40,7 +40,7 @@ internal sealed class PreviewContentWindow : Window
         };
         content.SetBinding(ContentControl.ContentProperty, new Binding(nameof(ContextObject.ViewerContent)) { Source = Context });
         Content = content;
-        ApplyTheme();
+        ApplyTheme(dark);
         SourceInitialized += (_, _) => Attach();
     }
 
@@ -63,11 +63,15 @@ internal sealed class PreviewContentWindow : Window
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
 
-    internal void ApplyTheme()
+    internal void ApplyTheme(bool dark)
     {
-        Background = new SolidColorBrush(Color.FromRgb(250, 250, 250));
-        Foreground = new SolidColorBrush(Color.FromRgb(25, 25, 25));
-        Context.Theme = Themes.Light;
+        var background = new SolidColorBrush(dark ? Color.FromRgb(30, 35, 43) : Color.FromRgb(250, 250, 250));
+        var foreground = new SolidColorBrush(dark ? Color.FromRgb(231, 236, 243) : Color.FromRgb(25, 25, 25));
+        background.Freeze();
+        foreground.Freeze();
+        Background = background;
+        Foreground = foreground;
+        if (Context.Theme != (dark ? Themes.Dark : Themes.Light)) Context.Theme = dark ? Themes.Dark : Themes.Light;
     }
 
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetParent(IntPtr child, IntPtr parent);

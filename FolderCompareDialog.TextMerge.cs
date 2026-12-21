@@ -27,7 +27,9 @@ internal sealed partial class FolderCompareDialog
     {
         try
         {
-            if (e.RowIndex >= 0 && e.ColumnIndex == RelativePathColumnIndex && btnTextCompare.Enabled)
+            if (e.RowIndex >= 0
+                && e.ColumnIndex is >= RelativePathColumnIndex and < ActionColumnIndex
+                && btnTextCompare.Enabled)
                 await OpenTextComparisonAsync();
         }
         catch (OperationCanceledException) when (_lifetimeCancellation.IsCancellationRequested) { return; }

@@ -24,6 +24,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
     private readonly bool _offscreen;
     private readonly bool _ownsStateDirectory;
     private readonly SemaphoreSlim _commands = new(1, 1);
+    private readonly SemaphoreSlim _previews = new(1, 1);
     private readonly ConcurrentDictionary<int, TaskCompletionSource<ViewerHostMessage>> _pending = new();
     private readonly CancellationTokenSource _lifetime = new();
     private NamedPipeServerStream? _pipe;
@@ -56,6 +57,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
     private CancellationTokenSource? _previewLoad;
     private int _resizeVersion;
     private bool _resizeQueued;
+    private string? _rendererLog;
 
     internal ViewerHostMessage? CurrentPreview { get; private set; }
     internal string[] AvailablePlugins { get; private set; } = [];
@@ -92,9 +94,14 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         if (owner.IsDisposed || owner.Disposing) return;
         if (owner.InvokeRequired) throw new InvalidOperationException("Previews must be requested on the UI thread.");
         using var loading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        await _commands.WaitAsync(loading.Token);
+        // Native content must not queue behind background renderer startup.
+        // Keep display requests serialized separately from renderer commands.
+        await _previews.WaitAsync(loading.Token);
+        bool commandsHeld = false;
         _previewLoad = loading;
         Task<OfficeDocumentPreview>? conversion = null;
+        Task? firstPage = null;
+        using var firstPageLifetime = CancellationTokenSource.CreateLinkedTokenSource(loading.Token);
         try
         {
             if (CurrentPreview is not null && ProcessId is not null && string.Equals(path, _path, StringComparison.OrdinalIgnoreCase)
@@ -115,35 +122,61 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
             window.SetFile(path);
             _path = path;
             _fragment = fragment;
+            string? text = await SmallTextPreview.TryReadAsync(path, loading.Token);
+            if (text is not null) window.ShowTextPreview(text);
+            else if (await SmallImagePreview.TryReadAsync(path, loading.Token) is { } image)
+                window.ShowImagePreview(image);
+            if (Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+                firstPage = ShowFirstPdfPageAsync(window, path, path, firstPageLifetime.Token);
+            loading.Token.ThrowIfCancellationRequested();
             if (_officeRenderer.CanRender(path))
             {
                 window.SetLoading(true, "Rendering document…");
                 conversion = _officeRenderer.RenderAsync(path, loading.Token);
             }
-            await EnsureWorkerAsync(loading.Token);
-            _path = path;
-            if (window.IsDisposed) { await CloseWorkerAsync(); return; }
-            await RequestAsync(new() { Type = "Clear" }, loading.Token);
-            await DisposeOfficePreviewAsync();
-            string renderedPath = path;
-            if (conversion is not null)
+            await _commands.WaitAsync(loading.Token);
+            commandsHeld = true;
+            try
             {
-                Task<OfficeDocumentPreview> pendingConversion = conversion;
-                conversion = null;
-                _officePreview = await pendingConversion;
-                renderedPath = _officePreview.Path;
+                // Preserve background startup and loaded rendering resources across files.
+                // EnsureWorkerAsync replaces a disconnected or failed renderer when needed.
+                await EnsureWorkerAsync(loading.Token);
+                _path = path;
+                if (window.IsDisposed) { await CloseWorkerAsync(); return; }
+                await RequestAsync(new() { Type = "Clear" }, loading.Token);
+                await DisposeOfficePreviewAsync();
+                string renderedPath = path;
+                if (conversion is not null)
+                {
+                    Task<OfficeDocumentPreview> pendingConversion = conversion;
+                    conversion = null;
+                    _officePreview = await pendingConversion;
+                    renderedPath = _officePreview.Path;
+                    firstPage = ShowFirstPdfPageAsync(window, renderedPath, path, firstPageLifetime.Token);
+                }
+                else if (_prepareMarkdown) renderedPath = await _markdown.PrepareAsync(path, loading.Token);
+                NativeMethods.AllowSetForegroundWindow(_process!.Id);
+                _rendererBusy = null;
+                CurrentPreview = await RequestAsync(new()
+                {
+                    Type = "Open", Path = renderedPath, SourcePath = path, Fragment = fragment, OwnerHandle = window.Handle.ToInt64(),
+                    ParentHandle = window.PreviewHandle.ToInt64(),
+                    Width = window.ViewportSize.Width, Height = window.ViewportSize.Height,
+                    Dark = ThemeManager.IsDark, Offscreen = _offscreen,
+                }, loading.Token);
+                await _markdown.SetActivePreviewAsync(renderedPath, loading.Token);
             }
-            else if (_prepareMarkdown) renderedPath = await _markdown.PrepareAsync(path, loading.Token);
-            NativeMethods.AllowSetForegroundWindow(_process!.Id);
-            _rendererBusy = null;
-            CurrentPreview = await RequestAsync(new()
+            catch (Exception ex) when (window.HasNativePreview && ex is IOException or TimeoutException
+                && !loading.IsCancellationRequested)
             {
-                Type = "Open", Path = renderedPath, SourcePath = path, Fragment = fragment, OwnerHandle = window.Handle.ToInt64(),
-                ParentHandle = window.PreviewHandle.ToInt64(),
-                Width = window.ViewportSize.Width, Height = window.ViewportSize.Height,
-                Dark = false, Offscreen = _offscreen,
-            }, loading.Token);
-            await _markdown.SetActivePreviewAsync(renderedPath, loading.Token);
+                await CloseWorkerAsync(closeWindow: false);
+                _path = path;
+                _activeOpenRequest = 0;
+                _rendererBusy = false;
+                CurrentPreview = new() { Type = "Opened", Path = path,
+                    Renderer = window.HasImagePreview ? "MultiExplorer.ImagePreview" : "MultiExplorer.TextPreview" };
+                AppLog.Debug(ex, nameof(BundledFileViewerSession), "Keeping the native preview after the renderer failed.");
+            }
             if (resetHistory)
             {
                 _history.Clear();
@@ -159,16 +192,20 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
                 _historyIndex = _history.Count - 1;
             }
             bool busy = _rendererBusy ?? CurrentPreview.IsBusy;
-            window.SetLoading(busy, busy ? "Loading preview…" : "Esc closes this preview.");
+            if (CurrentPreview.Renderer is not ("MultiExplorer.TextPreview" or "MultiExplorer.ImagePreview"))
+            {
+                if (!busy) window.ShowRenderedPreview();
+            }
+            window.SetLoading(busy, busy ? "Loading preview." : "Esc closes this preview.");
             if (!_offscreen) window.Activate();
         }
         catch (OperationCanceledException) when ((loading.IsCancellationRequested || _lifetime.IsCancellationRequested) && !cancellationToken.IsCancellationRequested)
         {
-            await CloseWorkerAsync();
+            if (commandsHeld) await CloseWorkerAsync();
         }
         catch (Exception ex)
         {
-            if (ex is RendererConnectionException or OperationCanceledException || !_workerHealthy)
+            if (commandsHeld && (ex is RendererConnectionException or OperationCanceledException || !_workerHealthy))
                 await CloseWorkerAsync(closeWindow: false);
             _path = null;
             _activeOpenRequest = 0;
@@ -178,6 +215,15 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         }
         finally
         {
+            firstPageLifetime.Cancel();
+            if (firstPage is not null)
+            {
+                try { await firstPage; }
+                catch (OperationCanceledException) when (firstPageLifetime.IsCancellationRequested)
+                { Debug.WriteLine("Initial PDF page rendering ended with the preview request."); }
+                catch (Exception ex)
+                { AppLog.Debug(ex, nameof(ShowFirstPdfPageAsync), "The interactive document renderer retains this preview."); }
+            }
             if (conversion is not null)
             {
                 loading.Cancel();
@@ -186,8 +232,23 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
             }
             _previewLoad = null;
             UpdateNavigationState();
-            _commands.Release();
+            if (commandsHeld) _commands.Release();
+            _previews.Release();
         }
+    }
+
+    private async Task ShowFirstPdfPageAsync(BuiltInFileViewerForm window, string pdf, string sourcePath,
+        CancellationToken cancellationToken)
+    {
+        Bitmap? image = await FirstPdfPagePreview.TryReadAsync(pdf, window.ViewportSize, cancellationToken);
+        if (image is null) return;
+        if (cancellationToken.IsCancellationRequested || !ReferenceEquals(_window, window)
+            || !string.Equals(_path, sourcePath, StringComparison.OrdinalIgnoreCase))
+        {
+            image.Dispose();
+            return;
+        }
+        window.ShowImagePreview(image);
     }
 
     private BuiltInFileViewerForm EnsureWindow(Control owner)
@@ -274,7 +335,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         ObjectDisposedException.ThrowIf(_disposed, this);
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         await _commands.WaitAsync(preparation.Token);
-        try { await EnsureWorkerAsync(preparation.Token); }
+        try { await Task.WhenAll(EnsureWorkerAsync(preparation.Token), FirstPdfPagePreview.PrepareAsync(preparation.Token)); }
         finally { _commands.Release(); }
     }
 
@@ -356,6 +417,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         _pipe = pipe;
         _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         string log = Path.Combine(_stateDirectory, $"renderer-{Guid.NewGuid():N}.log");
+        _rendererLog = log;
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false, WorkingDirectory = _directory, CreateNoWindow = true,
@@ -454,6 +516,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && !_lifetime.IsCancellationRequested)
         {
+            await LogRendererTimeoutAsync(message.Type);
             var failure = new RendererConnectionException("The preview renderer did not respond in time. Press Space to try again.", ex);
             MarkWorkerFailed(pipe, failure);
             throw failure;
@@ -463,6 +526,23 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
             _pending.TryRemove(message.RequestId, out _);
             if (completed.Task.IsFaulted) _ = completed.Task.Exception;
         }
+    }
+
+    private async Task LogRendererTimeoutAsync(string command)
+    {
+        string diagnostics;
+        try
+        {
+            diagnostics = _rendererLog is { } log
+                ? await File.ReadAllTextAsync(log, CancellationToken.None)
+                : "No renderer log was created.";
+            if (diagnostics.Length > 16384) diagnostics = diagnostics[^16384..];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            diagnostics = "The renderer log could not be read: " + ex.Message;
+        }
+        AppLog.Debug(nameof(BundledFileViewerSession), $"Renderer timed out during {command}. Renderer progress:{Environment.NewLine}{diagnostics}");
     }
 
     private async Task WriteNotificationAsync(ViewerHostMessage message)
@@ -503,8 +583,10 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
                         && (message.RequestId == 0 || message.RequestId == _activeOpenRequest))
                     {
                         _rendererBusy = message.IsBusy;
-                        bool busy = CurrentPreview is null || message.IsBusy;
-                        _window?.SetLoading(busy, busy ? "Loading preview…"
+                        bool busy = message.IsBusy;
+                        if (!busy && CurrentPreview?.Renderer is not ("MultiExplorer.TextPreview" or "MultiExplorer.ImagePreview"))
+                            _window?.ShowRenderedPreview();
+                        _window?.SetLoading(busy, busy ? "Loading preview."
                             : string.IsNullOrWhiteSpace(message.DocumentText) ? "Esc closes this preview." : message.DocumentText);
                     }
                 }
@@ -540,7 +622,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         _path = null;
         _activeOpenRequest = 0;
         foreach (var pending in _pending.Values) pending.TrySetException(failure);
-        if (!_disposed) _window?.SetLoading(false, failure.Message);
+        if (!_disposed) _window?.SetLoading(false, _window.HasNativePreview ? "Esc closes this preview." : failure.Message);
         _ = CloseFailedWorkerAsync(pipe);
     }
 
@@ -571,13 +653,18 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
     {
         try
         {
-            await _commands.WaitAsync();
+            await _previews.WaitAsync();
             try
             {
-                if (_disposed) await CloseWorkerAsync();
-                else await ClosePreviewAsync();
+                await _commands.WaitAsync();
+                try
+                {
+                    if (_disposed) await CloseWorkerAsync();
+                    else await ClosePreviewAsync();
+                }
+                finally { _commands.Release(); }
             }
-            finally { _commands.Release(); }
+            finally { _previews.Release(); }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException or System.ComponentModel.Win32Exception)
         { AppLog.Debug(ex, nameof(CloseAsync), "The private renderer was already stopped."); }
@@ -590,7 +677,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
             await _commands.WaitAsync(_lifetime.Token);
             try
             {
-                await WriteNotificationAsync(new() { Type = "Theme", Dark = false });
+                await WriteNotificationAsync(new() { Type = "Theme", Dark = ThemeManager.IsDark });
             }
             finally { _commands.Release(); }
         }

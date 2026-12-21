@@ -1,1 +1,0 @@
-Normal user execution outside the tool sandbox; current and candidate configurations; all data under this unique local temporary directory.

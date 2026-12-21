@@ -156,6 +156,8 @@ internal sealed partial class ManagedDetailsListView
             || (!VirtualMode && ShowGroups != (_groupColumn is not null)))
             return false;
 
+        // A changed path may be the pending rename, rather than a reordered
+        // row. The comparisons below validate both unchanged and renamed rows.
         // The rename's watcher may deliver the same snapshot again. Keep native
         // rows, selection, scroll position and any cached virtual items intact.
         if (ReferenceEquals(_displayEntries, displayEntries)) return true;
@@ -196,8 +198,6 @@ internal sealed partial class ManagedDetailsListView
 
         ListViewItem? renamedItem = VirtualMode ? null : Items[originalIndex];
         _displayEntries = displayEntries;
-        _displayGeneration++;
-        _contentColumnWidths = null;
         _pendingSelectionPath = null;
         _pendingRenameSourcePath = null;
         _hoveredItemIndex = -1;
@@ -238,7 +238,7 @@ internal sealed partial class ManagedDetailsListView
         selectedItem.Selected = true;
         selectedItem.Focused = true;
         if (CheckBoxes) selectedItem.Checked = true;
-        if (_fitColumnContents) ApplyResponsiveColumnWidths();
+        ApplyResponsiveColumnWidths();
         return true;
     }
 
@@ -265,8 +265,6 @@ internal sealed partial class ManagedDetailsListView
         }
         _displayEntries = displayEntries;
         if (first < 0) return true;
-        _displayGeneration++;
-        _contentColumnWidths = null;
         _hoveredItemIndex = -1;
         _virtualItemCache.RemoveRange(first, last);
         if (IsHandleCreated) RedrawItems(first, last, invalidateOnly: true);

@@ -4,7 +4,7 @@ internal sealed class SearchDateSelector : TableLayoutPanel
 {
     private readonly CheckBox _enabled;
     private readonly RoundedButton _choose;
-    private readonly ToolTip _toolTip = new() { ShowAlways = true };
+    private readonly ThemedToolTip _toolTip = new() { ShowAlways = true };
     private readonly string _caption;
     private SearchDateLimit _selection = new(DateTime.Today);
 

@@ -18,6 +18,9 @@ internal sealed partial class BuiltInFileViewerForm
     private TableLayoutPanel tlpLoadingContent = null!;
     private Font? loadingFont;
     private UserControl pnlPreview = null!;
+    private RichTextBox rtbTextPreview = null!;
+    private PictureBox picImagePreview = null!;
+    private Font? textPreviewFont;
     private RoundedButton btnOpen = null!;
     private RoundedButton btnClose = null!;
     private RoundedButton btnBack = null!;
@@ -39,6 +42,9 @@ internal sealed partial class BuiltInFileViewerForm
         tlpLoadingContent = new TableLayoutPanel();
         loadingFont = new Font("Segoe UI", 11F, FontStyle.Regular, GraphicsUnit.Point);
         pnlPreview = new UserControl();
+        rtbTextPreview = new RichTextBox();
+        picImagePreview = new PictureBox();
+        textPreviewFont = new Font("Consolas", 10.5F, FontStyle.Regular, GraphicsUnit.Point);
         btnOpen = new RoundedButton();
         btnClose = new RoundedButton();
         btnBack = new RoundedButton();
@@ -83,7 +89,6 @@ internal sealed partial class BuiltInFileViewerForm
         lblFileName.TextAlign = ContentAlignment.MiddleLeft;
         lblFileName.Margin = new Padding(0, 0, 10, 0);
         btnOpen.Name = "btnOpen";
-        btnOpen.UseLightPalette = true;
         btnOpen.Text = "Open";
         btnOpen.AutoSize = true;
         btnOpen.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -92,7 +97,6 @@ internal sealed partial class BuiltInFileViewerForm
         btnOpen.Margin = new Padding(0, 0, 8, 0);
         btnOpen.Click += new EventHandler(btnOpen_Click);
         btnClose.Name = "btnClose";
-        btnClose.UseLightPalette = true;
         btnClose.Text = "Close";
         btnClose.AutoSize = true;
         btnClose.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -108,6 +112,23 @@ internal sealed partial class BuiltInFileViewerForm
         pnlPreview.TabStop = true;
         pnlPreview.TabIndex = 1;
         pnlPreview.Resize += new EventHandler(pnlPreview_Resize);
+        rtbTextPreview.Name = "rtbTextPreview";
+        rtbTextPreview.Dock = DockStyle.Fill;
+        rtbTextPreview.BorderStyle = BorderStyle.None;
+        rtbTextPreview.Font = textPreviewFont;
+        rtbTextPreview.ReadOnly = true;
+        rtbTextPreview.DetectUrls = false;
+        rtbTextPreview.WordWrap = false;
+        rtbTextPreview.ScrollBars = RichTextBoxScrollBars.Both;
+        rtbTextPreview.Visible = false;
+        rtbTextPreview.Margin = Padding.Empty;
+        picImagePreview.Name = "picImagePreview";
+        picImagePreview.Dock = DockStyle.Fill;
+        picImagePreview.SizeMode = PictureBoxSizeMode.Zoom;
+        picImagePreview.Visible = false;
+        picImagePreview.TabStop = false;
+        picImagePreview.Margin = Padding.Empty;
+        picImagePreview.AccessibleName = "Image preview";
         pnlPreviewContainer.Name = "pnlPreviewContainer";
         pnlPreviewContainer.Dock = DockStyle.Fill;
         pnlPreviewContainer.Margin = Padding.Empty;
@@ -163,7 +184,6 @@ internal sealed partial class BuiltInFileViewerForm
         tlpNavigation.RowCount = 1;
         tlpNavigation.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         btnBack.Name = "btnBack";
-        btnBack.UseLightPalette = true;
         btnBack.Text = "Back";
         btnBack.Enabled = false;
         btnBack.AutoSize = true;
@@ -173,7 +193,6 @@ internal sealed partial class BuiltInFileViewerForm
         btnBack.Margin = new Padding(0, 0, 8, 0);
         btnBack.Click += new EventHandler(btnBack_Click);
         btnForward.Name = "btnForward";
-        btnForward.UseLightPalette = true;
         btnForward.Text = "Forward";
         btnForward.Enabled = false;
         btnForward.AutoSize = true;
@@ -189,6 +208,8 @@ internal sealed partial class BuiltInFileViewerForm
         tlpLoadingContent.Controls.Add(lblLoading, 0, 1);
         tlpLoading.Controls.Add(tlpLoadingContent, 1, 1);
         pnlPreviewContainer.Controls.Add(pnlPreview);
+        pnlPreviewContainer.Controls.Add(rtbTextPreview);
+        pnlPreviewContainer.Controls.Add(picImagePreview);
         pnlPreviewContainer.Controls.Add(tlpLoading);
         tlpLoading.BringToFront();
         tlpHeader.Controls.Add(lblViewer, 0, 0);
@@ -223,8 +244,10 @@ internal sealed partial class BuiltInFileViewerForm
         if (disposing)
         {
             RemoveMessageFilter();
+            ClearImagePreview();
             _previewIcon?.Dispose();
             loadingFont?.Dispose();
+            textPreviewFont?.Dispose();
             components?.Dispose();
         }
         base.Dispose(disposing);

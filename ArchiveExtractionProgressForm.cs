@@ -39,6 +39,12 @@ internal sealed partial class ArchiveExtractionProgressForm : OperationDialogFor
 
     protected override bool ShowWithoutActivation => true;
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (_compressing) ArchiveWindowIdentity.Apply(Handle);
+    }
+
     public void Report(ArchiveExtractionProgress value)
     {
         ArgumentNullException.ThrowIfNull(value);
@@ -55,6 +61,16 @@ internal sealed partial class ArchiveExtractionProgressForm : OperationDialogFor
     {
         lblDestination.Text = "To: " + destination;
         toolTip.SetToolTip(lblDestination, destination);
+    }
+
+    internal void ShowReadingProgress(ArchiveLoadingProgress progress)
+    {
+        ArgumentNullException.ThrowIfNull(progress);
+        if (IsDisposed || Disposing || _cancelling || _finished) return;
+        if (InvokeRequired) { BeginInvoke(() => ShowReadingProgress(progress)); return; }
+        lblCurrent.Text = "Reading archive…";
+        lblCounts.Text = $"{progress.EntriesRead:N0} entries read";
+        prgExtraction.Style = ProgressBarStyle.Marquee;
     }
 
     public void FileStarted(string name, int completed, int total) =>

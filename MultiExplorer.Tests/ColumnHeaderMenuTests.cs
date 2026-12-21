@@ -29,32 +29,24 @@ public sealed class ColumnHeaderMenuTests
                 {
                     Dictionary<int, Action> commands = Populate(list, menu, 0);
                     string[] labels = ReadLabels(menu);
-                    Assert.Equal(["Size Column to Fit", "Size All Columns to Fit", "", "Name",
+                    Assert.Equal(["", "Name",
                         "Date modified", "Type", "Size", "Date created", "Authors", "Tags", "Title", "", "More..."], labels);
-                    Assert.Equal(0x9u, GetMenuState(menu, 3, NativeMethods.MF_BYPOSITION) & 0x9u);
-                    Assert.Equal(0x8u, GetMenuState(menu, 4, NativeMethods.MF_BYPOSITION) & 0x9u);
-                    Assert.Equal(0u, GetMenuState(menu, 7, NativeMethods.MF_BYPOSITION) & 0x9u);
-
-                    int[] before = list.Columns.Cast<ColumnHeader>().Select(column => column.Width).ToArray();
-                    commands[(int)GetMenuItemID(menu, 0)]();
-                    Assert.True(list.Columns[0].Width > before[0]);
-                    Assert.Equal(before.Skip(1), list.Columns.Cast<ColumnHeader>().Skip(1).Select(column => column.Width));
-                    list.Columns[1].Width = 25;
-                    commands[(int)GetMenuItemID(menu, 1)]();
-                    Assert.True(list.Columns[1].Width > 25);
+                    Assert.Equal(0x9u, GetMenuState(menu, 1, NativeMethods.MF_BYPOSITION) & 0x9u);
+                    Assert.Equal(0x8u, GetMenuState(menu, 2, NativeMethods.MF_BYPOSITION) & 0x9u);
+                    Assert.Equal(0u, GetMenuState(menu, 5, NativeMethods.MF_BYPOSITION) & 0x9u);
                     Assert.Equal(["Name", "Type", "Size", "DateModified"], ListViewColumnOrder.Capture(list));
 
-                    commands[(int)GetMenuItemID(menu, 7)](); // Date created
+                    commands[(int)GetMenuItemID(menu, 5)](); // Date created
                     await UntilAsync(() => list.HasCompletedLoad(folder.FullName));
                     Assert.Contains(list.VisibleColumnDefinitions, column => column.Id == "DateCreated");
-                    commands[(int)GetMenuItemID(menu, 8)](); // Authors
+                    commands[(int)GetMenuItemID(menu, 6)](); // Authors
                     await UntilAsync(() => list.HasCompletedLoad(folder.FullName));
                     Assert.Contains(list.VisibleColumnDefinitions, column => column.Id == "System.Author");
-                    commands[(int)GetMenuItemID(menu, 5)](); // Hide Type
+                    commands[(int)GetMenuItemID(menu, 3)](); // Hide Type
                     await UntilAsync(() => list.HasCompletedLoad(folder.FullName));
                     Assert.DoesNotContain(list.VisibleColumnDefinitions, column => column.Id == "Type");
 
-                    commands[(int)GetMenuItemID(menu, 12)](); // More opens the full catalogue.
+                    commands[(int)GetMenuItemID(menu, 10)](); // More opens the full catalogue.
                     var popup = (ToolStripDropDown)typeof(ManagedDetailsListView)
                         .GetField("_columnChooserPopup", PrivateInstance)!.GetValue(list)!;
                     Assert.NotNull(popup);
@@ -67,8 +59,8 @@ public sealed class ColumnHeaderMenuTests
                 try
                 {
                     Populate(list, menu, -1);
-                    Assert.Equal("Size All Columns to Fit", ReadLabels(menu)[0]);
-                    Assert.DoesNotContain("Size Column to Fit", ReadLabels(menu));
+                    Assert.Contains("Name", ReadLabels(menu));
+                    Assert.Contains("More...", ReadLabels(menu));
                 }
                 finally { NativeMethods.DestroyMenu(menu); }
             });
@@ -103,7 +95,7 @@ public sealed class ColumnHeaderMenuTests
                     if (observer.Menu == IntPtr.Zero) return;
                     try
                     {
-                        Assert.Equal("Size Column to Fit", ReadLabels(observer.Menu)[0]);
+                        Assert.Contains("Name", ReadLabels(observer.Menu));
                         Assert.Null(typeof(ManagedDetailsListView).GetField("_columnChooserPopup", PrivateInstance)!
                             .GetValue(list));
                         completed.TrySetResult();

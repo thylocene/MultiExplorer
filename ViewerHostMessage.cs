@@ -26,6 +26,7 @@ internal sealed class ViewerHostMessage
     public string? Background { get; set; }
     public string? Foreground { get; set; }
     public string? ContentBackground { get; set; }
+    public string[]? TableCellForegrounds { get; set; }
     public string? Theme { get; set; }
     public string? BrowserTheme { get; set; }
     public double DocumentPageWidth { get; set; }

@@ -8,15 +8,36 @@ internal static class NativeFileCopy
 {
     private const uint FailIfExists = 0x00000001;
     private const uint FsctlSetCompression = 0x0009C040;
+    private const uint IoctlStorageQueryProperty = 0x002D1400;
+    private const uint StorageDeviceSeekPenaltyProperty = 7;
     private const int ChunkFinished = 2;
     private const int TotalBytesTransferredOffset = 72;
 
     internal static CopyVolumeFeatures? GetVolumeFeatures(string root)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        return GetVolumeInformationW(root, IntPtr.Zero, 0, out _, out _, out uint flags, IntPtr.Zero, 0)
-            ? new((flags & 0x00040000) != 0, (flags & 0x00080000) != 0)
-            : null;
+        if (!GetVolumeInformationW(root, IntPtr.Zero, 0, out _, out _, out uint flags, IntPtr.Zero, 0))
+            return null;
+        return new((flags & 0x00040000) != 0, (flags & 0x00080000) != 0,
+            IsSolidState: IsSolidStateVolume(root));
+    }
+
+    internal static bool IsSolidStateVolume(string root)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(root);
+        // Query local volume devices only. UNC/mapped shares retain the network
+        // limits; unsupported devices and access failures retain conservative limits.
+        if (root.Length != 3 || !char.IsAsciiLetter(root[0]) || root[1] != ':' || root[2] != '\\')
+            return false;
+        using SafeFileHandle volume = CreateFileW(@"\\.\" + root[..2], 0, 0x7,
+            IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (volume.IsInvalid) return false;
+        var query = new StoragePropertyQuery { PropertyId = StorageDeviceSeekPenaltyProperty };
+        uint size = (uint)Marshal.SizeOf<SeekPenaltyDescriptor>();
+        return DeviceIoControl(volume, IoctlStorageQueryProperty, in query, (uint)Marshal.SizeOf<StoragePropertyQuery>(),
+            out SeekPenaltyDescriptor descriptor, size, out uint returned, IntPtr.Zero)
+            && returned >= size && descriptor.Version >= size && descriptor.Size >= size
+            && descriptor.IncursSeekPenalty == 0;
     }
 
     internal static bool IsLocalFixedPath(string path)
@@ -26,6 +47,17 @@ internal static class NativeFileCopy
         return root is not null && Path.IsPathFullyQualified(path)
             && !root.StartsWith(@"\\", StringComparison.Ordinal)
             && new DriveInfo(root).DriveType == DriveType.Fixed;
+    }
+
+    internal static bool? IsCaseSensitiveDirectory(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        using SafeFileHandle directory = CreateFileW(path, 0x80, 0x7,
+            IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (directory.IsInvalid) return null;
+        // FileCaseSensitiveInfo = 23; FILE_CS_FLAG_CASE_SENSITIVE_DIR = 1.
+        return GetFileInformationByHandleEx(directory, 23, out uint flags, sizeof(uint))
+            ? (flags & 1) != 0 : null;
     }
 
     internal static bool HasAlternateStreams(string path)
@@ -287,8 +319,35 @@ internal static class NativeFileCopy
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass,
+        out uint information, uint bufferSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DeviceIoControl(SafeFileHandle file, uint controlCode,
         in ushort input, uint inputSize, IntPtr output, uint outputSize,
+        out uint bytesReturned, IntPtr overlapped);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StoragePropertyQuery
+    {
+        public uint PropertyId;
+        public uint QueryType;
+        public byte AdditionalParameters;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SeekPenaltyDescriptor
+    {
+        public uint Version;
+        public uint Size;
+        public byte IncursSeekPenalty;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(SafeFileHandle file, uint controlCode,
+        in StoragePropertyQuery input, uint inputSize, out SeekPenaltyDescriptor output, uint outputSize,
         out uint bytesReturned, IntPtr overlapped);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

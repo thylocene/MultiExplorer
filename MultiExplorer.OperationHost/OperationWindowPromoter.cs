@@ -4,34 +4,32 @@ using System.Runtime.InteropServices;
 namespace MultiExplorer;
 
 /// <summary>
-/// Keeps Shell operation prompts in the topmost window band without activating
-/// them. The main application therefore remains usable while prompts stay in
-/// front of its always-on-top operation window.
+/// Keeps Shell operation prompts above their operation window without activating
+/// them or covering unrelated applications.
 /// </summary>
 internal sealed class OperationWindowPromoter : IDisposable
 {
-    private static readonly IntPtr HwndTopMost = new(-1);
-    private static readonly IntPtr HwndNotTopMost = new(-2);
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoActivate = 0x0010;
+    private const uint SwpNoZOrder = 0x0004;
     private const uint SwpShowWindow = 0x0040;
     private const uint PositionFlags = SwpNoSize | SwpNoMove
         | SwpNoActivate | SwpShowWindow;
-    private const int GwlExStyle = -20;
-    private const int WsExTopMost = 0x00000008;
 
     private readonly object _gate = new();
     private readonly HashSet<IntPtr> _promotedWindows = [];
     private readonly System.Threading.Timer _timer;
     private readonly OperationWindowPlacement? _placement;
+    private readonly IntPtr _ownerWindow;
     private readonly uint _operationThreadId;
     private bool _disposed;
     private int _callbackActive;
 
-    internal OperationWindowPromoter(OperationWindowPlacement? placement)
+    internal OperationWindowPromoter(OperationWindowPlacement? placement, IntPtr ownerWindow = default)
     {
         _placement = placement;
+        _ownerWindow = ownerWindow;
         _operationThreadId = GetCurrentThreadId();
         _timer = new System.Threading.Timer(
             static state => ((OperationWindowPromoter)state!).Poll(),
@@ -62,9 +60,7 @@ internal sealed class OperationWindowPromoter : IDisposable
                         return true;
 
                     bool wasPromoted = _promotedWindows.Contains(window);
-                    if (OperationWindowPromotionPolicy.RequiresPromotion(
-                            wasPromoted, IsTopMost(window))
-                        && PromoteAndPosition(window, reposition: !wasPromoted))
+                    if (PromoteAndPosition(window, reposition: !wasPromoted))
                         _promotedWindows.Add(window);
 
                     return true;
@@ -98,18 +94,14 @@ internal sealed class OperationWindowPromoter : IDisposable
             flags &= ~SwpNoMove;
         }
 
-        // SWP_NOACTIVATE avoids stealing focus. Topmost z-order does not make the
-        // cross-process Shell prompt modal to the main MultiExplorer window.
-        return SetWindowPos(window, HwndTopMost, x, y, 0, 0, flags);
-    }
-
-    private static bool IsTopMost(IntPtr window) =>
-        (GetWindowLong(window, GwlExStyle) & WsExTopMost) != 0;
-
-    private static void ReturnToNormalZOrder(IntPtr window)
-    {
-        if (window != IntPtr.Zero && IsWindow(window))
-            SetWindowPos(window, HwndNotTopMost, 0, 0, 0, 0, PositionFlags);
+        if ((flags & SwpNoMove) == 0
+            && !SetWindowPos(window, IntPtr.Zero, x, y, 0, 0, flags | SwpNoZOrder))
+            return false;
+        IntPtr owner = _ownerWindow != IntPtr.Zero && IsWindow(_ownerWindow)
+            ? _ownerWindow : OperationWindowOrder.FindOwner(_placement);
+        bool aboveMain = OperationWindowOrder.KeepAbove(window,
+            OperationWindowOrder.FindOwner(_placement), positionInitially: reposition);
+        return OperationWindowOrder.KeepAbove(window, owner) && aboveMain;
     }
 
     public void Dispose()
@@ -120,8 +112,6 @@ internal sealed class OperationWindowPromoter : IDisposable
 
             _disposed = true;
             _timer.Dispose();
-            foreach (IntPtr window in _promotedWindows)
-                ReturnToNormalZOrder(window);
             _promotedWindows.Clear();
         }
     }
@@ -156,9 +146,6 @@ internal sealed class OperationWindowPromoter : IDisposable
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsWindow(IntPtr window);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern int GetWindowLong(IntPtr window, int index);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

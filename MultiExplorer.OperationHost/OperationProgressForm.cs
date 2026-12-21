@@ -11,20 +11,20 @@ internal sealed partial class OperationProgressForm : OperationDialogForm
 {
     private const int WmQueryEndSession = 0x0011;
     private const int WmEndSession = 0x0016;
+    private const int WmEnterSizeMove = 0x0231;
+    private const int WmExitSizeMove = 0x0232;
     private const int WindowClientWidth = 560;
     private const int ExpandedRowHeight = 326;
     private const int MaximumVisibleRows = 3;
-    private static readonly IntPtr HwndTopMost = new(-1);
-    private const uint SwpNoSize = 0x0001;
-    private const uint SwpNoMove = 0x0002;
-    private const uint SwpNoActivate = 0x0010;
-    private const uint SwpShowWindow = 0x0040;
-    private const int WsExTopMost = 0x00000008;
 
     private readonly FlowLayoutPanel _rowsPanel;
     private readonly Dictionary<Guid, OperationProgressRow> _rows = [];
     private readonly HashSet<Guid> _dismissedOperations = [];
     private OperationWindowPlacement? _placement;
+    private Point _moveStartLocation;
+    // Set once the user drags (or keyboard-moves) the window. From then on the
+    // window keeps that position instead of re-centring on the main window.
+    private bool _userPositioned;
 
     internal event EventHandler<Guid>? CancellationRequested;
     internal event EventHandler<Guid>? PauseRequested;
@@ -38,9 +38,6 @@ internal sealed partial class OperationProgressForm : OperationDialogForm
         StartPosition = FormStartPosition.Manual;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        MinimizeBox = true;
-        ShowInTaskbar = true;
-        TopMost = true;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
 
@@ -61,16 +58,6 @@ internal sealed partial class OperationProgressForm : OperationDialogForm
 
     protected override bool ShowWithoutActivation => true;
 
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            CreateParams parameters = base.CreateParams;
-            parameters.ExStyle |= WsExTopMost;
-            return parameters;
-        }
-    }
-
     protected override void WndProc(ref Message message)
     {
         if (message.Msg == WmQueryEndSession)
@@ -86,6 +73,11 @@ internal sealed partial class OperationProgressForm : OperationDialogForm
             message.Result = IntPtr.Zero;
             return;
         }
+
+        if (message.Msg == WmEnterSizeMove)
+            _moveStartLocation = Location;
+        else if (message.Msg == WmExitSizeMove && Location != _moveStartLocation)
+            _userPositioned = true;
 
         base.WndProc(ref message);
     }
@@ -139,6 +131,7 @@ internal sealed partial class OperationProgressForm : OperationDialogForm
         if (operations.Count == 0)
         {
             Hide();
+            WindowState = FormWindowState.Normal;
             _dismissedOperations.Clear();
             _placement = null;
             return;
@@ -154,10 +147,10 @@ internal sealed partial class OperationProgressForm : OperationDialogForm
         // first shown. Wait until the choice is made instead of raising its owner.
         if (!Visible && !hasVisiblePopup && confirmation == IntPtr.Zero
             && operations.Any(state => !_dismissedOperations.Contains(state.Id)))
-            ShowTopMostWithoutActivation();
+            ShowWithoutTakingFocus();
         else if (OperationWindowPromotionPolicy.ShouldReassertProgressWindow(
                      Visible, hasVisiblePopup))
-            ReassertTopMostWithoutActivation(confirmation);
+            ReassertWindowOrder(confirmation);
     }
 
     internal void ShowFailure(
@@ -175,7 +168,7 @@ internal sealed partial class OperationProgressForm : OperationDialogForm
 
         bool wasVisible = Visible;
         if (!wasVisible)
-            ShowTopMostWithoutActivation();
+            ShowWithoutTakingFocus();
         try
         {
             MessageBox.Show(
@@ -219,24 +212,20 @@ internal sealed partial class OperationProgressForm : OperationDialogForm
             : $"{percentage}% complete";
     }
 
-    private void ShowTopMostWithoutActivation()
+    private void ShowWithoutTakingFocus()
     {
         Show();
-        ReassertTopMostWithoutActivation(OperationConfirmationWindow.FindVisible());
+        ReassertWindowOrder(OperationConfirmationWindow.FindVisible(), positionInitially: true);
     }
 
-    private void ReassertTopMostWithoutActivation(IntPtr confirmation)
+    private void ReassertWindowOrder(IntPtr confirmation, bool positionInitially = false)
     {
+        OperationWindowOrder.KeepAbove(Handle,
+            OperationWindowOrder.FindOwner(_placement), positionInitially);
         // Deletion confirmations belong to the main process, so OwnedForms
         // cannot see them. Keep refreshing progress below those dialogs.
-        SetWindowPos(
-            Handle,
-            confirmation != IntPtr.Zero ? confirmation : HwndTopMost,
-            0,
-            0,
-            0,
-            0,
-            SwpNoSize | SwpNoMove | SwpNoActivate | SwpShowWindow);
+        if (confirmation != IntPtr.Zero)
+            OperationWindowOrder.KeepBelow(Handle, confirmation);
     }
 
     private bool HasVisibleOwnedPopup()
@@ -291,8 +280,21 @@ internal sealed partial class OperationProgressForm : OperationDialogForm
         ClientSize = new Size(LogicalToDeviceUnits(WindowClientWidth), clientHeight);
         ResizeRows();
 
-        if (reposition && _placement is not null
+        if (_userPositioned)
+            KeepUserPositionOnScreen();
+        else if (reposition && _placement is not null
             && _placement.TryCalculateLocation(Width, Height, out int x, out int y))
+            Location = new Point(x, y);
+    }
+
+    private void KeepUserPositionOnScreen()
+    {
+        // Resizing keeps the top-left corner. Only nudge the window back if the
+        // new height (or a removed monitor) would leave part of it off screen.
+        Rectangle workArea = Screen.FromRectangle(Bounds).WorkingArea;
+        int x = Math.Clamp(Left, workArea.Left, Math.Max(workArea.Left, workArea.Right - Width));
+        int y = Math.Clamp(Top, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - Height));
+        if (x != Left || y != Top)
             Location = new Point(x, y);
     }
 
@@ -326,17 +328,6 @@ internal sealed partial class OperationProgressForm : OperationDialogForm
         base.OnFormClosing(e);
     }
 
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetWindowPos(
-        IntPtr window,
-        IntPtr insertAfter,
-        int x,
-        int y,
-        int width,
-        int height,
-        uint flags);
-
     [DllImport("user32.dll")]
     private static extern IntPtr GetLastActivePopup(IntPtr owner);
 
@@ -349,6 +340,10 @@ internal sealed class OperationProgressRow : UserControl
 {
     private const int ExpandedHeight = 326;
     private const int CollapsedHeight = 124;
+    // Remaining time must ignore bursts caused by differently sized files. A
+    // short window makes the estimate swing between very low and very high
+    // values, so it uses a longer horizon than the live speed graph.
+    private const long RemainingTimeStaleMilliseconds = 2_000;
 
     private readonly LinkLabel _summary;
     private readonly Label _percentage;
@@ -361,9 +356,11 @@ internal sealed class OperationProgressRow : UserControl
     private readonly OperationCommandButton _cancel;
     private readonly OperationDetailsSeparator _detailsSeparator;
     private readonly OperationDetailsToggle _detailsToggle;
-    private readonly ToolTip _toolTip = new();
+    private readonly ThemedToolTip _toolTip = new();
     private readonly OperationRateAverage _rateAverage = new(
         TimeSpan.FromSeconds(2));
+    private readonly OperationRateAverage _remainingTimeAverage = new(
+        TimeSpan.FromSeconds(15));
     private readonly Func<long> _getTimestampMilliseconds;
     private long _lastRateTimestamp = -1;
     private double? _remainingTimeRate;
@@ -649,10 +646,12 @@ internal sealed class OperationProgressRow : UserControl
         if (timestamp >= _lastRateTimestamp)
         {
             _rateAverage.AddSample(timestamp, measurement);
+            _remainingTimeAverage.AddSample(timestamp, measurement);
             _lastRateTimestamp = timestamp;
         }
         double? averageRate = _rateAverage.GetRate(now);
-        _remainingTimeRate = _rateAverage.GetRate(now, minimumElapsedMilliseconds: 1_000);
+        _remainingTimeRate = _remainingTimeAverage.GetRate(
+            now, minimumElapsedMilliseconds: 1_000);
         if (averageRate is null)
         {
             _performanceGraph.SetRate(0);
@@ -674,6 +673,7 @@ internal sealed class OperationProgressRow : UserControl
     private void ResetRateAverage()
     {
         _rateAverage.Reset();
+        _remainingTimeAverage.Reset();
         _lastRateTimestamp = -1;
         _remainingTimeRate = null;
     }
@@ -704,7 +704,10 @@ internal sealed class OperationProgressRow : UserControl
             && !_timeRemaining.Text.EndsWith("Calculating…", StringComparison.Ordinal))
             return;
 
-        double? rate = _remainingTimeRate;
+        double? rate = _lastRateTimestamp >= 0
+            && _getTimestampMilliseconds() - _lastRateTimestamp
+                <= RemainingTimeStaleMilliseconds
+                ? _remainingTimeRate : null;
         double? remainingWork = _measurementKind switch
         {
             ProgressMeasurement.Bytes when remainingBytes > 0 => remainingBytes,
@@ -1086,6 +1089,8 @@ internal sealed class OperationPerformanceGraph : Control
     private const int HistoryIntervalMilliseconds = 50;
     private const double AnimationResponseMilliseconds = 180;
     private const double ProgressResponseMilliseconds = 90;
+    private const double ScaleResponseMilliseconds = 250;
+    private const double ScaleHeadroom = 1.15;
     private const float HistoryCurveTension = 0.15F;
     private readonly OperationGraphHistory _history = new();
     private readonly OperationGraphSample[] _sampleBuffer = new OperationGraphSample[OperationGraphHistory.MaximumBuckets + 3];
@@ -1096,6 +1101,8 @@ internal sealed class OperationPerformanceGraph : Control
     private double _displayMaximum = 1;
     private double _targetValue;
     private double _displayedValue;
+    private double _rateVelocity;
+    private double _peakValue;
     private string _rateText = "Speed: Calculating…";
     private long _lastAnimationTick;
     private double _completionPercentage;
@@ -1154,6 +1161,8 @@ internal sealed class OperationPerformanceGraph : Control
         _displayMaximum = 1;
         _targetValue = 0;
         _displayedValue = 0;
+        _rateVelocity = 0;
+        _peakValue = 0;
         _rateText = "Speed: Calculating…";
         _historySampleElapsed = 0;
         _lastAnimationTick = Stopwatch.GetTimestamp();
@@ -1224,10 +1233,18 @@ internal sealed class OperationPerformanceGraph : Control
         _completionVelocity = (_completionVelocity
             - change * elapsedMilliseconds / ProgressResponseMilliseconds) * decay;
 
+        // Two cascaded time filters preserve velocity when a worker report
+        // changes the target. Evaluate the same motion at history boundaries
+        // so dropped frames cannot introduce corners or invented samples.
         double previousValue = _displayedValue;
-        double interpolation = 1 - Math.Exp(
-            -elapsedMilliseconds / AnimationResponseMilliseconds);
-        _displayedValue += (_targetValue - _displayedValue) * interpolation;
+        double rateDifference = previousValue - _targetValue;
+        double rateChange = _rateVelocity + rateDifference / AnimationResponseMilliseconds;
+        double RateAt(double milliseconds) => Math.Max(0, _targetValue
+            + (rateDifference + rateChange * milliseconds)
+                * Math.Exp(-milliseconds / AnimationResponseMilliseconds));
+        _displayedValue = RateAt(elapsedMilliseconds);
+        _rateVelocity = (_rateVelocity - rateChange * elapsedMilliseconds / AnimationResponseMilliseconds)
+            * Math.Exp(-elapsedMilliseconds / AnimationResponseMilliseconds);
 
         if (_history.IsEmpty && _displayedValue <= 0)
         {
@@ -1251,16 +1268,21 @@ internal sealed class OperationPerformanceGraph : Control
             double offset = HistoryIntervalMilliseconds - _historySampleElapsed;
             while (offset <= elapsedMilliseconds)
             {
-                double sample = _targetValue + (previousValue - _targetValue)
-                    * Math.Exp(-offset / AnimationResponseMilliseconds);
+                double sample = RateAt(offset);
                 _history.Add(sample, HistoryIntervalMilliseconds);
+                _peakValue = Math.Max(_peakValue, sample);
                 offset += HistoryIntervalMilliseconds;
             }
             _historySampleElapsed = elapsedMilliseconds - offset + HistoryIntervalMilliseconds;
         }
-        // Keep the vertical scale large enough for peaks from the beginning,
-        // including after older samples have been combined into intervals.
-        _displayMaximum = Math.Max(_displayMaximum, _displayedValue);
+        // Leave room above peaks and grow the axis gradually rather than
+        // snapping the entire history to a new height on each faster report.
+        // Retain old peaks even after history buckets have been compacted.
+        _peakValue = Math.Max(_peakValue, _displayedValue);
+        double targetMaximum = Math.Max(1, _peakValue * ScaleHeadroom);
+        _displayMaximum = Math.Max(_peakValue, _displayMaximum
+            + (targetMaximum - _displayMaximum)
+                * (1 - Math.Exp(-elapsedMilliseconds / ScaleResponseMilliseconds)));
         Invalidate();
     }
 

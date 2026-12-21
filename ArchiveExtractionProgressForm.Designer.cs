@@ -14,6 +14,7 @@ internal sealed partial class ArchiveExtractionProgressForm
     private RoundedButton btnCancel = null!;
     private System.Windows.Forms.Timer timerProgress = null!;
     private ToolTip toolTip = null!;
+    private Icon? _archiveIcon;
 
     private void InitializeComponent()
     {
@@ -25,10 +26,10 @@ internal sealed partial class ArchiveExtractionProgressForm
         lblCurrent = new Label();
         lblCounts = new Label();
         lblElapsed = new Label();
-        prgExtraction = new ProgressBar();
+        prgExtraction = new ThemedProgressBar();
         btnCancel = new RoundedButton();
         timerProgress = new System.Windows.Forms.Timer(components);
-        toolTip = new ToolTip(components);
+        toolTip = new ThemedToolTip(components);
         SuspendLayout();
         tlpProgress.Dock = DockStyle.Fill;
         tlpProgress.Padding = new Padding(12);
@@ -95,6 +96,14 @@ internal sealed partial class ArchiveExtractionProgressForm
         MinimumSize = new Size(360, 280);
         Text = "Extracting archive files";
         ShowInTaskbar = false;
+        if (_compressing)
+        {
+            ShowInTaskbar = true;
+            MinimizeBox = true;
+            ShowIcon = true;
+            _archiveIcon = ArchiveWindowIdentity.CreateIcon();
+            Icon = _archiveIcon;
+        }
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = false;
         CancelButton = btnCancel;
@@ -104,7 +113,12 @@ internal sealed partial class ArchiveExtractionProgressForm
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) components?.Dispose();
+        if (disposing)
+        {
+            components?.Dispose();
+            _archiveIcon?.Dispose();
+            _archiveIcon = null;
+        }
         base.Dispose(disposing);
     }
 }
