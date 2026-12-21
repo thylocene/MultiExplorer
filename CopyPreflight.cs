@@ -41,6 +41,7 @@ internal sealed record CopyPlan(
 {
     internal IReadOnlyList<CopyConflict> ConflictItems { get; init; } = [];
     internal IReadOnlyList<CopyCandidate> ReviewedItems { get; init; } = [];
+    internal IReadOnlyList<string> MergedSourceDirectories { get; init; } = [];
     internal bool RequiresShellCopy { get; init; }
     internal bool RequiresWholeShellCopy { get; init; }
     // Only outermost special items are retained. Ordinary neighbours can still
@@ -73,6 +74,9 @@ internal sealed record CopyPlan(
 /// </summary>
 internal static class CopyPreflight
 {
+    private const int SelectiveSourceLimit = 32;
+    private const int DestinationLookaheadLimit = 128;
+
     internal static int GetWorkerCount(FileOperationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -94,6 +98,7 @@ internal static class CopyPreflight
         });
         var candidates = new ConcurrentBag<CopyCandidate>();
         var conflictItems = new ConcurrentBag<CopyConflict>();
+        ConcurrentBag<string>? mergedSourceDirectories = request.Kind == FileOperationKind.Move ? new() : null;
         var shellItems = new ConcurrentDictionary<string, CopyCandidate>(StringComparer.OrdinalIgnoreCase);
         long fastCopyFiles = 0;
         long pending = 1, files = 0, folders = 0, bytes = 0, conflicts = 0;
@@ -128,15 +133,39 @@ internal static class CopyPreflight
             }
         }
 
-        Dictionary<string, DestinationEntry> ReadDestination(string path)
+        Dictionary<string, DestinationEntry> ReadDestination(string path,
+            IReadOnlyList<FileSystemInfo>? selected = null)
         {
-            var entries = new Dictionary<string, DestinationEntry>(WslCopyPolicy.IsWslDestination(path)
-                ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+            bool wsl = WslCopyPolicy.IsWslDestination(path);
+            StringComparer destinationComparer = wsl ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+            var entries = new Dictionary<string, DestinationEntry>(destinationComparer);
+            HashSet<string>? selectedNames = selected?.Select(static entry => entry.Name).ToHashSet(destinationComparer);
+            if (selectedNames is { Count: 0 }) return entries;
+            int inspected = 0;
             foreach (FileSystemInfo entry in new DirectoryInfo(path).EnumerateFileSystemInfos("*", options))
             {
                 token.ThrowIfCancellationRequested();
-                entries[entry.Name] = DestinationEntry.From(entry);
+                if (selectedNames is null || selectedNames.Contains(entry.Name))
+                    entries[entry.Name] = DestinationEntry.From(entry);
                 Report(path);
+                if (selectedNames is null) continue;
+                if (wsl && entries.Count == selectedNames.Count) return entries;
+                if (inspected >= DestinationLookaheadLimit || ++inspected != DestinationLookaheadLimit) continue;
+                // Enumeration is cheaper for small destinations. Only switch to
+                // direct queries after bounded lookahead, and only when Windows
+                // confirms those queries preserve this folder's name matching.
+                if (wsl || NativeFileCopy.IsCaseSensitiveDirectory(path) is not false) continue;
+                foreach (string name in selectedNames)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (entries.ContainsKey(name)) continue;
+                    string target = Path.Combine(path, name);
+                    if (ReadAttributesIfPresent(target) is { } attributes)
+                        entries[name] = DestinationEntry.From((attributes & FileAttributes.Directory) != 0
+                            ? new DirectoryInfo(target) : new FileInfo(target));
+                    Report(path);
+                }
+                return entries;
             }
             return entries;
         }
@@ -181,6 +210,7 @@ internal static class CopyPreflight
                 && (target & FileAttributes.Directory) != 0
                 && (target & FileAttributes.ReparsePoint) == 0;
             bool conflict = checkDestination && targetAttributes.HasValue && !merge;
+            if (checkDestination && merge) mergedSourceDirectories?.Add(source.FullName);
             if (conflict)
             {
                 Interlocked.Increment(ref conflicts);
@@ -231,13 +261,27 @@ internal static class CopyPreflight
             {
                 await foreach (DirectoryWork work in queue.Reader.ReadAllAsync(token))
                 {
+                    // Keep source lookahead bounded; large directories continue
+                    // through the existing streaming scan and destination index.
+                    using IEnumerator<FileSystemInfo> children = new DirectoryInfo(work.SourceDirectory)
+                        .EnumerateFileSystemInfos("*", options).GetEnumerator();
+                    List<FileSystemInfo> buffered = [];
+                    if (work.CheckDestination)
+                        while (buffered.Count <= SelectiveSourceLimit && children.MoveNext())
+                        {
+                            token.ThrowIfCancellationRequested();
+                            buffered.Add(children.Current);
+                        }
                     Dictionary<string, DestinationEntry>? targets = work.CheckDestination
-                        ? ReadDestination(work.TargetDirectory) : null;
+                        ? ReadDestination(work.TargetDirectory,
+                            buffered.Count <= SelectiveSourceLimit ? buffered : null) : null;
                     // Prefer the faster framework metadata enumerator here.
                     // The compact struct path reduced allocation but slowed preparation.
-                    foreach (FileSystemInfo child in new DirectoryInfo(work.SourceDirectory)
-                                 .EnumerateFileSystemInfos("*", options))
+                    int bufferedIndex = 0;
+                    while (bufferedIndex < buffered.Count || children.MoveNext())
                     {
+                        FileSystemInfo child = bufferedIndex < buffered.Count
+                            ? buffered[bufferedIndex++] : children.Current;
                         DestinationEntry? target = targets is { Count: > 0 }
                             && targets.TryGetValue(child.Name, out DestinationEntry found) ? found : null;
                         Inspect(child, work.TargetDirectory, target, work.Group,
@@ -331,6 +375,7 @@ internal static class CopyPreflight
             PathProfile = profile,
             ShellItems = shellItems,
             FastCopyFileCount = fastCopyFiles,
+            MergedSourceDirectories = mergedSourceDirectories?.OrderByDescending(static path => path.Length).ToArray() ?? [],
         };
     }
 

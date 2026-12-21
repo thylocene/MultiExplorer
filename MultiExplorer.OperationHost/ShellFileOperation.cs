@@ -21,7 +21,7 @@ public static class ShellFileOperation
         ArgumentNullException.ThrowIfNull(request);
         publishState ??= FileOperationStore.WriteState;
         using var windowPromoter = new OperationWindowPromoter(
-            request.WindowPlacement);
+            request.WindowPlacement, ownerWindow);
 
         // Keep the scan and decision in the terminal record as well as during
         // preparation, so a repeated operation can be diagnosed afterwards.
@@ -163,7 +163,7 @@ public static class ShellFileOperation
                     stage = "Resolve source Shell item";
                     IShellItem source = CreateShellItem(sourcePath);
                     shellItems.Add(source);
-                    if (request.Kind == FileOperationKind.Copy
+                    if (request.Kind is FileOperationKind.Copy or FileOperationKind.Move
                         && !destinations.TryGetValue(candidate.Destination, out destination))
                     {
                         destination = CreateShellItem(candidate.Destination);
@@ -181,7 +181,7 @@ public static class ShellFileOperation
                     int result = request.Kind switch
                     {
                         FileOperationKind.Copy => operation.CopyItem(source, destination!, copyNames.GetValueOrDefault(candidate), null),
-                        FileOperationKind.Move => operation.MoveItem(source, destination!, null, null),
+                        FileOperationKind.Move => operation.MoveItem(source, destination!, copyNames.GetValueOrDefault(candidate), null),
                         FileOperationKind.Delete or FileOperationKind.DeletePermanently =>
                             operation.DeleteItem(source, null),
                         _ => throw new InvalidOperationException("Unsupported file operation."),
@@ -225,6 +225,7 @@ public static class ShellFileOperation
                     state.WorkCompleted = completedBatchWork;
                 }
             }
+            MoveConflictPreparation.FinishMergedDirectories(request, copyPlan, conflictChoice, state);
             FolderMerge.Finish(request, state);
             if (state.Status == FileOperationStatus.Running) state.Status = FileOperationStatus.Completed;
             if (state.Status == FileOperationStatus.Completed

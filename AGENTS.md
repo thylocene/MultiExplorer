@@ -97,3 +97,16 @@
 - **High DPI Support:** Ensure layout anchors (`Anchor`) and dockings (`Dock`) are used instead of
   explicit screen pixel coordinates to prevent broken layouts under modern high-DPI Windows
   settings.
+
+## 5. Shared Theme Coverage
+
+- Apply the shared theme registration to every application-owned form and dialog, including
+  controls added later or recreated with a new native handle. Cover labels, buttons, checkboxes,
+  radio buttons, text fields, dropdowns, lists, grids, numeric inputs, sliders, progress bars,
+  tooltips, and scrollbars on scrollable panels and other containers.
+- Use the shared control treatments instead of adding isolated per-form color fixes. Preserve
+  native input, focus, scrolling, accessibility, light-theme behavior and high-contrast support.
+- Verify normal, hovered, pressed, focused, checked, indeterminate, read-only and disabled states
+  where applicable, including live theme changes. Exercise overflow and scrolling in compact
+  layouts at 100%, 150%, 200% and 250% scaling. Palette-property assertions alone do not prove that
+  native elements are themed; check rendered output when changing their drawing or registration.

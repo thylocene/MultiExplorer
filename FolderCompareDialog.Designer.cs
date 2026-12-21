@@ -39,7 +39,7 @@ internal sealed partial class FolderCompareDialog
     private void InitializeComponent()
     {
         components = new Container();
-        tipComparison = new ToolTip(components);
+        tipComparison = new ThemedToolTip(components);
         SuspendLayout();
         Text = "Sync files";
         StartPosition = FormStartPosition.CenterParent;
@@ -205,7 +205,7 @@ internal sealed partial class FolderCompareDialog
         tipComparison.SetToolTip(btnBulkActions,
             "Set copy direction or Skip for all shown entries. These choices run only after Review actions.");
         tipComparison.SetToolTip(btnTextCompare,
-            "Select a file present in both folders to compare and merge it. You can also double-click its relative path.");
+            "Select a file present in both folders to compare and merge it. You can also double-click its Relative path, Difference, Left or Right value.");
 
         _grid = new ComparisonGrid
         {
@@ -317,7 +317,7 @@ internal sealed partial class FolderCompareDialog
         lblComparisonHint = new Label
         {
             Name = "lblComparisonHint", AutoSize = true, Dock = DockStyle.Fill,
-            Text = "Double-click a file name to compare source and destination.",
+            Text = "Double-click Relative path, Difference, Left or Right to compare files.",
             TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 0, 12, 0),
         };
         tipComparison.SetToolTip(lblDifferenceFilterStatus,

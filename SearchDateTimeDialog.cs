@@ -7,7 +7,7 @@ internal sealed class SearchDateTimeDialog : Form
     private readonly SearchCalendar _calendar;
     private readonly CheckBox _includeTime;
     private readonly MaskedTextBox _time;
-    private readonly ToolTip _toolTip = new() { ShowAlways = true };
+    private readonly ThemedToolTip _toolTip = new() { ShowAlways = true };
 
     internal SearchDateLimit SelectedLimit => new(_calendar.SelectionStart.Date
         .Add(_includeTime.Checked ? ReadTime().ToTimeSpan() : TimeSpan.Zero), _includeTime.Checked);

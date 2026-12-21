@@ -5,6 +5,7 @@ internal sealed partial class ArchiveCreateDialog : Form
     private readonly string[] _sources;
     private readonly IArchiveCreationService _service;
     private readonly ArchiveCreationPreferences? _preferences;
+    private readonly ArchiveOperationManager? _archiveOperations;
     private CancellationTokenSource? _creationCancellation;
     private bool _initializing = true;
     private string _extension = ".zip";
@@ -14,7 +15,7 @@ internal sealed partial class ArchiveCreateDialog : Form
 
     internal ArchiveCreateDialog(IReadOnlyList<string> sources, IArchiveCreationService service,
         ArchiveCreationFormat format = ArchiveCreationFormat.Zip,
-        ArchiveCreationPreferences? preferences = null)
+        ArchiveCreationPreferences? preferences = null, ArchiveOperationManager? archiveOperations = null)
     {
         ArgumentNullException.ThrowIfNull(sources);
         ArgumentNullException.ThrowIfNull(service);
@@ -22,6 +23,7 @@ internal sealed partial class ArchiveCreateDialog : Form
         _sources = sources.ToArray();
         _service = service;
         _preferences = preferences;
+        _archiveOperations = archiveOperations;
         InitializeComponent();
         cmbFormat.SelectedIndex = (int)format;
         _extension = Options.Extension;
@@ -118,6 +120,7 @@ internal sealed partial class ArchiveCreateDialog : Form
 
     private async Task CreateArchiveAsync()
     {
+        if (_archiveOperations is { AcceptingNewOperations: false }) { CloseAfterCancellation(); return; }
         if (_creationCancellation is not null) return;
         string destination = txtDestination.Text.Trim();
         if (!Path.IsPathFullyQualified(destination))
@@ -137,22 +140,35 @@ internal sealed partial class ArchiveCreateDialog : Form
         SetBusy(true);
         using var cancellation = new CancellationTokenSource();
         _creationCancellation = cancellation;
+        using var operation = _archiveOperations?.Start("Compressing: " + destination, cancellation.Cancel);
         try
         {
             bool overwrite = await Task.Run(() => File.Exists(destination), cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
-            if (overwrite && MessageBox.Show(this, $"Replace the existing archive?\n\n{destination}", Text,
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (overwrite)
+            {
+                RestoreForDecision();
+                if (MessageBox.Show(this, $"Replace the existing archive?\n\n{destination}", Text,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            }
             var progress = new ArchiveCreationUiProgress(this, update =>
             {
-                if (!IsDisposed && !Disposing && ReferenceEquals(_creationCancellation, cancellation))
-                    lblStatus.Text = update.Message;
+                if (!IsDisposed && !Disposing && ReferenceEquals(_creationCancellation, cancellation)
+                    && !cancellation.IsCancellationRequested)
+                    ApplyCreationProgress(update);
             });
-            await _service.CreateAsync(_sources, destination, options, overwrite, progress, cancellation.Token);
+            var errors = await _service.CreateAsync(_sources, destination, options, overwrite, progress, cancellation.Token);
+            if (errors?.HasErrors == true)
+            {
+                AppLog.Debug(null, "Create archive", errors.GetDetailsForLog());
+                ShowErrorSummary(errors);
+                return;
+            }
             CreatedArchivePath = destination;
             _preferences?.RememberDestination(destination);
             _creationCancellation = null;
             DialogResult = DialogResult.OK;
+            if (!Modal) Close();
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { CloseAfterCancellation(); }
         catch (Exception ex) { ShowError(ex); }
@@ -161,6 +177,30 @@ internal sealed partial class ArchiveCreateDialog : Form
             _creationCancellation = null;
             if (!IsDisposed && !Disposing) SetBusy(false);
         }
+    }
+
+    private void ApplyCreationProgress(ArchiveCreationProgress update)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+        if (InvokeRequired)
+        {
+            BeginInvoke((MethodInvoker)(() => ApplyCreationProgress(update)));
+            return;
+        }
+
+        lblStatus.Text = update.Message;
+        bool determinate = update.Percentage.HasValue;
+        prgCreation.MarqueeAnimationSpeed = determinate ? 0 : 30;
+        prgCreation.Style = determinate ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
+        prgCreation.Value = Math.Clamp(update.Percentage ?? 0, prgCreation.Minimum, prgCreation.Maximum);
+        lblProgress.Text = determinate ? $"{prgCreation.Value}% complete" : string.Empty;
+        lblProgress.Visible = determinate;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ArchiveWindowIdentity.Apply(Handle);
     }
 
     private void SetBusy(bool busy)
@@ -173,19 +213,30 @@ internal sealed partial class ArchiveCreateDialog : Form
         cmbFormat.Enabled = !busy;
         cmbMethod.Enabled = !busy;
         trkLevel.Enabled = !busy && Options.UsesLevel;
-        btnCreate.Enabled = !busy;
+        btnCreate.Enabled = !busy && (_archiveOperations?.AcceptingNewOperations ?? true);
         btnCancel.Enabled = true;
         lblStatus.Text = busy ? "Preparing archive…" : string.Empty;
+        lblProgress.Text = string.Empty;
+        lblProgress.Visible = false;
         prgCreation.Visible = busy;
+        prgCreation.Style = ProgressBarStyle.Marquee;
+        prgCreation.Value = prgCreation.Minimum;
         prgCreation.MarqueeAnimationSpeed = busy ? 30 : 0;
     }
 
     private void btnCancel_Click(object? sender, EventArgs e)
     {
-        if (_creationCancellation is null) { DialogResult = DialogResult.Cancel; return; }
+        if (_creationCancellation is null) { CloseAfterCancellation(); return; }
         _creationCancellation.Cancel();
         btnCancel.Enabled = false;
         lblStatus.Text = "Cancelling…";
+    }
+
+    internal void MainWindowClosed(ArchiveOperationManager operations)
+    {
+        if (!ReferenceEquals(_archiveOperations, operations)) return;
+        btnCreate.Enabled = false;
+        if (_creationCancellation is null) CloseAfterCancellation();
     }
 
     private void ArchiveCreateDialog_FormClosing(object? sender, FormClosingEventArgs e)
@@ -199,12 +250,35 @@ internal sealed partial class ArchiveCreateDialog : Form
     {
         _creationCancellation = null;
         DialogResult = DialogResult.Cancel;
+        if (!Modal) Close();
     }
 
     private void ShowError(Exception ex)
     {
         AppLog.Warn(ex, "Create archive");
         if (!IsDisposed && !Disposing)
+        {
+            RestoreForDecision();
             MessageBox.Show(this, ex.Message, "Unable to create archive", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void ShowErrorSummary(OperationErrorAggregator errors)
+    {
+        if (!IsDisposed && !Disposing)
+        {
+            RestoreForDecision();
+            using var summaryForm = new OperationErrorSummaryForm(
+                errors,
+                "Archive creation",
+                () => AppLog.OpenLogFile());
+            
+            summaryForm.ShowDialog(this);
+        }
+    }
+
+    private void RestoreForDecision()
+    {
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
     }
 }

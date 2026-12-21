@@ -20,7 +20,7 @@ internal sealed class SplitterBar : Control
     private const int BtnHalfH = 10;
     private const int BtnGap   = 6;
 
-    private readonly ToolTip _tooltip = new ToolTip { AutomaticDelay = 400, ReshowDelay = 200 };
+    private readonly ToolTip _tooltip = new ThemedToolTip { AutomaticDelay = 400, ReshowDelay = 200 };
 
     private bool _dragging;
     private int  _startScreenX;

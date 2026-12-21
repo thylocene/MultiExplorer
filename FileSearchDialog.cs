@@ -7,7 +7,7 @@ using System.Text;
 
 namespace MultiExplorer;
 
-internal sealed class FileSearchDialog : Form
+internal sealed partial class FileSearchDialog : Form
 {
     private readonly IFileSearchService _service;
     private readonly AppSettings _settings;
@@ -29,7 +29,6 @@ internal sealed class FileSearchDialog : Form
     private readonly RoundedButton _stop;
     private readonly Label _status;
     private readonly DataGridView _files;
-    private readonly TextBox _messages;
     private readonly RichTextBox _hits;
     private readonly RoundedButton _previousHits;
     private readonly RoundedButton _nextHits;
@@ -48,7 +47,7 @@ internal sealed class FileSearchDialog : Form
     private readonly List<FileSearchResult> _results = [];
     private readonly ConcurrentQueue<SearchUpdate> _updates = new();
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 150 };
-    private readonly ToolTip _toolTip = new() { ShowAlways = true };
+    private readonly ThemedToolTip _toolTip = new() { ShowAlways = true };
     private readonly Stopwatch _elapsed = new();
     private readonly SearchPauseGate _pause = new();
     private CancellationTokenSource? _cancellation;
@@ -80,6 +79,7 @@ internal sealed class FileSearchDialog : Form
         _previewFile = previewFile ?? (path => _filePreviewController.ToggleAsync(this, _settings.SelectedFileViewer, path));
 
         SuspendLayout();
+        InitializeComponent();
         Name = "fileSearchDialog";
         Text = "File search";
         Font = SystemFonts.MessageBoxFont;
@@ -308,7 +308,6 @@ internal sealed class FileSearchDialog : Form
             summaryLayout.Controls.Add(value, 1, row);
         }
         summaryLayout.RowStyles.Add(new(SizeType.Percent, 100));
-        _messages = CreateReadOnlyText("searchMessages");
         _messages.Text = "Ready. Content search supports text files; see Search syntax for examples.";
         summaryLayout.Controls.Add(_messages, 0, 7);
         summaryLayout.SetColumnSpan(_messages, 2);
@@ -501,11 +500,6 @@ internal sealed class FileSearchDialog : Form
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
     }
 
-    private static TextBox CreateReadOnlyText(string name) => new()
-    {
-        Name = name, Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
-        ScrollBars = ScrollBars.Both, WordWrap = false, BorderStyle = BorderStyle.FixedSingle,
-    };
     private static RoundedButton CreateButton(string name, string text) => new()
     {
         Name = name, Text = text, AutoSize = true, MinimumSize = new Size(100, 34),

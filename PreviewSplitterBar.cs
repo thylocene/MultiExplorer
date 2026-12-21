@@ -13,7 +13,7 @@ internal sealed class PreviewSplitterBar : Control
 {
     internal const int BarWidth = 8;
 
-    private readonly ToolTip _toolTip = new()
+    private readonly ThemedToolTip _toolTip = new()
     {
         AutomaticDelay = 400,
         ReshowDelay = 200,

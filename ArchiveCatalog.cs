@@ -59,11 +59,11 @@ internal sealed partial class ArchiveCatalog
         || (_items.TryGetValue(path, out ArchiveItem? item) && item.IsDirectory);
 
     internal static Task<ArchiveCatalog> LoadAsync(string filePath, CancellationToken cancellationToken,
-        ArchivePasswordSession? passwords = null)
+        ArchivePasswordSession? passwords = null, IProgress<ArchiveLoadingProgress>? progress = null)
     {
         Task<ArchiveCatalog> LoadWithPassword(string? password) => Task.Run(async () =>
         {
-            try { return await Load(filePath, cancellationToken, password).ConfigureAwait(false); }
+            try { return await Load(filePath, cancellationToken, password, new ArchiveLoadingReporter(progress)).ConfigureAwait(false); }
             catch (Exception ex) when (ArchivePasswordException.IsMissingPassword(ex)
                 || (password is not null && ex is not InvalidDataException
                     && ArchivePasswordException.IsDecryptionFailure(ex)))
@@ -75,13 +75,14 @@ internal sealed partial class ArchiveCatalog
         return passwords is null ? LoadWithPassword(null) : passwords.RunAsync(LoadWithPassword, cancellationToken);
     }
 
-    private static async Task<ArchiveCatalog> Load(string filePath, CancellationToken cancellationToken, string? password)
+    private static async Task<ArchiveCatalog> Load(string filePath, CancellationToken cancellationToken, string? password,
+        ArchiveLoadingReporter progress)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         var info = new FileInfo(filePath);
         using FileStream stream = File.Open(info.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (GetTarCompression(info.FullName) is not null)
-            return await LoadTarAsync(info, stream, cancellationToken).ConfigureAwait(false);
+            return await LoadTarAsync(info, stream, progress, cancellationToken).ConfigureAwait(false);
         await using IAsyncArchive archive = await OpenArchiveAsync(stream, cancellationToken, password).ConfigureAwait(false);
         var items = new Dictionary<string, ArchiveItem>(StringComparer.OrdinalIgnoreCase);
         int index = 0;
@@ -103,8 +104,11 @@ internal sealed partial class ArchiveCatalog
             AddItem(items, path, directory,
                 directory ? 0 : entry.Size,
                 entry.LastModifiedTime is DateTime modified ? new DateTimeOffset(modified) : default, entryIndex);
+            progress.EntryRead(index, path);
         }
-        return new ArchiveCatalog(info.FullName, stream.Length, info.LastWriteTimeUtc, items, archive.Type, encrypted);
+        var catalog = new ArchiveCatalog(info.FullName, stream.Length, info.LastWriteTimeUtc, items, archive.Type, encrypted);
+        progress.Complete();
+        return catalog;
     }
 
     private static void AddItem(Dictionary<string, ArchiveItem> items, string path, bool directory,
@@ -311,7 +315,7 @@ internal sealed partial class ArchiveCatalog
             }
             if (_type == ArchiveType.Tar)
             {
-                await using Stream tar = OpenTarReadStream(source, FilePath);
+                await using Stream tar = OpenTarReadStream(source, FilePath, cancellationToken);
                 await ExtractTarFilesAsync(tar, files, WriteFileAsync, cancellationToken).ConfigureAwait(false);
             }
             else if (solid)

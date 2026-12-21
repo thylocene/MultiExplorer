@@ -124,25 +124,33 @@ function Invoke-MsiParameterizedQuery {
 if (-not (Test-MsiRow -Query "SELECT ``Dialog`` FROM ``Dialog`` WHERE ``Dialog`` = 'ProgressDlg'")) {
     throw 'The linked MSI does not contain ProgressDlg.'
 }
-foreach ($control in @('FileActivityLabel', 'FileActivity')) {
+foreach ($control in @('FileActivityLabel', 'FileActivity', 'ActivityNotice', 'TimeRemaining')) {
     Invoke-MsiQuery -Query "DELETE FROM ``EventMapping`` WHERE ``Dialog_`` = 'ProgressDlg' AND ``Control_`` = '$control'"
     Invoke-MsiQuery -Query "DELETE FROM ``Control`` WHERE ``Dialog_`` = 'ProgressDlg' AND ``Control`` = '$control'"
 }
 Invoke-MsiParameterizedQuery `
     -Query "INSERT INTO ``Control`` (``Dialog_``, ``Control``, ``Type``, ``X``, ``Y``, ``Width``, ``Height``, ``Attributes``, ``Property``, ``Text``, ``Control_Next``, ``Help``) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" `
-    -Fields @('ProgressDlg', 'FileActivityLabel', 'Text', 20, 138, 330, 12, 131075, '', 'Current file or step:', '', '') `
+    -Fields @('ProgressDlg', 'FileActivityLabel', 'Text', 20, 136, 330, 12, 131075, '', 'Current file or folder:', '', '') `
     -IntegerFields @(4, 5, 6, 7, 8)
 Invoke-MsiParameterizedQuery `
     -Query "INSERT INTO ``Control`` (``Dialog_``, ``Control``, ``Type``, ``X``, ``Y``, ``Width``, ``Height``, ``Attributes``, ``Property``, ``Text``, ``Control_Next``, ``Help``) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" `
-    -Fields @('ProgressDlg', 'FileActivity', 'Text', 20, 153, 330, 66, 131075, '', 'Preparing file operations...', '', '') `
+    -Fields @('ProgressDlg', 'FileActivity', 'Text', 20, 151, 330, 42, 131075, '', '', '', '') `
     -IntegerFields @(4, 5, 6, 7, 8)
-# ActionText replaces the previous filename at a phase change; ActionData then
-# supplies the formatted filename and folder when a file operation is reported.
-foreach ($event in @('ActionText', 'ActionData')) {
-    Invoke-MsiParameterizedQuery `
-        -Query "INSERT INTO ``EventMapping`` (``Dialog_``, ``Control_``, ``Event``, ``Attribute``) VALUES (?, ?, ?, ?)" `
-        -Fields @('ProgressDlg', 'FileActivity', $event, 'Text')
+# ActionData subscribers are hidden at every new action. Mixing ActionText and
+# ActionData on one control can therefore hide the phase during actions without
+# file messages. Keep the stock ActionText field and a separate details field.
+Invoke-MsiParameterizedQuery `
+    -Query "INSERT INTO ``EventMapping`` (``Dialog_``, ``Control_``, ``Event``, ``Attribute``) VALUES (?, ?, ?, ?)" `
+    -Fields @('ProgressDlg', 'FileActivity', 'ActionData', 'Text')
+Invoke-MsiQuery -Query "UPDATE ``Control`` SET ``Y`` = 90, ``Height`` = 22 WHERE ``Dialog_`` = 'ProgressDlg' AND ``Control`` = 'ActionText'"
+Invoke-MsiQuery -Query "UPDATE ``Control`` SET ``Y`` = 90, ``Height`` = 22 WHERE ``Dialog_`` = 'ProgressDlg' AND ``Control`` = 'StatusLabel'"
+foreach ($control in @('TextInstalling', 'TextChanging', 'TextRepairing', 'TextRemoving', 'TextUpdating')) {
+    Invoke-MsiQuery -Query "UPDATE ``Control`` SET ``Y`` = 60, ``Height`` = 26 WHERE ``Dialog_`` = 'ProgressDlg' AND ``Control`` = '$control'"
 }
+Invoke-MsiParameterizedQuery `
+    -Query "INSERT INTO ``Control`` (``Dialog_``, ``Control``, ``Type``, ``X``, ``Y``, ``Width``, ``Height``, ``Attributes``, ``Property``, ``Text``, ``Control_Next``, ``Help``) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" `
+    -Fields @('ProgressDlg', 'ActivityNotice', 'Text', 20, 197, 330, 20, 131075, '', 'Windows may pause the progress bar while checking files or completing changes. Setup will continue automatically.', '', '') `
+    -IntegerFields @(4, 5, 6, 7, 8)
 
 # Keep table updates and any installer-only reissue in step with the authoring.
 # The Message/Template values have one source of truth in Package.wxs.
@@ -155,11 +163,28 @@ foreach ($message in $package.SelectNodes('//*[local-name()="ProgressText"]')) {
         -Query "INSERT INTO ``ActionText`` (``Action``, ``Description``, ``Template``) VALUES (?, ?, ?)" `
         -Fields @($action, $message.GetAttribute('Message'), $message.GetAttribute('Template'))
 }
-Invoke-MsiQuery -Query "UPDATE ``Control`` SET ``Text`` = '' WHERE ``Dialog_`` = 'ProgressDlg' AND ``Control`` = 'ActionText'"
+Invoke-MsiQuery -Query "UPDATE ``Control`` SET ``Text`` = 'Preparing setup...' WHERE ``Dialog_`` = 'ProgressDlg' AND ``Control`` = 'ActionText'"
+# A directly launched MSI with an installed ProductCode and a different package
+# code is rejected before our Repair dialog. UI-only reissues must use the same
+# fresh-product identity convention as Package.wxs, not small-update identities
+# that require explicit REINSTALL command-line properties.
+$productCode = [Guid]::NewGuid().ToString('B').ToUpperInvariant()
+$packageCode = [Guid]::NewGuid().ToString('B').ToUpperInvariant()
+Invoke-MsiQuery -Query "UPDATE ``Property`` SET ``Value`` = '$productCode' WHERE ``Property`` = 'ProductCode'"
+$summaryInformation = $database.GetType().InvokeMember(
+    'SummaryInformation', 'GetProperty', $null, $database, @([int]1))
+$null = $summaryInformation.GetType().InvokeMember(
+    'Property', 'SetProperty', $null, $summaryInformation, @([int]9, $packageCode))
+$null = $summaryInformation.GetType().InvokeMember(
+    'Persist', 'InvokeMethod', $null, $summaryInformation, $null)
 $null = $database.GetType().InvokeMember('Commit', 'InvokeMethod', $null, $database, $null)
-foreach ($event in @('ActionText', 'ActionData')) {
-    if (-not (Test-MsiRow -Query "SELECT ``Event`` FROM ``EventMapping`` WHERE ``Dialog_`` = 'ProgressDlg' AND ``Control_`` = 'FileActivity' AND ``Event`` = '$event'")) {
-        throw "The progress dialog is missing its $event subscription."
+foreach ($binding in @(
+    @('ActionText', 'ActionText'),
+    @('FileActivity', 'ActionData')
+)) {
+    if (-not (Test-MsiRow -Query "SELECT ``Event`` FROM ``EventMapping`` WHERE ``Dialog_`` = 'ProgressDlg' AND ``Control_`` = '$($binding[0])' AND ``Event`` = '$($binding[1])'")) {
+        throw "The progress dialog is missing its $($binding[1]) subscription on $($binding[0])."
     }
 }
 Write-Host "Configured live file-operation details on ProgressDlg: $resolvedMsiPath"
+Write-Host "Fresh installer identities: product $productCode; package $packageCode"

@@ -26,6 +26,48 @@ public sealed partial class ExplorerHost
         return true;
     }
 
+    /// <summary>
+    /// Sends a navigation that the Shell started itself (for example a
+    /// navigation-pane click) into or out of a network folder through
+    /// <see cref="NavigateTo"/>. Only that path checks a share and marks it
+    /// available (which the managed file list requires), resets the network
+    /// state when leaving one, and keeps the managed list in front while the
+    /// new rows load; otherwise the Shell's own list shows.
+    /// </summary>
+    private bool TryRedirectShellNetworkNavigation(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        bool redirect = IsNetworkPath(path)
+            ? !IsApplicationNetworkBrowse(path)
+            : _networkPathStatus != NetworkPathStatus.NotNetwork
+                && (Path.IsPathFullyQualified(path) || ShellLocation.IsVirtualFolder(path));
+        if (!redirect) return false;
+
+        int generation = Interlocked.Increment(ref _navigationClickGeneration);
+        void Navigate() => PostToUi(() =>
+        {
+            if (generation == Volatile.Read(ref _navigationClickGeneration))
+                NavigateTo(path);
+        });
+
+        // Let the cancelled native browse finish before starting its replacement.
+        if (_browserThread is { } thread) thread.Post(Navigate);
+        else Navigate();
+        return true;
+    }
+
+    // A browse this host issued after its availability check (or a Shell
+    // re-navigation of the share already shown as available).
+    private bool IsApplicationNetworkBrowse(string path)
+    {
+        if (!PathsReferToSameFolder(path, _currentPath)) return false;
+        if (_networkPathStatus == NetworkPathStatus.Available) return true;
+        int browseGeneration = Volatile.Read(ref _networkBrowseGeneration);
+        return _networkPathStatus == NetworkPathStatus.Checking
+            && browseGeneration != 0
+            && browseGeneration == Volatile.Read(ref _networkProbeGeneration);
+    }
+
     private void StartNetworkLocationMonitoring()
     {
         if (string.IsNullOrEmpty(_networkShortcutsPath)

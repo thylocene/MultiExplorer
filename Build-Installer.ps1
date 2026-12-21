@@ -67,7 +67,6 @@ $Root             = $PSScriptRoot
 $MainCsproj       = Join-Path $Root "MultiExplorer.csproj"
 $BuildProps       = Join-Path $Root "Directory.Build.props"
 $InstallerProject = Join-Path $Root "MultiExplorer.Installer\MultiExplorer.Installer.wixproj"
-$IdentityBuildScript = Join-Path $Root "MultiExplorer.Identity\Build-IdentityPackage.ps1"
 $MsiPath          = Join-Path $Root "MultiExplorer.Installer\bin\Release\en-US\MultiExplorer-Setup.msi"
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -95,11 +94,6 @@ if ($fileVersionDay -gt 65535) {
     throw "The generated binary file-version day exceeds the Windows limit."
 }
 $BinaryFileVersion = "$fileVersionDay.$fileVersionTick.$($parsedVersion.Major).$($parsedVersion.Minor)"
-# AppX stages packages by their four-part identity version. Reusing Version.0 for
-# rebuilt same-version installers leaves old manifests and visual assets cached.
-# Keep the displayed product version unchanged while giving the sparse identity a
-# monotonically increasing internal version.
-$IdentityPackageVersion = "$($parsedVersion.Major).$($parsedVersion.Minor).$fileVersionDay.$fileVersionTick"
 
 $VersionedMsiPath = Join-Path (Split-Path -Parent $MsiPath) "MultiExplorer-Setup-$Version.msi"
 $OfficeSourcesPath = Join-Path (Split-Path -Parent $MsiPath) "MultiExplorer-Office-Sources-$Version.zip"
@@ -114,7 +108,6 @@ Write-Host "`n>> Package metadata" -ForegroundColor Cyan
 Write-Host "   Version    : $Version"
 Write-Host "   Build date : $BuildDate"
 Write-Host "   File version: $BinaryFileVersion"
-Write-Host "   Identity version: $IdentityPackageVersion"
 
 # ── 1. Publish the application ────────────────────────────────────────────────
 $PublishDir = Join-Path $Root "bin\Release\net8.0-windows10.0.18362.0\win-x64\publish"
@@ -280,15 +273,6 @@ if ($mismatchedFrameworkAssemblies.Count -gt 0) {
 }
 Write-Host "   Framework payload matches runtime $expectedRuntimeVersion packs" -ForegroundColor Green
 
-# Build the small sparse package that gives the installed Win32 application an
-# identity. Windows requires that identity for Pin to Start secondary tiles.
-$IdentityPackagePath = Join-Path $PublishDir "MultiExplorer.Identity.msix"
-Write-Host "`n>> Building Start-menu identity package..." -ForegroundColor Cyan
-& $IdentityBuildScript -Version $IdentityPackageVersion -OutputPath $IdentityPackagePath
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $IdentityPackagePath)) {
-    throw "The MultiExplorer identity package could not be built."
-}
-
 # ── 2. Build the MSI ──────────────────────────────────────────────────────────
 Write-Host "`n>> Building installer (WiX 4)..." -ForegroundColor Cyan
 if ($Offline) {
@@ -305,7 +289,6 @@ $installerBuildArgs = @(
     "-c", "Release",
     "--no-incremental",
     "-p:Version=$Version",
-    "-p:IdentityPackageVersion=$IdentityPackageVersion",
     "-p:BuildDate=$BuildDate",
     "-p:SkipAppPublish=true"
 ) + $offlineBuildArguments

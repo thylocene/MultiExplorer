@@ -97,7 +97,8 @@ public sealed class ArchiveCreationTests : IDisposable
         var options = ArchiveCreationOptions.Default(ArchiveCreationFormat.Zip);
         await Assert.ThrowsAsync<IOException>(() => service.CreateAsync([source], archive, options, false, null, CancellationToken.None));
         await Assert.ThrowsAsync<IOException>(() => service.CreateAsync([archive], archive, options, true, null, CancellationToken.None));
-        await Assert.ThrowsAsync<FileNotFoundException>(() => service.CreateAsync([source + ".missing"], archive, options, true, null, CancellationToken.None));
+        Assert.True((await service.CreateAsync([source + ".missing"], archive, options, true, null, CancellationToken.None))?.HasErrors);
+        Assert.Equal("existing archive", await File.ReadAllTextAsync(archive));
         using var cancellation = new CancellationTokenSource();
         var progress = new InlineProgress(message =>
         {
@@ -362,8 +363,7 @@ public sealed class ArchiveCreationTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             service.CreateAsync([source], destination, options, false, null, cancelled.Token));
         Assert.False(Directory.Exists(firstFolder));
-        await Assert.ThrowsAsync<FileNotFoundException>(() =>
-            service.CreateAsync([source + ".missing"], destination, options, false, null, CancellationToken.None));
+        Assert.True((await service.CreateAsync([source + ".missing"], destination, options, false, null, CancellationToken.None))?.HasErrors);
         Assert.False(Directory.Exists(firstFolder));
         await File.WriteAllTextAsync(firstFolder, "a file occupies the folder path");
         await Assert.ThrowsAnyAsync<IOException>(() =>
@@ -419,9 +419,29 @@ public sealed class ArchiveCreationTests : IDisposable
         string archive = Path.Combine(_root, "existing" + options.Extension);
         await File.WriteAllTextAsync(archive, "keep existing archive");
         using var locked = new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        await Assert.ThrowsAnyAsync<IOException>(() => new ArchiveCreationService().CreateAsync(
-            [source], archive, options, true, null, CancellationToken.None));
+        Assert.True((await new ArchiveCreationService().CreateAsync(
+            [source], archive, options, true, null, CancellationToken.None))?.HasErrors);
         Assert.Equal("keep existing archive", await File.ReadAllTextAsync(archive));
+        Assert.Empty(Directory.GetFiles(_root, ".MultiExplorer-*"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingTarInputKeepsTheCompletePreviousArchive(bool includeReadableInput)
+    {
+        string originalSource = Path.Combine(_root, "original.txt");
+        await File.WriteAllTextAsync(originalSource, "Keep this archived content.");
+        string archive = Path.Combine(_root, "existing.tar");
+        var service = new ArchiveCreationService();
+        var options = ArchiveCreationOptions.Default(ArchiveCreationFormat.Tar);
+        Assert.Null(await service.CreateAsync([originalSource], archive, options, false, null, CancellationToken.None));
+        byte[] original = await File.ReadAllBytesAsync(archive);
+        string missing = Path.Combine(_root, "missing.txt");
+        string[] selection = includeReadableInput ? [originalSource, missing] : [missing];
+        OperationErrorAggregator? errors = await service.CreateAsync(selection, archive, options, true, null, CancellationToken.None);
+        Assert.True(errors?.HasErrors);
+        Assert.Equal(original, await File.ReadAllBytesAsync(archive));
         Assert.Empty(Directory.GetFiles(_root, ".MultiExplorer-*"));
     }
 

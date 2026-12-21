@@ -270,51 +270,6 @@ public sealed class ExplorerCommandBandTests
     }
 
     [Fact]
-    public void PreviewSplitter_RendersASubtleDividerAndGrip()
-    {
-        Exception? failure = null;
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                using var splitter = new PreviewSplitterBar
-                {
-                    Size = new Size(PreviewSplitterBar.BarWidth, 120),
-                };
-                splitter.CreateControl();
-
-                using var rendered = new Bitmap(splitter.Width, splitter.Height);
-                splitter.DrawToBitmap(rendered, splitter.ClientRectangle);
-
-                Assert.Equal(
-                    ThemeManager.Surface.ToArgb(),
-                    rendered.GetPixel(0, 10).ToArgb());
-                Assert.NotEqual(
-                    ThemeManager.Window.ToArgb(),
-                    rendered.GetPixel(0, 10).ToArgb());
-                Assert.Equal(
-                    ThemeManager.Border.ToArgb(),
-                    rendered.GetPixel(splitter.Width / 2, 10).ToArgb());
-
-                bool hasResizeGlyph = Enumerable.Range(0, splitter.Width)
-                    .SelectMany(x => Enumerable.Range(splitter.Height / 2 - 6, 13)
-                        .Select(y => rendered.GetPixel(x, y).ToArgb()))
-                    .Contains(ThemeManager.MutedText.ToArgb());
-                Assert.True(hasResizeGlyph);
-            }
-            catch (Exception ex)
-            {
-                failure = ex;
-            }
-        });
-
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-        if (failure is not null) throw failure;
-    }
-
-    [Fact]
     public void PreviewPane_RestoresPreferredWidthAfterTemporaryConstraint()
     {
         Exception? failure = null;

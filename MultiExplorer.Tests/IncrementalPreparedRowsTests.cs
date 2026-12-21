@@ -121,9 +121,11 @@ public sealed class IncrementalPreparedRowsTests
     private static object Prepare(ManagedDetailsListView list, DirectorySnapshot snapshot, bool hidden) =>
         Invoke(list, "PrepareDirectoryRows", snapshot, hidden, true, Array.Empty<ManagedDetailsListView.ColumnDefinition>(), CancellationToken.None);
     private static object Entries(object prepared) => prepared.GetType().GetProperty("Entries", Hidden)!.GetValue(prepared)!;
-    private static Array Sort(object prepared, object previous, object state) => (Array)Invoke(prepared, "GetDisplayOrder", previous, state);
+    private static Array Sort(object prepared, object previous, object state) =>
+        (Array)Invoke(prepared, "GetDisplayOrder", previous, state, new Dictionary<string, int>());
     private static Array FullSort(object entries, object previous, object state) => (Array)typeof(ManagedDetailsListView)
-        .GetMethod("BuildDisplayEntries", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [entries, previous, state])!;
+        .GetMethod("BuildDisplayEntries", BindingFlags.Static | BindingFlags.NonPublic)!
+        .Invoke(null, [entries, previous, state, new Dictionary<string, int>()])!;
     private static object SortState(string column, bool ascending) => Activator.CreateInstance(
         typeof(ManagedDetailsListView).GetNestedType("DisplaySortState", BindingFlags.NonPublic)!,
         Hidden | BindingFlags.Public, null, [column, ascending, false, null, true], null)!;

@@ -29,7 +29,7 @@ public sealed class NetworkDetailsSpacingTests
             list.TopItem = list.Items[120];
             list.Update();
             var scrollbar = GetField<object>(list, "_verticalScrollBar");
-            var surface = GetField<Control>(scrollbar, "_surface");
+            var surface = GetField<Control>(scrollbar, "_verticalSurface");
             Assert.True(surface.Visible);
             surface.Update();
             int topIndex = list.TopItem!.Index;
@@ -233,6 +233,70 @@ public sealed class NetworkDetailsSpacingTests
         Invoke(list, "UpdateRowHeight");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task CheckingCoverLastsUntilRowsFinishAndReleasesOnSuccessOrFailure(bool fail) =>
+        WithPanelAsync(async (panel, host, list, _) =>
+        {
+            string share = NewSharePath();
+            int reads = 0;
+            var loaded = new TaskCompletionSource<DirectorySnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var snapshot = new CachedSnapshot(share, (_, _) =>
+            {
+                Interlocked.Increment(ref reads);
+                return loaded.Task;
+            });
+            var cover = GetField<Control>(panel, "_networkUnavailableOverlay");
+            SetLocation(host, share, NetworkPathStatus.Checking);
+            Invoke(panel, "OnHostNetworkPathStatusChanged", host, EventArgs.Empty);
+            Assert.True(cover.Visible);
+            SetLocation(host, share, NetworkPathStatus.Available);
+            Invoke(panel, "OnHostNetworkPathStatusChanged", host, EventArgs.Empty);
+            await WaitUntilAsync(() => Volatile.Read(ref reads) == 1);
+            Assert.True(cover.Visible);
+            Assert.False(list.Visible);
+            if (fail) loaded.SetException(new IOException("Synthetic folder read failed."));
+            else loaded.SetResult(CreateSnapshot(share));
+            await WaitUntilAsync(() => list.HasCompletedLoad(share));
+            Assert.Equal(!fail, list.Visible);
+            Assert.Equal(!fail, list.HasLoadedDirectory(share));
+            Assert.False(cover.Visible);
+            Assert.False(list.UseWaitCursor);
+        });
+
+    [Fact]
+    public Task LeavingACoveredLoadIgnoresItsLateRowsAndKeepsTheNewFolderVisible() =>
+        WithPanelAsync(async (panel, host, list, localFolder) =>
+        {
+            string share = NewSharePath();
+            int reads = 0;
+            var loaded = new TaskCompletionSource<DirectorySnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var snapshot = new CachedSnapshot(share, (_, _) =>
+            {
+                Interlocked.Increment(ref reads);
+                return loaded.Task;
+            });
+            var cover = GetField<Control>(panel, "_networkUnavailableOverlay");
+            SetLocation(host, share, NetworkPathStatus.Checking);
+            Invoke(panel, "OnHostNetworkPathStatusChanged", host, EventArgs.Empty);
+            SetLocation(host, share, NetworkPathStatus.Available);
+            Invoke(panel, "OnHostNetworkPathStatusChanged", host, EventArgs.Empty);
+            await WaitUntilAsync(() => Volatile.Read(ref reads) == 1);
+            Assert.True(cover.Visible);
+            SetLocation(host, localFolder, NetworkPathStatus.NotNetwork);
+            Invoke(panel, "OnHostNetworkPathStatusChanged", host, EventArgs.Empty);
+            await WaitUntilAsync(() => list.HasCompletedLoad(localFolder) && list.Visible);
+            loaded.SetResult(CreateSnapshot(share));
+            await Task.Delay(100);
+            Assert.True(list.HasLoadedDirectory(localFolder));
+            Assert.False(list.HasLoadedDirectory(share));
+            Assert.False(list.HasCompletedLoad(share));
+            Assert.True(list.Visible);
+            Assert.False(cover.Visible);
+            Assert.False(list.UseWaitCursor);
+        });
+
     private static string NewSharePath() => $@"\\spacing-test-server\share\{Guid.NewGuid():N}";
 
     private static DirectorySnapshot CreateSnapshot(string path)
@@ -247,7 +311,6 @@ public sealed class NetworkDetailsSpacingTests
 
     private static void SetLocation(ExplorerHost host, string path, NetworkPathStatus status)
     {
-        SetField(host, "_nextPathRefreshTick", long.MaxValue);
         SetField(host, "_nextNetworkCheckTick", long.MaxValue);
         SetField(host, "_currentPath", path);
         SetField(host, "_networkPathStatus", status);
@@ -319,12 +382,7 @@ public sealed class NetworkDetailsSpacingTests
                         await ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
                         var list = GetField<ManagedDetailsListView>(panel, "_managedDetailsListView");
                         await WaitUntilAsync(() => list.Visible && list.HasLoadedDirectory(folder.FullName));
-                        // Initial presentation can queue a live Shell path read.
-                        // Drain it before substituting a simulated share so its
-                        // late reply cannot overwrite the simulated path.
                         ExplorerHost host = panel.GetTabHost(0);
-                        SetField(host, "_nextPathRefreshTick", long.MaxValue);
-                        await WaitUntilAsync(() => GetField<int>(host, "_pathRefreshPending") == 0);
                         await action(panel, panel.GetTabHost(0), list, folder.FullName);
                         completed.TrySetResult();
                     }

@@ -15,6 +15,7 @@ internal sealed class ListViewHeaderDragFeedback : IDisposable, IMessageFilter
     private readonly ListView _list;
     private readonly HeaderWindow _header;
     private readonly Func<int, bool?>? _sortAscending;
+    private readonly Func<int, int>? _minimumColumnWidth;
     private ColumnHeaderDragWindow? _dragWindow;
     private Form? _form;
     private ColumnHeader? _candidate;
@@ -28,12 +29,17 @@ internal sealed class ListViewHeaderDragFeedback : IDisposable, IMessageFilter
     private bool _messageFilterInstalled;
     private bool _ownsCapture;
     private bool _disposed;
+    private int _resizingColumnIndex = -1;
+    private int _resizeStartScreenX;
+    private int _resizeStartWidth;
 
-    internal ListViewHeaderDragFeedback(ListView list, Func<int, bool?>? sortAscending = null)
+    internal ListViewHeaderDragFeedback(ListView list, Func<int, bool?>? sortAscending = null,
+        Func<int, int>? minimumColumnWidth = null)
     {
         ArgumentNullException.ThrowIfNull(list);
         _list = list;
         _sortAscending = sortAscending;
+        _minimumColumnWidth = minimumColumnWidth;
         _header = new HeaderWindow(this);
         list.HandleCreated += OnHandleCreated;
         list.HandleDestroyed += OnHandleDestroyed;
@@ -64,7 +70,7 @@ internal sealed class ListViewHeaderDragFeedback : IDisposable, IMessageFilter
         if (_disposed || _startingDrag || _endingDrag)
             return false;
         if (message.Msg == WmKeyDown && message.WParam == (IntPtr)Keys.Escape
-            && _draggedColumn is not null)
+            && (_draggedColumn is not null || _resizingColumnIndex >= 0))
         {
             CancelDrag();
             message.Result = IntPtr.Zero;
@@ -211,11 +217,94 @@ internal sealed class ListViewHeaderDragFeedback : IDisposable, IMessageFilter
         InvalidateHeader();
     }
 
+    private unsafe bool TryBeginDividerResize(Point headerPoint)
+    {
+        _resizingColumnIndex = -1;
+        if (_disposed || _minimumColumnWidth is null || _header.Handle == IntPtr.Zero)
+            return false;
+
+        var hit = new HeaderHitTest { Point = new NativeMethods.POINT(headerPoint.X, headerPoint.Y) };
+        int index = (int)NativeMethods.SendMessageI(_header.Handle, 0x1206 /* HDM_HITTEST */,
+            IntPtr.Zero, (IntPtr)(&hit));
+        const uint onDivider = 0x0004; // HHT_ONDIVIDER
+        const uint onDividerOpen = 0x0008; // HHT_ONDIVOPEN
+        if (index < 0 || index >= _list.Columns.Count || (hit.Flags & (onDivider | onDividerOpen)) == 0)
+            return false;
+
+        // Only take over when a minimum width is actually configured for this column.
+        int minimum = _minimumColumnWidth(index);
+        if (minimum <= 0)
+            return false;
+
+        _resizingColumnIndex = index;
+        _resizeStartScreenX = HeaderPointToScreen(headerPoint).X;
+        _resizeStartWidth = _list.Columns[index].Width;
+        SetCapture(_header.Handle);
+        _ownsCapture = GetCapture() == _header.Handle;
+        return true;
+    }
+
+    private void UpdateDividerResize(Point screenPosition)
+    {
+        if (_resizingColumnIndex < 0 || _resizingColumnIndex >= _list.Columns.Count)
+        {
+            FinishDividerResize();
+            return;
+        }
+
+        int delta = screenPosition.X - _resizeStartScreenX;
+        int minimum = _minimumColumnWidth?.Invoke(_resizingColumnIndex) ?? 1;
+        int newWidth = Math.Max(minimum, _resizeStartWidth + delta);
+        if (_list.Columns[_resizingColumnIndex].Width != newWidth)
+            _list.Columns[_resizingColumnIndex].Width = newWidth;
+        Cursor.Current = Cursors.VSplit;
+    }
+
+    private void AutoResizeColumn(int columnIndex)
+    {
+        if (_disposed || columnIndex < 0 || columnIndex >= _list.Columns.Count)
+            return;
+
+        try
+        {
+            int minimum = _minimumColumnWidth?.Invoke(columnIndex) ?? 0;
+            _list.AutoResizeColumn(columnIndex, ColumnHeaderAutoResizeStyle.HeaderSize);
+            int headerWidth = _list.Columns[columnIndex].Width;
+            _list.AutoResizeColumn(columnIndex, ColumnHeaderAutoResizeStyle.ColumnContent);
+            int contentWidth = _list.Columns[columnIndex].Width;
+            _list.Columns[columnIndex].Width = Math.Max(Math.Max(headerWidth, contentWidth), minimum);
+        }
+        catch
+        {
+            // Best effort: leave the restored width in place.
+        }
+    }
+
+    private void FinishDividerResize(bool restoreOriginalWidth = false)
+    {
+        if (_resizingColumnIndex < 0 && !_ownsCapture)
+            return;
+
+        if (restoreOriginalWidth && _resizingColumnIndex >= 0 && _resizingColumnIndex < _list.Columns.Count)
+            _list.Columns[_resizingColumnIndex].Width = _resizeStartWidth;
+
+        _resizingColumnIndex = -1;
+        bool releaseCapture = _ownsCapture;
+        _ownsCapture = false;
+        if (releaseCapture && _header.Handle != IntPtr.Zero && GetCapture() == _header.Handle)
+            ReleaseCapture();
+    }
+
     internal void CancelDrag()
     {
         if (_startingDrag || _endingDrag)
             return;
         _candidate = null;
+        if (_resizingColumnIndex >= 0)
+        {
+            FinishDividerResize(restoreOriginalWidth: true);
+            return;
+        }
         if (_draggedColumn is null && !_ownsCapture && !_messageFilterInstalled)
             return;
         FinishDrag(commit: false);
@@ -367,11 +456,27 @@ internal sealed class ListViewHeaderDragFeedback : IDisposable, IMessageFilter
         {
             if (!owner._startingDrag && !owner._endingDrag)
             {
-                if (message.Msg is WmLeftButtonDown or WmLeftButtonDoubleClick)
+                if (message.Msg == WmLeftButtonDown)
                 {
-                    // Windows can report a quick second press as a double-click.
-                    // It must still be able to start another drag. Divider hits
-                    // remain excluded, preserving native double-click auto-size.
+                    owner.CancelDrag();
+                    if (owner.TryBeginDividerResize(MousePoint(message.LParam)))
+                    {
+                        message.Result = IntPtr.Zero;
+                        return;
+                    }
+                    owner.RecordCandidate(MousePoint(message.LParam));
+                }
+                else if (message.Msg == WmLeftButtonDoubleClick)
+                {
+                    if (owner._resizingColumnIndex >= 0)
+                    {
+                        int column = owner._resizingColumnIndex;
+                        owner.FinishDividerResize(restoreOriginalWidth: true);
+                        owner.AutoResizeColumn(column);
+                        message.Result = IntPtr.Zero;
+                        return;
+                    }
+                    // Preserve native double-click auto-size on dividers.
                     owner.CancelDrag();
                     owner.RecordCandidate(MousePoint(message.LParam));
                 }
@@ -381,6 +486,12 @@ internal sealed class ListViewHeaderDragFeedback : IDisposable, IMessageFilter
                     Point screenPosition = owner.HeaderPointToScreen(MousePoint(message.LParam));
                     if (!leftDown)
                         owner.CancelDrag();
+                    else if (owner._resizingColumnIndex >= 0)
+                    {
+                        owner.UpdateDividerResize(screenPosition);
+                        message.Result = IntPtr.Zero;
+                        return;
+                    }
                     else if (owner._draggedColumn is not null)
                     {
                         owner.UpdatePosition(screenPosition);
@@ -401,6 +512,12 @@ internal sealed class ListViewHeaderDragFeedback : IDisposable, IMessageFilter
                 else if (message.Msg == WmLeftButtonUp)
                 {
                     owner._candidate = null;
+                    if (owner._resizingColumnIndex >= 0)
+                    {
+                        owner.FinishDividerResize();
+                        message.Result = IntPtr.Zero;
+                        return;
+                    }
                     if (owner._draggedColumn is not null)
                     {
                         Point screenPosition = owner.HeaderPointToScreen(MousePoint(message.LParam));
@@ -415,7 +532,7 @@ internal sealed class ListViewHeaderDragFeedback : IDisposable, IMessageFilter
                     owner.CancelDrag();
                 }
                 else if (message.Msg == WmKeyDown && message.WParam == (IntPtr)Keys.Escape
-                    && owner._draggedColumn is not null)
+                    && (owner._draggedColumn is not null || owner._resizingColumnIndex >= 0))
                 {
                     owner.CancelDrag();
                     message.Result = IntPtr.Zero;

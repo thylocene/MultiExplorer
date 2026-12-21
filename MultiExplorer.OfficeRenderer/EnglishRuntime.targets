@@ -9,12 +9,12 @@
        Apply the same language policy to every output that can be run or packaged. -->
   <Target Name="KeepEnglishOfficeRuntimeForBuild" AfterTargets="Build"
           Condition="'$(DesignTimeBuild)' != 'true' and Exists('$(TargetDir)$(_OfficeRuntimeOutputSubdirectory)program\soffice.com')">
-    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(_EnglishOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(TargetDir)$(_OfficeRuntimeOutputSubdirectory).&quot;" />
-    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(_OptimizeOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(TargetDir)$(_OfficeRuntimeOutputSubdirectory).&quot;" />
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(_EnglishOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(TargetDir)$(_OfficeRuntimeOutputSubdirectory).&quot;" />
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(_OptimizeOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(TargetDir)$(_OfficeRuntimeOutputSubdirectory).&quot;" />
   </Target>
   <Target Name="KeepEnglishOfficeRuntimeForPublish" AfterTargets="PublishViewerHost"
           Condition="Exists('$(PublishDir)BuiltInViewer\OfficeRenderer\program\soffice.com')">
-    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(_EnglishOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(PublishDir)BuiltInViewer\OfficeRenderer\.&quot;" />
-    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(_OptimizeOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(PublishDir)BuiltInViewer\OfficeRenderer\.&quot;" />
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(_EnglishOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(PublishDir)BuiltInViewer\OfficeRenderer\.&quot;" />
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(_OptimizeOfficeRuntimeScript)&quot; -RuntimeDirectory &quot;$(PublishDir)BuiltInViewer\OfficeRenderer\.&quot;" />
   </Target>
 </Project>

@@ -1,5 +1,4 @@
 using System.IO.Compression;
-using System.Reflection;
 using System.Security.Cryptography;
 
 namespace MultiExplorer.Tests;
@@ -7,8 +6,6 @@ namespace MultiExplorer.Tests;
 [Collection("MainForm startup")]
 public sealed class ArchiveDragDropTests
 {
-    private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
-
     [Fact]
     public async Task MultipleSelection_RoundTripsThroughNativeOleDataWithoutExtracting()
     {

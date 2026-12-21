@@ -6,61 +6,26 @@ namespace MultiExplorer;
 /// <summary>Theme support shared by the main process and the file-operation host.</summary>
 internal class OperationDialogForm : Form
 {
+    private static readonly ThemeRegistration DialogThemes = new(ApplyControl,
+        static (control, _) => ThemeManager.ApplyDialogWindowTheme(control.Handle, control is Form));
+
     protected OperationDialogForm()
     {
-        BackColor = ThemeManager.Background;
-        ForeColor = ThemeManager.Text;
+        DialogThemes.ApplyTo(this);
     }
 
     internal void ApplyTheme()
     {
-        ApplyTree(this);
+        DialogThemes.ApplyTo(this);
         foreach (OperationDialogForm dialog in OwnedForms.OfType<OperationDialogForm>())
             dialog.ApplyTheme();
     }
 
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        ThemeManager.ApplyDialogWindowTheme(Handle, topLevel: true);
-    }
-
-    protected override void OnControlAdded(ControlEventArgs e)
-    {
-        base.OnControlAdded(e);
-        if (e.Control is { } control) Attach(control);
-    }
-
-    private static void Attach(Control control)
-    {
-        ApplyControl(control);
-        control.HandleCreated += OnChildHandleCreated;
-        control.ControlAdded += OnChildAdded;
-        foreach (Control child in control.Controls) Attach(child);
-    }
-
-    private static void OnChildAdded(object? sender, ControlEventArgs e)
-    {
-        if (e.Control is { } control) Attach(control);
-    }
-
-    private static void OnChildHandleCreated(object? sender, EventArgs e)
-    {
-        if (sender is Control control)
-            ThemeManager.ApplyDialogWindowTheme(control.Handle, topLevel: false);
-    }
-
-    private static void ApplyTree(Control control)
-    {
-        ApplyControl(control);
-        foreach (Control child in control.Controls) ApplyTree(child);
-    }
-
     private static void ApplyControl(Control control)
     {
-        DisabledControlTheme.ApplyTo(control);
         control.BackColor = control is RoundedButton ? ThemeManager.Surface : ThemeManager.Background;
         control.ForeColor = ThemeManager.Text;
+        if (control is ThemedProgressBar progress) progress.ApplyTheme();
         if (control is LinkLabel link)
         {
             link.LinkColor = ThemeManager.AccentText;
@@ -78,8 +43,6 @@ internal class OperationDialogForm : Form
             style.SelectionForeColor = ThemeManager.Text;
             grid.DefaultCellStyle = style;
         }
-        if (control.IsHandleCreated)
-            ThemeManager.ApplyDialogWindowTheme(control.Handle, control is Form);
         control.Invalidate();
     }
 }

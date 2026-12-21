@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- Shared by the application and installer so their displayed versions cannot drift. -->
-    <Version>1.8.170</Version>
+    <Version>2.0.24</Version>
 
     <!--
       Release publishes are self-contained, so they do not receive security fixes

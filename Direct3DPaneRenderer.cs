@@ -199,7 +199,7 @@ internal sealed class Direct3DPaneRenderer : IDisposable
         _surfaceBackColor = ThemeManager.Window;
         _swapChain.BackgroundColor = ToColor4(_surfaceBackColor);
         _ = _dxgiFactory.MakeWindowAssociation(hwnd, WindowAssociationFlags.IgnoreAltEnter);
-        CreateSurfaceResources(pixelWidth, pixelHeight, dpi);
+        CreateSurfaceResources(pixelWidth, pixelHeight);
     }
 
     /// <summary>Recreates the back buffer for a new surface size.</summary>
@@ -212,10 +212,10 @@ internal sealed class Direct3DPaneRenderer : IDisposable
         _swapChain.ResizeBuffers(
             0, (uint)Math.Max(1, pixelWidth), (uint)Math.Max(1, pixelHeight),
             Format.Unknown, SwapChainFlags.None).CheckError();
-        CreateSurfaceResources(pixelWidth, pixelHeight, dpi);
+        CreateSurfaceResources(pixelWidth, pixelHeight);
     }
 
-    private void CreateSurfaceResources(int pixelWidth, int pixelHeight, float dpi)
+    private void CreateSurfaceResources(int pixelWidth, int pixelHeight)
     {
         if (_swapChain is null) return;
 

@@ -55,7 +55,7 @@ partial class BreadcrumbFolderPopup
         lblStatus = new Label();
         lblHint = new Label();
         imlRowHeight = new ImageList(components);
-        tipContext = new ToolTip(components);
+        tipContext = new ThemedToolTip(components);
         tmrFolderUpdates = new System.Windows.Forms.Timer(components);
         popupFont = new Font("Segoe UI", 10F);
         titleFont = new Font("Segoe UI", 11F, FontStyle.Bold);

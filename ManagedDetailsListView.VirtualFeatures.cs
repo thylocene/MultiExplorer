@@ -43,7 +43,7 @@ internal sealed partial class ManagedDetailsListView
 
     private bool HandleVirtualFeatureInput(ref Message message)
     {
-        if (!VirtualMode || _navigationFrameLoading) return false;
+        if (!VirtualMode || _navigationPresentation.IsLoadingFrame) return false;
         if (message.Msg is 0x0201 or 0x0203)
         {
             Point point = new(unchecked((short)message.LParam.ToInt64()),

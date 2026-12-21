@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 
 namespace MultiExplorer;
 
@@ -8,28 +9,57 @@ namespace MultiExplorer;
 /// </summary>
 internal sealed class DarkGridScrollBar : NativeWindow, IDisposable
 {
+    private static readonly ConditionalWeakTable<ScrollBar, DarkGridScrollBar> Bindings = new();
     private readonly ScrollBar _scrollBar;
     private readonly ScrollSurface _surface = new();
     private bool _hovered;
     private bool _tracking;
     private bool _updating;
     private bool _disposed;
+    private Control? _paintParent;
+
+    internal static void Attach(ScrollBar scrollBar)
+    {
+        ArgumentNullException.ThrowIfNull(scrollBar);
+        if (!Bindings.TryGetValue(scrollBar, out _)) _ = new DarkGridScrollBar(scrollBar);
+    }
 
     internal DarkGridScrollBar(ScrollBar scrollBar)
     {
         ArgumentNullException.ThrowIfNull(scrollBar);
         _scrollBar = scrollBar;
+        Bindings.Add(scrollBar, this);
         scrollBar.HandleCreated += OnHandleCreated;
         scrollBar.HandleDestroyed += OnHandleDestroyed;
-        scrollBar.ParentChanged += OnChanged;
+        scrollBar.ParentChanged += OnParentChanged;
+        scrollBar.Disposed += OnDisposed;
         scrollBar.VisibleChanged += OnChanged;
         scrollBar.LocationChanged += OnChanged;
         scrollBar.SizeChanged += OnChanged;
         scrollBar.ValueChanged += OnChanged;
         scrollBar.MouseEnter += OnMouseEnter;
         scrollBar.MouseLeave += OnMouseLeave;
+        OnParentChanged(scrollBar, EventArgs.Empty);
         if (scrollBar.IsHandleCreated) OnHandleCreated(scrollBar, EventArgs.Empty);
     }
+
+    private void OnParentChanged(object? sender, EventArgs e)
+    {
+        if (_paintParent is not null) _paintParent.Paint -= PaintCorner;
+        _paintParent = _scrollBar is VScrollBar ? _scrollBar.Parent : null;
+        if (_paintParent is not null) _paintParent.Paint += PaintCorner;
+        Refresh();
+    }
+
+    private void PaintCorner(object? sender, PaintEventArgs e)
+    {
+        if (!ThemeManager.IsDark || SystemInformation.HighContrast || !_scrollBar.Visible
+            || _paintParent?.Controls.OfType<HScrollBar>().FirstOrDefault(bar => bar.Visible) is not { } horizontal) return;
+        using var brush = new SolidBrush(ThemeManager.Surface);
+        e.Graphics.FillRectangle(brush, new Rectangle(_scrollBar.Left, horizontal.Top, _scrollBar.Width, horizontal.Height));
+    }
+
+    private void OnDisposed(object? sender, EventArgs e) => Dispose();
 
     private void OnHandleCreated(object? sender, EventArgs e)
     {
@@ -39,7 +69,7 @@ internal sealed class DarkGridScrollBar : NativeWindow, IDisposable
 
     private void OnHandleDestroyed(object? sender, EventArgs e)
     {
-        _surface.Visible = false;
+        if (_surface.Parent is not { Disposing: true }) _surface.Visible = false;
         _hovered = _tracking = false;
         ReleaseHandle();
     }
@@ -92,7 +122,7 @@ internal sealed class DarkGridScrollBar : NativeWindow, IDisposable
 
     private void Refresh()
     {
-        if (_disposed || _updating) return;
+        if (_disposed || _updating || _scrollBar.Parent is { Disposing: true }) return;
         _updating = true;
         try
         {
@@ -130,7 +160,10 @@ internal sealed class DarkGridScrollBar : NativeWindow, IDisposable
         _disposed = true;
         _scrollBar.HandleCreated -= OnHandleCreated;
         _scrollBar.HandleDestroyed -= OnHandleDestroyed;
-        _scrollBar.ParentChanged -= OnChanged;
+        _scrollBar.ParentChanged -= OnParentChanged;
+        _scrollBar.Disposed -= OnDisposed;
+        if (_paintParent is not null) _paintParent.Paint -= PaintCorner;
+        Bindings.Remove(_scrollBar);
         _scrollBar.VisibleChanged -= OnChanged;
         _scrollBar.LocationChanged -= OnChanged;
         _scrollBar.SizeChanged -= OnChanged;
@@ -138,7 +171,10 @@ internal sealed class DarkGridScrollBar : NativeWindow, IDisposable
         _scrollBar.MouseEnter -= OnMouseEnter;
         _scrollBar.MouseLeave -= OnMouseLeave;
         ReleaseHandle();
-        _surface.Dispose();
+        Control? parent = _surface.Parent;
+        parent?.SuspendLayout();
+        try { _surface.Dispose(); }
+        finally { parent?.ResumeLayout(performLayout: false); }
     }
 
     private readonly record struct Appearance(bool Vertical, int ButtonSize,
@@ -196,10 +232,13 @@ internal sealed class DarkGridScrollBar : NativeWindow, IDisposable
     private struct ScrollBarInfo
     {
         internal uint Size;
-        internal NativeMethods.RECT Bounds;
+        internal RectangleData Bounds;
         internal int LineButton, ThumbTop, ThumbBottom, Reserved;
         internal uint State, TopArrowState, TopPageState, ThumbState, BottomPageState, BottomArrowState;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RectangleData { internal int Left, Top, Right, Bottom; }
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

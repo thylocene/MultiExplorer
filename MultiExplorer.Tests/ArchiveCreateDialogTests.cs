@@ -6,6 +6,125 @@ namespace MultiExplorer.Tests;
 [Collection(nameof(ThemePaletteCollection))]
 public sealed class ArchiveCreateDialogTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdditionalOptionsLeavesMainWindowUsableUntilCompletionOrCancellation(bool cancel)
+    {
+        DirectoryInfo folder = Directory.CreateTempSubdirectory("MultiExplorer.ArchiveModeless.");
+        string source = Path.Combine(folder.FullName, "input.txt");
+        await File.WriteAllTextAsync(source, "input");
+        try
+        {
+            await PanelInitialLoadingTests.RunOnStaAsync(async owner =>
+            {
+                var writer = new RecordingWriter { WaitForCancellation = cancel };
+                using var pane = new PanelView(null, writer);
+                owner.Controls.Add(pane);
+                _ = pane.Handle;
+                Assert.True(pane.RequestCreateArchive([source], ArchiveCreationFormat.Zip, additionalOptions: true));
+                ArchiveCreateDialog? dialog = null;
+                try
+                {
+                    await UntilAsync(() => (dialog = Application.OpenForms.OfType<ArchiveCreateDialog>().SingleOrDefault()) is not null);
+                    Assert.NotNull(dialog);
+                    var create = Find<RoundedButton>(dialog, "btnCreate");
+                    await UntilAsync(() => create.Enabled && Find<TextBox>(dialog, "txtDestination").TextLength > 0);
+                    Assert.False(dialog.Modal);
+                    Assert.Null(dialog.Owner);
+                    Assert.True(dialog.ShowInTaskbar);
+                    Assert.True(dialog.MinimizeBox);
+                    Assert.True(owner.Enabled);
+                    Assert.True(pane.Enabled);
+                    Assert.False(writer.Started);
+                    create.PerformClick();
+                    await UntilAsync(() => writer.Started);
+                    Assert.True(owner.Enabled);
+                    if (cancel) Find<RoundedButton>(dialog, "btnCancel").PerformClick();
+                    await UntilAsync(() => dialog.IsDisposed);
+                    Assert.Equal(cancel ? DialogResult.Cancel : DialogResult.OK, dialog.DialogResult);
+                    Assert.Equal(cancel, writer.Cancelled);
+                    Assert.Equal(cancel, dialog.CreatedArchivePath is null);
+                    Assert.True(owner.Enabled);
+                }
+                finally { dialog?.Dispose(); }
+            });
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(1f, false)]
+    [InlineData(1.5f, false)]
+    [InlineData(2f, false)]
+    [InlineData(2.5f, false)]
+    [InlineData(1f, true)]
+    [InlineData(1.5f, true)]
+    [InlineData(2f, true)]
+    [InlineData(2.5f, true)]
+    public async Task CompressionShowsPercentageAndFillsTheBarAtSupportedScales(float scale, bool dark)
+    {
+        DirectoryInfo folder = Directory.CreateTempSubdirectory("MultiExplorer.CreateProgress.");
+        string source = Path.Combine(folder.FullName, "report.txt");
+        await File.WriteAllTextAsync(source, "report");
+        try
+        {
+            await PanelInitialLoadingTests.RunOnStaAsync(async owner =>
+            {
+                ApplicationTheme previous = ThemeManager.Current;
+                try
+                {
+                    ThemeManager.SetCurrent(dark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                    var writer = new RecordingWriter { WaitForCancellation = true };
+                    using var dialog = new ArchiveCreateDialog([source], writer);
+                    dialog.Show(owner);
+                    var create = Find<RoundedButton>(dialog, "btnCreate");
+                    await UntilAsync(() => create.Enabled && Find<TextBox>(dialog, "txtDestination").TextLength > 0);
+                    dialog.Scale(new SizeF(scale, scale));
+                    dialog.Size = dialog.MinimumSize;
+                    create.PerformClick();
+                    await UntilAsync(() => writer.Started);
+                    var bar = Find<ProgressBar>(dialog, "prgCreation");
+                    var percentage = Find<Label>(dialog, "lblProgress");
+                    var status = Find<Label>(dialog, "lblStatus");
+                    Assert.Equal(ProgressBarStyle.Marquee, bar.Style);
+                    Assert.False(percentage.Visible);
+
+                    IProgress<ArchiveCreationProgress> progress = Assert.IsAssignableFrom<IProgress<ArchiveCreationProgress>>(writer.Progress);
+                    progress.Report(new("Compressing: report.txt", 42, "report.txt"));
+                    await UntilAsync(() => bar.Value == 42 && percentage.Text == "42% complete");
+                    Assert.Equal(ProgressBarStyle.Continuous, bar.Style);
+                    Assert.True(percentage.Visible);
+                    Assert.Equal("Compressing: report.txt", status.Text);
+                    Assert.Equal(ThemeManager.Text, percentage.ForeColor);
+                    Control[] footerControls = [percentage, bar, Find<RoundedButton>(dialog, "btnCancel")];
+                    foreach (Control control in footerControls)
+                        Assert.True(dialog.ClientRectangle.Contains(dialog.RectangleToClient(
+                            control.RectangleToScreen(control.ClientRectangle))), $"Clipped progress footer: {control.Name}");
+                    if (Environment.GetEnvironmentVariable("MULTIEXPLORER_UI_CAPTURE_DIR") is { Length: > 0 } captures)
+                    {
+                        Directory.CreateDirectory(captures);
+                        await Task.Delay(250);
+                        using var bitmap = new Bitmap(dialog.Width, dialog.Height);
+                        dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, dialog.Size));
+                        bitmap.Save(Path.Combine(captures, $"archive-progress-{(dark ? "dark" : "light")}-{(int)(scale * 100)}.png"));
+                    }
+
+                    progress.Report(new("Compressing: report.txt", 87, "report.txt"));
+                    await UntilAsync(() => bar.Value == 87 && percentage.Text == "87% complete");
+                    progress.Report(new("Finishing archive…"));
+                    await UntilAsync(() => status.Text == "Finishing archive…");
+                    Assert.Equal(ProgressBarStyle.Marquee, bar.Style);
+                    Assert.False(percentage.Visible);
+                    Find<RoundedButton>(dialog, "btnCancel").PerformClick();
+                    await UntilAsync(() => writer.Cancelled && dialog.IsDisposed);
+                }
+                finally { ThemeManager.SetCurrent(previous); }
+            });
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task BulkProgressCoalescesWithoutQueuingOneUiCallbackPerFile()
     {
@@ -100,7 +219,7 @@ public sealed class ArchiveCreateDialogTests
                 create.PerformClick();
                 await UntilAsync(() => writer.Started);
                 Find<RoundedButton>(dialog, "btnCancel").PerformClick();
-                await UntilAsync(() => writer.Cancelled && create.Enabled);
+                await UntilAsync(() => writer.Cancelled && dialog.IsDisposed);
                 Assert.Equal(folder.FullName, preferences.OutputFolder);
                 Assert.Equal(0, saves);
             });
@@ -190,11 +309,12 @@ public sealed class ArchiveCreateDialogTests
                         dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, dialog.Size));
                         bitmap.Save(Path.Combine(captures, $"archive-create-{(dark ? "dark" : "light")}-{(int)(scale * 100)}.png"));
                     }
+                    string expectedDestination = destination.Text;
                     create.PerformClick();
                     await UntilAsync(() => dialog.CreatedArchivePath is not null);
                     Assert.Equal(new ArchiveCreationOptions(ArchiveCreationFormat.SevenZip, ArchiveCompressionMethod.LZMA2, 8), writer.Options);
                     Assert.Equal([source], writer.Sources);
-                    Assert.Equal(destination.Text, dialog.CreatedArchivePath);
+                    Assert.Equal(expectedDestination, dialog.CreatedArchivePath);
                 }
                 finally { ThemeManager.SetCurrent(previous); }
             });
@@ -248,10 +368,7 @@ public sealed class ArchiveCreateDialogTests
                         bitmap.Save(Path.Combine(captures, dark ? "archive-busy-dark.png" : "archive-busy-light.png"));
                     }
                     cancel.PerformClick();
-                    await UntilAsync(() => writer.Cancelled && create.Enabled);
-                    Assert.False(destination.ReadOnly);
-                    Assert.True(Find<ComboBox>(dialog, "cmbFormat").Enabled);
-                    Assert.True(Find<TrackBar>(dialog, "trkLevel").Enabled);
+                    await UntilAsync(() => writer.Cancelled && dialog.IsDisposed);
                 }
                 finally { ThemeManager.SetCurrent(previous); }
             });
@@ -334,15 +451,18 @@ public sealed class ArchiveCreateDialogTests
         internal bool Cancelled { get; private set; }
         internal ArchiveCreationOptions? Options { get; private set; }
         internal IReadOnlyList<string>? Sources { get; private set; }
-        public async Task CreateAsync(IReadOnlyList<string> sources, string destination, ArchiveCreationOptions options,
+        internal IProgress<ArchiveCreationProgress>? Progress { get; private set; }
+        public async Task<OperationErrorAggregator?> CreateAsync(IReadOnlyList<string> sources, string destination, ArchiveCreationOptions options,
             bool overwrite, IProgress<ArchiveCreationProgress>? progress, CancellationToken cancellationToken)
         {
             Options = options;
             Sources = sources;
+            Progress = progress;
             Started = true;
-            if (!WaitForCancellation) return;
+            if (!WaitForCancellation) return null;
             try { await Task.Delay(Timeout.Infinite, cancellationToken); }
             catch (OperationCanceledException) { Cancelled = true; throw; }
+            return null;
         }
     }
 }

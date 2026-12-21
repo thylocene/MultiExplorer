@@ -52,10 +52,9 @@ internal sealed partial class SettingsForm
     private RoundedButton btnChangeHotkey = null!;
     private RoundedButton btnCancel = null!;
     private RoundedButton btnSave = null!;
-    private RoundedButton btnDiagnostics = null!;
-    private ContextMenuStrip cmsDiagnostics = null!;
-    private ToolStripMenuItem mnuOpenLog = null!;
-    private ToolStripMenuItem mnuClearLog = null!;
+    private FlowLayoutPanel flpLogActions = null!;
+    private RoundedButton btnOpenLog = null!;
+    private RoundedButton btnClearLog = null!;
     private Label lblLogStatus = null!;
 
     private void InitializeComponent()
@@ -89,7 +88,7 @@ internal sealed partial class SettingsForm
         chkWindowsLongPaths = new CheckBox();
         chkFastLocalCopy = new CheckBox();
         chkFastCompressedDestinations = new CheckBox();
-        tipPerformance = new ToolTip(components);
+        tipPerformance = new ThemedToolTip(components);
         chkFastLocalMove = new CheckBox();
         chkDirect3DRendering = new CheckBox();
         chkSmoothScrolling = new CheckBox();
@@ -109,10 +108,9 @@ internal sealed partial class SettingsForm
         btnChangeHotkey = new RoundedButton();
         btnCancel = new RoundedButton();
         btnSave = new RoundedButton();
-        btnDiagnostics = new RoundedButton();
-        cmsDiagnostics = new ContextMenuStrip(components);
-        mnuOpenLog = new ToolStripMenuItem();
-        mnuClearLog = new ToolStripMenuItem();
+        flpLogActions = new FlowLayoutPanel();
+        btnOpenLog = new RoundedButton();
+        btnClearLog = new RoundedButton();
         lblLogStatus = new Label();
         ((System.ComponentModel.ISupportInitialize)nudMaximumTabsPerPane).BeginInit();
         tlpRoot.SuspendLayout();
@@ -396,7 +394,7 @@ internal sealed partial class SettingsForm
 
         cmbTheme.Name = "cmbTheme";
         cmbTheme.DropDownStyle = ComboBoxStyle.DropDownList;
-        cmbTheme.DrawMode = DrawMode.OwnerDrawFixed;
+        cmbTheme.DrawMode = DrawMode.Normal;
         cmbTheme.Width = 150;
         cmbTheme.Anchor = AnchorStyles.Right | AnchorStyles.Top;
         cmbTheme.Margin = new Padding(12, 4, 0, 8);
@@ -430,7 +428,7 @@ internal sealed partial class SettingsForm
         btnChangeHotkey.Anchor = AnchorStyles.Right | AnchorStyles.Top;
 
         btnCancel.Name = "btnCancel";
-        btnCancel.Text = "Cancel";
+        btnCancel.Text = "Close";
         btnCancel.AutoSize = true;
         btnCancel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         btnCancel.MinimumSize = new Size(104, 32);
@@ -530,26 +528,38 @@ internal sealed partial class SettingsForm
         tlpIntegration.Controls.Add(rdoViewerDisabled, 0, 3);
         tlpIntegration.Controls.Add(chkMultipleViewerWindows, 0, 4);
         tlpIntegration.Controls.Add(lblFileViewerHelp, 0, 5);
-        btnDiagnostics.Name = "btnDiagnostics";
-        btnDiagnostics.Text = "Diagnostics…";
-        btnDiagnostics.AutoSize = true;
-        btnDiagnostics.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        btnDiagnostics.MinimumSize = new Size(140, 32);
-        btnDiagnostics.Padding = new Padding(12, 5, 12, 5);
-        btnDiagnostics.Margin = new Padding(0, 12, 0, 0);
-        btnDiagnostics.Anchor = AnchorStyles.Left | AnchorStyles.Top;
-        btnDiagnostics.TabIndex = 5;
-        cmsDiagnostics.Name = "cmsDiagnostics";
-        cmsDiagnostics.Items.AddRange([mnuOpenLog, mnuClearLog]);
-        mnuOpenLog.Name = "mnuOpenLog";
-        mnuOpenLog.Text = "Open application log";
-        mnuClearLog.Name = "mnuClearLog";
-        mnuClearLog.Text = "Clear application log";
+        flpLogActions.SuspendLayout();
+        flpLogActions.Name = "flpLogActions";
+        flpLogActions.AutoSize = true;
+        flpLogActions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        flpLogActions.Dock = DockStyle.Fill;
+        flpLogActions.FlowDirection = FlowDirection.LeftToRight;
+        flpLogActions.WrapContents = true;
+        flpLogActions.Margin = new Padding(0, 12, 0, 0);
+        flpLogActions.TabIndex = 5;
+        btnOpenLog.Name = "btnOpenLog";
+        btnOpenLog.Text = "Open application log";
+        btnOpenLog.AutoSize = true;
+        btnOpenLog.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        btnOpenLog.MinimumSize = new Size(180, 32);
+        btnOpenLog.Padding = new Padding(12, 5, 12, 5);
+        btnOpenLog.Margin = new Padding(0, 0, 8, 8);
+        btnOpenLog.TabIndex = 0;
+        btnClearLog.Name = "btnClearLog";
+        btnClearLog.Text = "Clear application log";
+        btnClearLog.AutoSize = true;
+        btnClearLog.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        btnClearLog.MinimumSize = new Size(180, 32);
+        btnClearLog.Padding = new Padding(12, 5, 12, 5);
+        btnClearLog.Margin = new Padding(0, 0, 0, 8);
+        btnClearLog.TabIndex = 1;
+        flpLogActions.Controls.Add(btnOpenLog);
+        flpLogActions.Controls.Add(btnClearLog);
         lblLogStatus.Name = "lblLogStatus";
         lblLogStatus.AutoSize = true;
         lblLogStatus.Dock = DockStyle.Fill;
         lblLogStatus.Margin = Padding.Empty;
-        tlpIntegration.Controls.Add(btnDiagnostics, 0, 6);
+        tlpIntegration.Controls.Add(flpLogActions, 0, 6);
         tlpIntegration.Controls.Add(lblLogStatus, 0, 7);
         tabExplorer.Controls.Add(tlpExplorer);
         tabPerformance.Controls.Add(tlpPerformance);
@@ -566,11 +576,8 @@ internal sealed partial class SettingsForm
 
         btnOpenExplorerOptions.Click += new EventHandler(btnOpenExplorerOptions_Click);
         btnChangeHotkey.Click += new EventHandler(btnChangeHotkey_Click);
-        btnDiagnostics.Click += new EventHandler(btnDiagnostics_Click);
-        mnuOpenLog.Click += new EventHandler(mnuOpenLog_Click);
-        mnuClearLog.Click += new EventHandler(mnuClearLog_Click);
-        cmbTheme.HandleCreated += new EventHandler(cmbTheme_HandleCreated);
-        cmbTheme.DrawItem += new DrawItemEventHandler(cmbTheme_DrawItem);
+        btnOpenLog.Click += new EventHandler(btnOpenLog_Click);
+        btnClearLog.Click += new EventHandler(btnClearLog_Click);
         chkConfirmDeletions.HandleCreated += new EventHandler(chkOption_HandleCreated);
         chkOpenDroppedTabs.HandleCreated += new EventHandler(chkOption_HandleCreated);
         chkSortFoldersWithFiles.HandleCreated += new EventHandler(chkOption_HandleCreated);
@@ -592,6 +599,25 @@ internal sealed partial class SettingsForm
         chkMultipleViewerWindows.HandleCreated += new EventHandler(chkOption_HandleCreated);
         rdoViewerDisabled.HandleCreated += new EventHandler(chkOption_HandleCreated);
         chkStartWithWindows.CheckedChanged += new EventHandler(chkStartWithWindows_CheckedChanged);
+        cmbTheme.SelectedIndexChanged += new EventHandler(PendingSetting_Changed);
+        nudMaximumTabsPerPane.ValueChanged += new EventHandler(PendingSetting_Changed);
+        chkConfirmDeletions.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkOpenDroppedTabs.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkSortFoldersWithFiles.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkBrowseArchives.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkArchiveAppendDateTime.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkFastLocalCopy.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkFastCompressedDestinations.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkFastLocalMove.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkDirect3DRendering.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkSmoothScrolling.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkStartWithWindows.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkShowStartupNotification.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkMinimizeToTray.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        rdoQuickLook.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        rdoBuiltInViewer.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        rdoViewerDisabled.CheckedChanged += new EventHandler(PendingSetting_Changed);
+        chkMultipleViewerWindows.CheckedChanged += new EventHandler(PendingSetting_Changed);
         Shown += new EventHandler(SettingsForm_Shown);
         DpiChanged += new DpiChangedEventHandler(SettingsForm_DpiChanged);
 
@@ -610,6 +636,7 @@ internal sealed partial class SettingsForm
         CancelButton = btnCancel;
         ((System.ComponentModel.ISupportInitialize)nudMaximumTabsPerPane).EndInit();
         flpActions.ResumeLayout(true);
+        flpLogActions.ResumeLayout(true);
         tlpIntegration.ResumeLayout(true);
         tlpStartup.ResumeLayout(true);
         tlpHotkey.ResumeLayout(true);

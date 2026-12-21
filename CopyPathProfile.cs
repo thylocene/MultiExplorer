@@ -4,14 +4,30 @@ using System.Text;
 namespace MultiExplorer;
 
 internal enum CopyStorageKind { Unsupported, Local, Network }
-internal readonly record struct CopyVolumeFeatures(bool SupportsNamedStreams, bool IsReadOnly = false);
+internal readonly record struct CopyVolumeFeatures(bool SupportsNamedStreams, bool IsReadOnly = false,
+    bool IsSolidState = false);
 internal readonly record struct CopyTransferLimits(int FileWorkers, int LargeFiles, int DirectoryWorkers)
 {
-    internal static CopyTransferLimits Create(bool network, int processorCount)
+    internal static CopyTransferLimits Create(bool network, bool sameVolume, int itemCount, ulong totalBytes,
+        int processorCount, bool solidState = false)
     {
-        int workers = network ? Math.Clamp(processorCount, 1, 4) * 2 : Math.Clamp(processorCount, 1, 16);
-        int largeFiles = network ? 2 : Math.Min(4, workers);
-        return new(workers, largeFiles, Math.Min(2, workers));
+        int cpu = Math.Clamp(processorCount, 1, 16);
+        if (network)
+        {
+            int workers = Math.Clamp(cpu, 2, 4);
+            return new(workers, LargeFiles: 1, DirectoryWorkers: Math.Min(2, workers));
+        }
+        if (sameVolume)
+        {
+            bool manySmallFiles = itemCount >= 128
+                && totalBytes / (ulong)Math.Max(1, itemCount) <= 512 * 1024;
+            int workers = manySmallFiles ? Math.Min(solidState ? 4 : 2, cpu) : 1;
+            return new(workers, LargeFiles: 1, DirectoryWorkers: 1);
+        }
+        bool mostlyLarge = itemCount > 0
+            && totalBytes / (ulong)itemCount >= 16L * 1024 * 1024;
+        int diffWorkers = mostlyLarge ? Math.Min(2, cpu) : Math.Clamp(cpu, 2, 4);
+        return new(diffWorkers, LargeFiles: 1, DirectoryWorkers: Math.Min(2, diffWorkers));
     }
 }
 
@@ -22,15 +38,24 @@ internal sealed class CopyPathProfile
     private readonly Dictionary<string, CopyRoot> _roots;
     internal bool CanFastCopy { get; }
     internal bool UsesNetwork { get; }
+    internal bool UsesSameVolume { get; }
+    internal bool UsesOnlySolidStateStorage { get; }
     internal bool DestinationSupportsNamedStreams { get; }
 
-    private CopyPathProfile(Dictionary<string, CopyRoot> roots, string[] destinations)
+    private CopyPathProfile(Dictionary<string, CopyRoot> roots, string[] sources, string[] destinations)
     {
         _roots = roots;
         CanFastCopy = roots.Values.All(root => root.Kind != CopyStorageKind.Unsupported && root.Features.HasValue)
             && destinations.All(destination => GetRoot(destination).Features is { IsReadOnly: false });
         UsesNetwork = roots.Values.Any(root => root.Kind == CopyStorageKind.Network);
+        UsesSameVolume = !UsesNetwork
+            && sources.Select(GetRoot).Concat(destinations.Select(GetRoot))
+                .Select(static root => root.ComparableRoot)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count() == 1;
         DestinationSupportsNamedStreams = destinations.All(destination => GetRoot(destination).Features?.SupportsNamedStreams == true);
+        UsesOnlySolidStateStorage = CanFastCopy && roots.Values.All(root =>
+            root.Kind == CopyStorageKind.Local && root.Features is { IsSolidState: true });
     }
 
     internal static CopyPathProfile Create(FileOperationRequest request,
@@ -82,7 +107,9 @@ internal sealed class CopyPathProfile
             }
             roots.Add(root, new(comparableRoot, kind, volume));
         }
-        return new(roots, destinations);
+        string[] sources = items.Select(static item => item.Source)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return new(roots, sources, destinations);
     }
 
     internal bool SourceSupportsNamedStreams(string path) => GetRoot(path).Features?.SupportsNamedStreams == true;

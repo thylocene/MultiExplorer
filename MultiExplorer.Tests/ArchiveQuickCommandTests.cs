@@ -50,7 +50,9 @@ public sealed class ArchiveQuickCommandTests : IDisposable
             {
                 Assert.DoesNotContain(Application.OpenForms.Cast<Form>(), form => form is ArchiveCreateDialog);
                 var window = Assert.Single(Application.OpenForms.OfType<ArchiveExtractionProgressForm>()
-                    .Where(form => ReferenceEquals(form.Owner, owner)));
+                    .Where(form => form.Owner is null));
+                Assert.True(window.ShowInTaskbar);
+                Assert.True(window.MinimizeBox);
                 Assert.True(window.Visible);
                 Assert.Equal("Creating archive", window.Text);
                 Assert.Contains(writer.Destination!, window.Controls.Find("lblDestination", true).Single().Text);
@@ -110,7 +112,7 @@ public sealed class ArchiveQuickCommandTests : IDisposable
             Assert.Matches("^" + Regex.Escape(Path.GetFileName(_root)) + "-[0-9]{8}-[0-9]{6}\\.zip$",
                 Path.GetFileName(writer.Destination));
             var window = Assert.Single(Application.OpenForms.OfType<ArchiveExtractionProgressForm>()
-                .Where(form => ReferenceEquals(form.Owner, owner)));
+                .Where(form => form.Owner is null));
             switch (cancelAction)
             {
                 case 0: status.PerformClick(); break;
@@ -136,7 +138,7 @@ public sealed class ArchiveQuickCommandTests : IDisposable
         internal Exception? Failure { get; private set; }
         internal void Continue() => _continue.TrySetResult();
 
-        public async Task CreateAsync(IReadOnlyList<string> sources, string destination, ArchiveCreationOptions options,
+        public async Task<OperationErrorAggregator?> CreateAsync(IReadOnlyList<string> sources, string destination, ArchiveCreationOptions options,
             bool overwrite, IProgress<ArchiveCreationProgress>? progress, CancellationToken cancellationToken)
         {
             Destination = destination;
@@ -147,7 +149,7 @@ public sealed class ArchiveQuickCommandTests : IDisposable
             try
             {
                 await _continue.Task.WaitAsync(cancellationToken);
-                await new ArchiveCreationService().CreateAsync(sources, destination, options, overwrite, progress, cancellationToken);
+                return await new ArchiveCreationService().CreateAsync(sources, destination, options, overwrite, progress, cancellationToken);
             }
             catch (Exception ex) { Failure = ex; throw; }
             finally { Completed = true; }

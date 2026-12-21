@@ -46,12 +46,15 @@ public sealed class WindowsLongPathSupportTests
             form.Show(owner);
             var toggle = (CheckBox)form.Controls.Find("chkWindowsLongPaths", true).Single();
             var status = (Label)form.Controls.Find("lblWindowsLongPaths", true).Single();
+            var dismiss = (RoundedButton)form.Controls.Find("btnCancel", true).Single();
+            Assert.Equal("Close", dismiss.Text);
             Assert.True(toggle.Enabled);
             Assert.Equal(initial, toggle.Checked);
             Click(toggle);
             Assert.Equal([!initial], requests);
             Assert.True(toggle.Enabled);
             Assert.Equal(success ? !initial : initial, toggle.Checked);
+            Assert.Equal("Close", dismiss.Text);
             if (success)
             {
                 Assert.Contains("Restart MultiExplorer", status.Text);

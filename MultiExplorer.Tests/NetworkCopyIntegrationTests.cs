@@ -91,6 +91,51 @@ public sealed class NetworkCopyIntegrationTests(ITestOutputHelper output)
 
     [OptionalFact(RootVariable)]
     [Trait("Category", "Integration")]
+    public async Task WideFolderMerge_PreservesUnrelatedFilesAndReviewChoicesAsync()
+    {
+        using var fixture = new NetworkFixture(OptionalTestEnvironment.Require(RootVariable));
+        string source = fixture.LocalDirectory("payload");
+        string destination = fixture.RemoteDirectory("merge");
+        string merged = Directory.CreateDirectory(Path.Combine(destination, "payload")).FullName;
+        for (int index = 0; index < 256; index++)
+            await File.WriteAllTextAsync(Path.Combine(merged, $"aaa-unrelated-{index:D3}.txt"), $"original-{index}");
+        foreach (string name in new[] { "zzz-replace.txt", "zzz-skip.txt", "zzz-both.txt" })
+        {
+            await File.WriteAllTextAsync(Path.Combine(source, name), "source " + name);
+            await File.WriteAllTextAsync(Path.Combine(merged, name), "target " + name);
+            File.SetLastWriteTimeUtc(Path.Combine(source, name), new DateTime(2021, 1, 2, 3, 4, 5, DateTimeKind.Utc));
+            File.SetLastWriteTimeUtc(Path.Combine(merged, name), new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc));
+        }
+        Directory.CreateDirectory(Path.Combine(source, "new", "empty"));
+        await File.WriteAllTextAsync(Path.Combine(source, "new", "child.txt"), "new child");
+        Host.FileOperationRequest request = Request(source, destination);
+        Host.CopyPlan plan = await Host.CopyPreflight.ScanAsync(request, _ => { }, default);
+        Assert.Equal(3, plan.Conflicts);
+        var selection = new Host.CopyConflictSelection(plan);
+        for (int row = 0; row < selection.Items.Count; row++)
+        {
+            string name = Path.GetFileName(selection.Items[row].Source.FullPath);
+            selection.Select(row, source: true, selected: name != "zzz-skip.txt");
+            selection.Select(row, source: false, selected: name == "zzz-both.txt");
+        }
+        Host.CopyPlan reviewed = selection.CreatePlan();
+        Assert.True(Host.FastFileOperation.CanExecute(request, reviewed));
+        var state = new Host.FileOperationState { Id = request.Id, Kind = request.Kind };
+        await Host.FastFileOperation.CopyAsync(request, reviewed, Host.CopyConflictChoice.ChoosePerFile, state);
+        Assert.Equal(Host.FileOperationStatus.Completed, state.Status);
+        Assert.Equal(reviewed.GetMetrics(Host.CopyConflictChoice.ChoosePerFile).ItemCount, state.CompletedItems);
+        Assert.Equal("source zzz-replace.txt", await File.ReadAllTextAsync(Path.Combine(merged, "zzz-replace.txt")));
+        Assert.Equal("target zzz-skip.txt", await File.ReadAllTextAsync(Path.Combine(merged, "zzz-skip.txt")));
+        Assert.Equal("target zzz-both.txt", await File.ReadAllTextAsync(Path.Combine(merged, "zzz-both.txt")));
+        Assert.Equal("source zzz-both.txt", await File.ReadAllTextAsync(Path.Combine(merged, "zzz-both (2).txt")));
+        Assert.Equal("new child", await File.ReadAllTextAsync(Path.Combine(merged, "new", "child.txt")));
+        Assert.True(Directory.Exists(Path.Combine(merged, "new", "empty")));
+        for (int index = 0; index < 256; index++)
+            Assert.Equal($"original-{index}", await File.ReadAllTextAsync(Path.Combine(merged, $"aaa-unrelated-{index:D3}.txt")));
+    }
+
+    [OptionalFact(RootVariable)]
+    [Trait("Category", "Integration")]
     public async Task HelperProcess_UsesNetworkFastCopyAsync()
     {
         string share = OptionalTestEnvironment.Require(RootVariable);

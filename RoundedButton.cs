@@ -11,12 +11,13 @@ namespace MultiExplorer;
 /// </summary>
 internal sealed class RoundedButton : Button
 {
-    private const float LogicalCornerRadius = 6f;
     private bool _hovered;
     private bool _pressed;
     private bool _isDefault;
 
     internal bool Borderless { get; init; }
+    internal bool UseSurfaceBackground { get; init; }
+    internal float CornerRadius { get; init; } = 6f;
     internal ArrowDirection? ChevronDirection { get; init; }
     internal bool UseLightPalette { get; set; }
 
@@ -95,7 +96,8 @@ internal sealed class RoundedButton : Button
             inset,
             Math.Max(1f, ClientSize.Width - 1f - borderWidth),
             Math.Max(1f, ClientSize.Height - 1f - borderWidth));
-        float radius = LogicalCornerRadius * scale;
+        if (Borderless && UseSurfaceBackground) bounds = ClientRectangle;
+        float radius = CornerRadius * scale;
 
         using GraphicsPath path = CreateRoundedPath(bounds, radius);
         SmoothingMode previousMode = e.Graphics.SmoothingMode;
@@ -105,10 +107,10 @@ internal sealed class RoundedButton : Button
         bool dark = !UseLightPalette && ThemeManager.IsDark && !highContrast;
         Color surface = UseLightPalette ? Color.FromArgb(250, 250, 250) : ThemeManager.Surface;
         Color muted = UseLightPalette ? Color.FromArgb(96, 96, 96) : ThemeManager.MutedText;
-        Color fill = !Enabled ? Borderless || dark ? outside : surface
+        Color fill = !Enabled ? UseSurfaceBackground ? surface : Borderless || dark ? outside : surface
             : _pressed ? UseLightPalette ? Color.FromArgb(207, 207, 207) : ThemeManager.Pressed
             : _hovered ? UseLightPalette ? Color.FromArgb(224, 224, 224) : ThemeManager.Hover
-            : Borderless ? outside : BackColor;
+            : UseSurfaceBackground ? surface : Borderless ? outside : BackColor;
         Color foreground = Enabled ? ForeColor
             : dark ? ThemeManager.DisabledText : muted;
         if (highContrast)
@@ -184,6 +186,11 @@ internal sealed class RoundedButton : Button
     private static GraphicsPath CreateRoundedPath(RectangleF bounds, float radius)
     {
         var path = new GraphicsPath();
+        if (radius <= 0)
+        {
+            path.AddRectangle(bounds);
+            return path;
+        }
         float diameter = Math.Min(radius * 2f, Math.Min(bounds.Width, bounds.Height));
         path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
         path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);

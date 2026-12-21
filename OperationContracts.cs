@@ -50,6 +50,8 @@ internal sealed class FileOperationRequest
 
 internal sealed class OperationWindowPlacement
 {
+    public long OwnerWindowHandle { get; set; }
+    public int OwnerProcessId { get; set; }
     public int AnchorLeft { get; set; }
     public int AnchorTop { get; set; }
     public int AnchorWidth { get; set; }
@@ -87,9 +89,6 @@ internal sealed class OperationWindowPlacement
 
 internal static class OperationWindowPromotionPolicy
 {
-    internal static bool RequiresPromotion(bool wasPromoted, bool isTopMost) =>
-        !wasPromoted || !isTopMost;
-
     internal static bool ShouldReassertProgressWindow(
         bool visible,
         bool hasVisibleOwnedPopup) =>
@@ -257,9 +256,9 @@ internal static class ShellFileOperationOptions
         // window and leave the operation waiting indefinitely.
         if (kind is FileOperationKind.Delete or FileOperationKind.DeletePermanently)
             flags |= FofNoConfirmation;
-        if (kind == FileOperationKind.Copy && replaceExistingFiles)
+        if (kind is FileOperationKind.Copy or FileOperationKind.Move && replaceExistingFiles)
             flags |= FofNoConfirmation;
-        if (kind == FileOperationKind.Copy && keepBoth)
+        if (kind is FileOperationKind.Copy or FileOperationKind.Move && keepBoth)
             flags |= FofRenameOnCollision | FofxPreserveFileExtensions | FofNoConfirmation;
         if (allowUndo && kind != FileOperationKind.DeletePermanently)
             flags |= FofAllowUndo | FofxAddUndoRecord;
@@ -606,6 +605,7 @@ internal static class FileOperationStore
         "MULTIEXPLORER_OPERATION_DIR";
     internal static readonly TimeSpan StartupAcknowledgementTimeout =
         TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan BrokerReuseTimeout = TimeSpan.FromSeconds(60);
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -636,6 +636,10 @@ internal static class FileOperationStore
     internal static string PausePath(Guid id) =>
         Path.Combine(DirectoryPath, $"{id:N}.pause");
 
+    /// <summary>Durable request for a resident broker to exit as soon as it has no work.</summary>
+    internal static string BrokerReleasePath =>
+        Path.Combine(DirectoryPath, "broker.release");
+
     internal static string BrokerMutexName
     {
         get
@@ -651,8 +655,28 @@ internal static class FileOperationStore
     internal static void WriteRequest(FileOperationRequest request)
     {
         Directory.CreateDirectory(DirectoryPath);
+        // New work keeps the broker resident even when an earlier session asked
+        // it to exit. Withdraw that request before the broker can see this one.
+        CancelBrokerRelease();
         WriteJsonAtomically(RequestPath(request.Id), request);
+        OperationBrokerWakeup.TryNotify();
     }
+
+    /// <summary>
+    /// Asks a resident broker to end its reuse window and exit once the queue is
+    /// idle. Running operations keep it alive until they finish.
+    /// </summary>
+    internal static void RequestBrokerRelease()
+    {
+        Directory.CreateDirectory(DirectoryPath);
+        File.WriteAllText(BrokerReleasePath, string.Empty);
+        OperationBrokerWakeup.TryNotify();
+    }
+
+    /// <summary>Restores the reuse window while the application is running.</summary>
+    internal static void CancelBrokerRelease() => TryDeleteFile(BrokerReleasePath);
+
+    internal static bool IsBrokerReleaseRequested() => File.Exists(BrokerReleasePath);
 
     internal static FileOperationRequest ReadRequest(string path) =>
         JsonSerializer.Deserialize<FileOperationRequest>(File.ReadAllText(path), JsonOptions)

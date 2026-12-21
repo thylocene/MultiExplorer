@@ -293,6 +293,43 @@ public class StartupManagerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task MainWindowMutex_CanBeAcquiredWhileAReleasedObjectIsRetained(bool retainedObject)
+    {
+        string name = "Local\\MultiExplorer.Tests.MainWindow." + Guid.NewGuid().ToString("N");
+        using Mutex? retained = retainedObject ? new Mutex(false, name) : null;
+        await Task.Run(() =>
+        {
+            using var incoming = new Mutex(false, name);
+            Assert.True(Program.TryAcquireMainWindowMutex(incoming));
+            incoming.ReleaseMutex();
+        });
+    }
+
+    [Fact]
+    public async Task MainWindowMutex_RejectsAnotherThreadWhileTheMainWindowOwnsIt()
+    {
+        string name = "Local\\MultiExplorer.Tests.MainWindow." + Guid.NewGuid().ToString("N");
+        await PanelInitialLoadingTests.RunOnStaAsync(async _ =>
+        {
+            using var owner = new Mutex(false, name);
+            Assert.True(Program.TryAcquireMainWindowMutex(owner));
+            try
+            {
+                Assert.False(await Task.Run(() =>
+                {
+                    using var incoming = new Mutex(false, name);
+                    bool acquired = Program.TryAcquireMainWindowMutex(incoming);
+                    if (acquired) incoming.ReleaseMutex();
+                    return acquired;
+                }));
+            }
+            finally { owner.ReleaseMutex(); }
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void IdentityRelaunch_RespectsExplicitOptOut(bool optOut)
     {
         string[] args = optOut ? ["--no-identity-relaunch"] : [];

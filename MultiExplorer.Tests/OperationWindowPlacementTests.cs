@@ -59,18 +59,6 @@ public sealed class OperationWindowPlacementTests
     }
 
     [Theory]
-    [InlineData(false, false, true)]
-    [InlineData(false, true, true)]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, false)]
-    public void PromotionPolicy_RetriesUntilWindowIsTrackedAndTopMost(
-        bool wasPromoted, bool isTopMost, bool expected)
-    {
-        Assert.Equal(expected, OperationWindowPromotionPolicy.RequiresPromotion(
-            wasPromoted, isTopMost));
-    }
-
-    [Theory]
     [InlineData(false, false, false)]
     [InlineData(false, true, false)]
     [InlineData(true, false, true)]

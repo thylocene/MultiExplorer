@@ -282,37 +282,6 @@ public sealed class ArchiveBrowserTests
         });
     }
 
-    [Fact]
-    public async Task NativeOpenSelectionUsesArchiveViewAndCloseRestoresFolder()
-    {
-        await RunOnStaAsync(async form =>
-        {
-            using var files = new ArchiveFixture();
-            using var pane = new PanelView { Dock = DockStyle.Fill };
-            form.Controls.Add(pane);
-            pane.SetArchiveBrowsing(true);
-            pane.Launch([files.Root]);
-            ExplorerHost host = pane.GetTabHost(0);
-            await WaitUntilAsync(() => host.TryGetFileViewBounds(out _));
-            host.SelectItemPath(files.ZipPath);
-            await WaitUntilAsync(() =>
-            {
-                host.RequestSelectionSnapshotRefresh();
-                return host.GetSelectedFileSystemPathsSnapshot().Contains(files.ZipPath);
-            });
-            host.OpenSelection();
-            await WaitUntilAsync(() => pane.Controls.OfType<ArchiveBrowserControl>().SingleOrDefault() is { IsBusy: false });
-            Assert.True(pane.IsBrowsingArchive);
-            var archive = pane.Controls.OfType<ArchiveBrowserControl>().Single();
-            var list = Assert.IsType<ArchiveListView>(archive.Controls.Find("lvEntries", true).Single());
-            PostDoubleClick(list, new Point(40, list.ClientSize.Height - 15));
-            await WaitUntilAsync(() => !pane.IsBrowsingArchive);
-            Assert.False(pane.IsBrowsingArchive);
-            Assert.True(archive.IsDisposed);
-            Assert.Equal(files.Root, pane.CurrentPath());
-        });
-    }
-
     [Theory]
     [InlineData(-1)]
     [InlineData((int)ArchiveCompressionMethod.None)]

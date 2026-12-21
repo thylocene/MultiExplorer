@@ -106,6 +106,10 @@ public sealed class Direct3DRenameTests
         var context = (ID3D11DeviceContext)Field("_deviceContext");
         var buffer = (ID3D11Texture2D)Field("_backBuffer");
         Texture2DDescription description = buffer.Description;
+        // A clipped test window may not have painted its resized swap chain yet.
+        // Fail with dimensions instead of reading beyond mapped GPU memory.
+        Assert.Equal((uint)width, description.Width);
+        Assert.Equal((uint)height, description.Height);
         description.Usage = ResourceUsage.Staging;
         description.BindFlags = BindFlags.None;
         description.CPUAccessFlags = CpuAccessFlags.Read;
@@ -116,6 +120,7 @@ public sealed class Direct3DRenameTests
             out MappedSubresource mapped).CheckError();
         try
         {
+            Assert.True(mapped.RowPitch >= (uint)checked(width * 4));
             var pixels = new byte[width * height * 4];
             for (int row = 0; row < height; row++)
                 Marshal.Copy(IntPtr.Add(mapped.DataPointer, checked((int)(row * mapped.RowPitch))),

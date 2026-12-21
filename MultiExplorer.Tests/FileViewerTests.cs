@@ -231,8 +231,10 @@ public sealed class FileViewerTests
         finally { DirectorySnapshotCache.Invalidate(root); await DeleteRootAsync(root); }
     }
 
-    [Fact]
-    public async Task BundledRenderer_RendersMarkdownStructureAndUsesItsOwnProcess()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BundledRenderer_RendersMarkdownStructureAndUsesItsOwnProcess(bool dark)
     {
         string root = NewRoot();
         try
@@ -241,51 +243,81 @@ public sealed class FileViewerTests
             await File.WriteAllTextAsync(path, "# Rendered heading\n\n**Bold text** and *italic text*.\n\n| Name | Value |\n| --- | --- |\n| Markdown | Formatted table |\n");
             await RunOnUiAsync(async () =>
             {
-                using var owner = CreateOwner();
-                owner.Show();
-                await using var viewer = new BundledFileViewerSession(stateDirectory: Path.Combine(root, "state"), offscreen: true);
-                await viewer.ToggleAsync(owner, path);
-                Assert.Equal(25, viewer.AvailablePlugins.Distinct().Count());
-                Assert.Contains("MarkdownViewer", viewer.CurrentPreview!.Renderer);
-                string startup = string.Join(Environment.NewLine,
-                    Directory.GetFiles(viewer.StateDirectory, "renderer-*.log").Select(File.ReadAllText));
-                Assert.DoesNotContain("Loading plug-in QuickLook.Plugin.AppViewer.dll", startup);
-                Assert.DoesNotContain("Loading plug-in QuickLook.Plugin.ImageViewer.dll", startup);
-                Assert.Equal("MultiExplorer.ViewerHost.RendererApplication", viewer.CurrentPreview.ApplicationType);
-                Assert.NotNull(viewer.PreviewWindow);
-                Assert.Contains("MultiExplorer — Built-in viewer", viewer.PreviewWindow.Text);
-                Assert.Equal(viewer.PreviewWindow.PreviewHandle, NativeMethods.GetParent((nint)viewer.CurrentPreview.WindowHandle));
-                NativeMethods.GetWindowThreadProcessId(viewer.PreviewWindow.Handle, out uint ownerProcess);
-                Assert.Equal((uint)Environment.ProcessId, ownerProcess);
-                Assert.NotNull(viewer.ProcessId);
-                using (Process process = Process.GetProcessById(viewer.ProcessId!.Value))
-                    Assert.Equal("MultiExplorer.ViewerHost", process.ProcessName);
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                bool formatted = false;
-                while (!formatted)
+                ApplicationTheme previous = ThemeManager.Current;
+                try
                 {
-                    var description = await viewer.InspectAsync(cancellationToken: timeout.Token);
-                    string? json = description.DocumentText?.StartsWith('"') == true
-                        ? JsonSerializer.Deserialize<string>(description.DocumentText) : null;
-                    if (!string.IsNullOrEmpty(json) && json.StartsWith('{'))
+                    ThemeManager.SetCurrent(dark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                    using var owner = CreateOwner();
+                    owner.Show();
+                    await using var viewer = new BundledFileViewerSession(stateDirectory: Path.Combine(root, "state"), offscreen: true);
+                    await viewer.ToggleAsync(owner, path);
+                    Assert.Equal(25, viewer.AvailablePlugins.Distinct().Count());
+                    Assert.Contains("MarkdownViewer", viewer.CurrentPreview!.Renderer);
+                    string startup = string.Join(Environment.NewLine,
+                        Directory.GetFiles(viewer.StateDirectory, "renderer-*.log").Select(File.ReadAllText));
+                    Assert.DoesNotContain("Loading plug-in QuickLook.Plugin.AppViewer.dll", startup);
+                    Assert.DoesNotContain("Loading plug-in QuickLook.Plugin.ImageViewer.dll", startup);
+                    Assert.Equal("MultiExplorer.ViewerHost.RendererApplication", viewer.CurrentPreview.ApplicationType);
+                    Assert.NotNull(viewer.PreviewWindow);
+                    Assert.Contains("MultiExplorer - Built-in viewer", viewer.PreviewWindow.Text);
+                    Assert.Equal(viewer.PreviewWindow.PreviewHandle, NativeMethods.GetParent((nint)viewer.CurrentPreview.WindowHandle));
+                    NativeMethods.GetWindowThreadProcessId(viewer.PreviewWindow.Handle, out uint ownerProcess);
+                    Assert.Equal((uint)Environment.ProcessId, ownerProcess);
+                    Assert.NotNull(viewer.ProcessId);
+                    using (Process process = Process.GetProcessById(viewer.ProcessId!.Value))
+                        Assert.Equal("MultiExplorer.ViewerHost", process.ProcessName);
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                    bool formatted = false;
+                    while (!formatted)
                     {
-                        using JsonDocument document = JsonDocument.Parse(json);
-                        formatted = document.RootElement.GetProperty("headings").GetInt32() > 0
-                            && document.RootElement.GetProperty("tables").GetInt32() > 0
-                            && document.RootElement.GetProperty("background").GetString() == "rgb(250, 250, 250)";
-                        Assert.Equal("Light", description.BrowserTheme);
-                        Assert.False(document.RootElement.GetProperty("dark").GetBoolean());
-                        if (formatted) Assert.Contains("Rendered heading", document.RootElement.GetProperty("text").GetString());
+                        var description = await viewer.InspectAsync(cancellationToken: timeout.Token);
+                        string? json = description.DocumentText?.StartsWith('"') == true
+                            ? JsonSerializer.Deserialize<string>(description.DocumentText) : null;
+                        if (!string.IsNullOrEmpty(json) && json.StartsWith('{'))
+                        {
+                            using JsonDocument document = JsonDocument.Parse(json);
+                            formatted = document.RootElement.GetProperty("headings").GetInt32() > 0
+                                && document.RootElement.GetProperty("tables").GetInt32() > 0
+                                && document.RootElement.GetProperty("background").GetString() == (dark ? "rgb(30, 35, 43)" : "rgb(250, 250, 250)");
+                            Assert.Equal(dark ? "Dark" : "Light", description.BrowserTheme);
+                            Assert.Equal(dark, document.RootElement.GetProperty("dark").GetBoolean());
+                            if (formatted) Assert.Contains("Rendered heading", document.RootElement.GetProperty("text").GetString());
+                        }
+                        if (!formatted) await Task.Delay(100, timeout.Token);
                     }
-                    if (!formatted) await Task.Delay(100, timeout.Token);
+                    await viewer.InspectAsync(Path.Combine(root, "markdown.png"));
+                    string? captureRoot = Environment.GetEnvironmentVariable("MULTIEXPLORER_VIEWER_CAPTURE");
+                    if (captureRoot is not null) File.Copy(Path.Combine(root, "markdown.png"), Path.Combine(captureRoot, $"rendered-markdown-{dark}.png"), true);
+                    int? rendererProcess = viewer.ProcessId;
+                    ThemeManager.SetCurrent(dark ? ApplicationTheme.Light : ApplicationTheme.Dark);
+                    viewer.ApplyTheme();
+                    bool changed = false;
+                    while (!changed)
+                    {
+                        var description = await viewer.InspectAsync(cancellationToken: timeout.Token);
+                        string? json = description.DocumentText?.StartsWith('"') == true
+                            ? JsonSerializer.Deserialize<string>(description.DocumentText) : null;
+                        if (!string.IsNullOrEmpty(json) && json.StartsWith('{'))
+                        {
+                            using JsonDocument document = JsonDocument.Parse(json);
+                            changed = document.RootElement.GetProperty("background").GetString()
+                                == (dark ? "rgb(250, 250, 250)" : "rgb(30, 35, 43)");
+                            if (changed)
+                            {
+                                Assert.Equal(dark ? "Light" : "Dark", description.BrowserTheme);
+                                Assert.Equal(!dark, document.RootElement.GetProperty("dark").GetBoolean());
+                                Assert.Contains("Rendered heading", document.RootElement.GetProperty("text").GetString());
+                                Assert.Equal(rendererProcess, viewer.ProcessId);
+                            }
+                        }
+                        if (!changed) await Task.Delay(50, timeout.Token);
+                    }
+                    await ClosePreviewWithEscapeAsync(viewer);
+                    Assert.Null(viewer.CurrentPreview);
+                    Assert.Null(viewer.PreviewWindow);
+                    Assert.NotNull(viewer.ProcessId);
                 }
-                await viewer.InspectAsync(Path.Combine(root, "markdown.png"));
-                string? captureRoot = Environment.GetEnvironmentVariable("MULTIEXPLORER_VIEWER_CAPTURE");
-                if (captureRoot is not null) File.Copy(Path.Combine(root, "markdown.png"), Path.Combine(captureRoot, "rendered-markdown.png"), true);
-                await ClosePreviewWithEscapeAsync(viewer);
-                Assert.Null(viewer.CurrentPreview);
-                Assert.Null(viewer.PreviewWindow);
-                Assert.NotNull(viewer.ProcessId);
+                finally { ThemeManager.SetCurrent(previous); }
             });
         }
         finally { await DeleteRootAsync(root); }
@@ -915,15 +947,21 @@ public sealed class FileViewerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PowerShellPreview_UsesFixedLightColors(bool dark)
+    [InlineData(".csv", ',', false)]
+    [InlineData(".csv", ',', true)]
+    [InlineData(".tsv", '\t', false)]
+    [InlineData(".tsv", '\t', true)]
+    [InlineData(".psv", '|', false)]
+    [InlineData(".psv", '|', true)]
+    public async Task DelimitedTablePreview_CellTextFollowsThemeAndLiveChanges(string extension, char delimiter, bool dark)
     {
         string root = NewRoot();
         try
         {
-            string path = Path.Combine(root, "colors.ps1");
-            await File.WriteAllTextAsync(path, "# A readable PowerShell comment\nparam([string]$Name = 'World')\nWrite-Host \"Hello $Name\"\n$Count = 42\n");
+            string path = Path.Combine(root, "readable" + extension);
+            string source = $"Name{delimiter}Value\n" + string.Concat(Enumerable.Range(1, 80)
+                .Select(row => $"Readable row {row:D3}{delimiter}Synthetic value {row:D3}\n"));
+            await File.WriteAllTextAsync(path, source);
             await RunOnUiAsync(async () =>
             {
                 ApplicationTheme previous = ThemeManager.Current;
@@ -934,23 +972,141 @@ public sealed class FileViewerTests
                     owner.Show();
                     await using var viewer = new BundledFileViewerSession(stateDirectory: Path.Combine(root, "state"), offscreen: true);
                     await viewer.ToggleAsync(owner, path);
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                    MultiExplorer.ViewerHost.ViewerHostMessage description;
-                    do
+                    int? process = viewer.ProcessId;
+                    int change = 0;
+                    foreach (bool useDark in new[] { dark, !dark, dark })
                     {
-                        description = await viewer.InspectAsync(cancellationToken: timeout.Token);
-                        if (description.IsBusy || description.ContentBackground is null) await Task.Delay(40, timeout.Token);
-                    } while (description.IsBusy || description.ContentBackground is null);
-                    Assert.Equal("#FFFAFAFA", description.Background);
-                    Assert.Equal("#FFFAFAFA", description.ContentBackground);
-                    Assert.Equal("#FF191919", description.Foreground);
-                    Assert.Equal("Light", description.Theme);
-                    Assert.Equal(Color.FromArgb(250, 250, 250), viewer.PreviewWindow!.BackColor);
-                    ThemeManager.ApplyTo(viewer.PreviewWindow);
-                    viewer.ApplyTheme();
-                    Assert.Equal(Color.FromArgb(250, 250, 250), viewer.PreviewWindow.BackColor);
-                    string? captures = Environment.GetEnvironmentVariable("MULTIEXPLORER_VIEWER_CAPTURE");
-                    if (captures is not null) await viewer.InspectAsync(Path.Combine(captures, "powershell-app-dark-" + dark + ".png"));
+                        ThemeManager.SetCurrent(useDark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                        viewer.ApplyTheme();
+                        string background = useDark ? "#FF1E232B" : "#FFFAFAFA";
+                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                        MultiExplorer.ViewerHost.ViewerHostMessage description;
+                        do
+                        {
+                            description = await viewer.InspectAsync(cancellationToken: timeout.Token);
+                            if (description.IsBusy || description.ContentBackground != background
+                                || description.DocumentText?.Contains("Readable row 002", StringComparison.Ordinal) != true)
+                                await Task.Delay(40, timeout.Token);
+                            else break;
+                        } while (true);
+                        Assert.Contains("CsvViewer", description.Renderer);
+                        Assert.Equal(useDark ? "#FFE7ECF3" : "#FF191919", Assert.Single(description.TableCellForegrounds!));
+                        Assert.Equal(process, viewer.ProcessId);
+                        // Inspect rendered glyphs as well as dependency-property values.
+                        await Task.Delay(80, timeout.Token);
+                        string capture = Path.Combine(root, $"table-{extension[1..]}-{dark}-{change++}-{useDark}.png");
+                        await viewer.InspectAsync(capture, timeout.Token);
+                        using var image = new Bitmap(capture);
+                        int readablePixels = 0;
+                        for (int y = 0; y < Math.Min(300, image.Height - 20); y++)
+                            for (int x = 12; x < Math.Min(400, image.Width - 20); x++)
+                            {
+                                Color pixel = image.GetPixel(x, y);
+                                if (useDark ? pixel.R > 170 && pixel.G > 180 && pixel.B > 190
+                                    : pixel.R < 90 && pixel.G < 90 && pixel.B < 90)
+                                    readablePixels++;
+                            }
+                        Assert.True(readablePixels > 100, "The table must render readable text against its row backgrounds.");
+                        if (Environment.GetEnvironmentVariable("MULTIEXPLORER_VIEWER_CAPTURE") is { } captures)
+                        {
+                            Directory.CreateDirectory(captures);
+                            File.Copy(capture, Path.Combine(captures, Path.GetFileName(capture)), overwrite: true);
+                        }
+                    }
+                }
+                finally { ThemeManager.SetCurrent(previous); }
+            });
+        }
+        finally { await DeleteRootAsync(root); }
+    }
+
+    [Theory]
+    [InlineData(".ps1", false)]
+    [InlineData(".ps1", true)]
+    [InlineData(".cs", false)]
+    [InlineData(".cs", true)]
+    [InlineData(".txt", false)]
+    [InlineData(".txt", true)]
+    [InlineData(".jsonl", false)]
+    [InlineData(".jsonl", true)]
+    public async Task TextPreview_FollowsApplicationThemeAndLiveChanges(string extension, bool dark)
+    {
+        string root = NewRoot();
+        try
+        {
+            string path = Path.Combine(root, "colors" + extension);
+            string sample = extension switch
+            {
+                ".cs" => "// A readable source comment\npublic sealed class Example\n{\n    private readonly string _name = \"World\";\n    public int Count => 42;\n}\n",
+                ".ps1" => "# A readable PowerShell comment\nparam([string]$Name = 'World')\nWrite-Host \"Hello $Name\"\n$Count = 42\n",
+                ".jsonl" => "{\"name\":\"World\",\"count\":42,\"enabled\":true}\n",
+                _ => "A readable plain text preview.\nThe text remains intact when the theme changes.\n",
+            };
+            string source = string.Concat(Enumerable.Repeat(sample, 25));
+            await File.WriteAllTextAsync(path, source);
+            await RunOnUiAsync(async () =>
+            {
+                ApplicationTheme previous = ThemeManager.Current;
+                try
+                {
+                    ThemeManager.SetCurrent(dark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                    using var owner = CreateOwner();
+                    owner.Show();
+                    await using var viewer = new BundledFileViewerSession(stateDirectory: Path.Combine(root, "state"), offscreen: true);
+                    await viewer.ToggleAsync(owner, path);
+                    int? process = viewer.ProcessId;
+                    foreach (bool useDark in new[] { dark, !dark, dark })
+                    {
+                        ThemeManager.SetCurrent(useDark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                        viewer.ApplyTheme();
+                        string background = useDark ? "#FF1E232B" : "#FFFAFAFA";
+                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                        MultiExplorer.ViewerHost.ViewerHostMessage description;
+                        do
+                        {
+                            description = await viewer.InspectAsync(cancellationToken: timeout.Token);
+                            if (description.IsBusy || description.ContentBackground != background) await Task.Delay(40, timeout.Token);
+                        } while (description.IsBusy || description.ContentBackground != background);
+                        Assert.Equal(background, description.Background);
+                        Assert.Equal(useDark ? "#FFE7ECF3" : "#FF191919", description.Foreground);
+                        Assert.Equal(useDark ? "Dark" : "Light", description.Theme);
+                        Assert.Equal(source, description.DocumentText);
+                        Assert.Equal(process, viewer.ProcessId);
+                        Assert.Equal(ThemeManager.Background, viewer.PreviewWindow!.BackColor);
+                        string capture = Path.Combine(root, $"code-{extension[1..]}-{useDark}.png");
+                        await Task.Delay(80, timeout.Token);
+                        await viewer.InspectAsync(capture, timeout.Token);
+                        using var image = new Bitmap(capture);
+                        int darkPixels = 0;
+                        int gutterPixels = 0;
+                        int gutterSamples = 0;
+                        int syntaxPixels = 0;
+                        for (int y = 0; y < image.Height; y += 3)
+                            for (int x = 0; x < image.Width; x += 3)
+                            {
+                                Color pixel = image.GetPixel(x, y);
+                                if (pixel.GetBrightness() < .3f) darkPixels++;
+                                if (pixel.B > 120 && pixel.G > 90 && pixel.B - pixel.R > 40) syntaxPixels++;
+                                if (x >= image.Width - 13)
+                                {
+                                    gutterSamples++;
+                                    if (pixel.GetBrightness() < .6f) gutterPixels++;
+                                }
+                            }
+                        int samples = ((image.Width + 2) / 3) * ((image.Height + 2) / 3);
+                        if (useDark)
+                        {
+                            Assert.True(darkPixels > samples * .75, "The rendered text canvas must be dark.");
+                            Assert.True(gutterPixels > gutterSamples * .9, "The rendered scrollbar gutter must be dark.");
+                            if (extension != ".txt") Assert.True(syntaxPixels > 20, "Syntax keywords must use a readable dark palette.");
+                        }
+                        else Assert.True(darkPixels < samples * .2, "The rendered text canvas must be light.");
+                        if (Environment.GetEnvironmentVariable("MULTIEXPLORER_VIEWER_CAPTURE") is { } captures)
+                        {
+                            Directory.CreateDirectory(captures);
+                            File.Copy(capture, Path.Combine(captures, Path.GetFileName(capture)), true);
+                        }
+                    }
                     await viewer.ToggleAsync(owner, path);
                 }
                 finally { ThemeManager.SetCurrent(previous); }
@@ -958,6 +1114,199 @@ public sealed class FileViewerTests
         }
         finally { await DeleteRootAsync(root); }
     }
+
+    [Theory]
+    [InlineData(".rtf")]
+    [InlineData(".html")]
+    [InlineData(".pdf")]
+    public async Task AuthoredDocumentColors_ArePreservedInDarkMode(string extension)
+    {
+        string root = NewRoot();
+        try
+        {
+            string path = Path.Combine(root, "authored" + extension);
+            string source = extension switch
+            {
+                ".rtf" => "{\\rtf1\\ansi{\\colortbl;\\red220\\green30\\blue30;}\\fs32\\cf1 Authored red text\\par}",
+                ".html" => "<!doctype html><html><head><style>body{background:#f5efe1;color:#3c1e0a}</style></head><body><h1>Authored page colors</h1></body></html>",
+                _ => SamplePdf(),
+            };
+            await File.WriteAllTextAsync(path, source);
+            await RunOnUiAsync(async () =>
+            {
+                ApplicationTheme previous = ThemeManager.Current;
+                try
+                {
+                    ThemeManager.SetCurrent(ApplicationTheme.Dark);
+                    using var owner = CreateOwner();
+                    owner.Show();
+                    await using var viewer = new BundledFileViewerSession(stateDirectory: Path.Combine(root, "state"), offscreen: true);
+                    await viewer.ToggleAsync(owner, path);
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                    MultiExplorer.ViewerHost.ViewerHostMessage description;
+                    bool ready;
+                    do
+                    {
+                        description = await viewer.InspectAsync(cancellationToken: timeout.Token);
+                        ready = !description.IsBusy && (extension switch
+                        {
+                            ".html" => description.DocumentText?.Contains("rgb(245, 239, 225)", StringComparison.Ordinal) == true,
+                            ".pdf" => description.DocumentPageWidth > 0,
+                            _ => description.ContentBackground == "#FFF5F5F5",
+                        });
+                        if (!ready) await Task.Delay(50, timeout.Token);
+                    } while (!ready);
+                    Assert.Equal("Dark", description.Theme);
+                    Assert.Equal("#FF1E232B", description.Background);
+                    string capture = Path.Combine(root, $"authored-{extension[1..]}-dark.png");
+                    await viewer.InspectAsync(capture, timeout.Token);
+                    if (extension != ".html")
+                    {
+                        using var image = new Bitmap(capture);
+                        int lightPixels = 0;
+                        int redPixels = 0;
+                        for (int y = 0; y < image.Height; y += 2)
+                            for (int x = 0; x < image.Width; x += 2)
+                            {
+                                Color pixel = image.GetPixel(x, y);
+                                if (pixel.R > 230 && pixel.G > 230 && pixel.B > 230) lightPixels++;
+                                if (pixel.R > 170 && pixel.G < 100 && pixel.B < 100) redPixels++;
+                            }
+                        Assert.True(lightPixels > image.Width * image.Height / 4 * .3, "The authored document page must retain its light canvas.");
+                        if (extension == ".rtf") Assert.True(redPixels > 20, "The authored rich-text color must be preserved.");
+                    }
+                    if (Environment.GetEnvironmentVariable("MULTIEXPLORER_VIEWER_CAPTURE") is { } captures)
+                    {
+                        Directory.CreateDirectory(captures);
+                        File.Copy(capture, Path.Combine(captures, Path.GetFileName(capture)), true);
+                    }
+                }
+                finally { ThemeManager.SetCurrent(previous); }
+            });
+        }
+        finally { await DeleteRootAsync(root); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Appearance_RemainsScopedToCurrentContentAcrossFormatAndThemeChanges(bool initiallyDark)
+    {
+        string root = NewRoot();
+        try
+        {
+            string markdown = Path.Combine(root, "appearance.md");
+            string html = Path.Combine(root, "authored.html");
+            string code = Path.Combine(root, "appearance.cs");
+            const string markdownSource = "# Generated appearance heading\n\nThe generated document follows the viewer theme.\n";
+            const string htmlSource = "<!doctype html><html><head><style>body{background:#f5efe1;color:#3c1e0a}</style></head><body><h1>Authored appearance heading</h1></body></html>";
+            const string codeSource = "// Appearance remains scoped to this file.\npublic sealed class AppearanceExample\n{\n    public int Count => 42;\n}\n";
+            await File.WriteAllTextAsync(markdown, markdownSource);
+            await File.WriteAllTextAsync(html, htmlSource);
+            await File.WriteAllTextAsync(code, codeSource);
+            await RunOnUiAsync(async () =>
+            {
+                ApplicationTheme previous = ThemeManager.Current;
+                try
+                {
+                    ThemeManager.SetCurrent(initiallyDark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                    using var owner = CreateOwner();
+                    owner.Show();
+                    await using var viewer = new BundledFileViewerSession(stateDirectory: Path.Combine(root, "state"), offscreen: true);
+                    int? process = null;
+                    foreach (string path in new[] { markdown, html, code, markdown })
+                    {
+                        await viewer.ToggleAsync(owner, path);
+                        Assert.NotNull(viewer.ProcessId);
+                        process ??= viewer.ProcessId;
+                        // Change theme before waiting for browser/content readiness,
+                        // then change it again once the document is visible.
+                        foreach (bool dark in new[] { !initiallyDark, initiallyDark })
+                        {
+                            ThemeManager.SetCurrent(dark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                            viewer.ApplyTheme();
+                            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                            MultiExplorer.ViewerHost.ViewerHostMessage description;
+                            bool ready;
+                            do
+                            {
+                                description = await viewer.InspectAsync(cancellationToken: timeout.Token);
+                                ready = !description.IsBusy;
+                                if (path == code)
+                                {
+                                    ready &= description.DocumentText == codeSource
+                                        && description.ContentBackground == (dark ? "#FF1E232B" : "#FFFAFAFA");
+                                }
+                                else
+                                {
+                                    string? json = description.DocumentText?.StartsWith('"') == true
+                                        ? JsonSerializer.Deserialize<string>(description.DocumentText) : null;
+                                    ready &= json?.StartsWith('{') == true;
+                                    if (ready)
+                                    {
+                                        using JsonDocument document = JsonDocument.Parse(json!);
+                                        string background = path == html ? "rgb(245, 239, 225)"
+                                            : dark ? "rgb(30, 35, 43)" : "rgb(250, 250, 250)";
+                                        ready = document.RootElement.GetProperty("background").GetString() == background
+                                            && document.RootElement.GetProperty("text").GetString()!.Contains(
+                                                path == html ? "Authored appearance heading" : "Generated appearance heading", StringComparison.Ordinal)
+                                            && description.BrowserTheme == (dark ? "Dark" : "Light");
+                                    }
+                                }
+                                ready &= description.Theme == (dark ? "Dark" : "Light");
+                                if (!ready) await Task.Delay(40, timeout.Token);
+                            } while (!ready);
+                            Assert.Equal(process, viewer.ProcessId);
+                            Assert.Equal(path, description.Path);
+                            Assert.Equal(dark ? "#FF1E232B" : "#FFFAFAFA", description.Background);
+                        }
+                    }
+                }
+                finally { ThemeManager.SetCurrent(previous); }
+            });
+            Assert.Equal(markdownSource, await File.ReadAllTextAsync(markdown));
+            Assert.Equal(htmlSource, await File.ReadAllTextAsync(html));
+            Assert.Equal(codeSource, await File.ReadAllTextAsync(code));
+        }
+        finally { await DeleteRootAsync(root); }
+    }
+
+    [Fact]
+    public Task ViewerWindow_FollowsLiveThemeChangesWithoutChangingText() => RunOnUiAsync(() =>
+    {
+        ApplicationTheme previous = ThemeManager.Current;
+        try
+        {
+            using var owner = CreateOwner();
+            owner.Show();
+            using var window = new BuiltInFileViewerForm(owner);
+            window.SetFile("theme-preview.ps1");
+            window.Show(owner);
+            const string source = "# Preview text remains unchanged\nWrite-Output 'Theme preview'\n";
+            window.ShowTextPreview(source);
+            foreach (ApplicationTheme theme in new[] { ApplicationTheme.Dark, ApplicationTheme.Light, ApplicationTheme.Dark })
+            {
+                ThemeManager.SetCurrent(theme);
+                window.ApplyTheme();
+                Assert.Equal(ThemeManager.Background, window.BackColor);
+                Assert.Equal(ThemeManager.Text, Find<Label>(window, "lblViewer").ForeColor);
+                var content = Find<RichTextBox>(window, "rtbTextPreview");
+                Assert.Equal(source, content.Text);
+                Assert.True(content.ReadOnly);
+                Assert.Equal(BuiltInFileViewerForm.ViewerBackground, content.BackColor);
+                Assert.Equal(BuiltInFileViewerForm.ViewerForeground, content.ForeColor);
+                if (Environment.GetEnvironmentVariable("MULTIEXPLORER_VIEWER_CAPTURE") is { Length: > 0 } directory)
+                {
+                    Directory.CreateDirectory(directory);
+                    using var image = new Bitmap(window.Width, window.Height);
+                    window.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+                    image.Save(Path.Combine(directory, "viewer-controls-" + theme + ".png"));
+                }
+            }
+        }
+        finally { ThemeManager.SetCurrent(previous); }
+        return Task.CompletedTask;
+    });
 
     [Fact]
     public async Task StartupFailure_StaysVisibleInTheBuiltInWindow()
@@ -1035,6 +1384,10 @@ public sealed class FileViewerTests
             window.Location = new Point(-30000, -30000);
             window.SetFile("A document with a long filename.md");
             window.Show(owner);
+            Assert.Equal(ThemeManager.Background, window.BackColor);
+            Assert.Equal(ThemeManager.Text, Find<Label>(window, "lblViewer").ForeColor);
+            Assert.False(Find<RoundedButton>(window, "btnOpen").UseLightPalette);
+            Assert.Equal(BuiltInFileViewerForm.ViewerBackground, Find<Control>(window, "pnlPreview").BackColor);
             foreach (string name in new[] { "btnOpen", "btnClose", "btnBack", "btnForward", "lblViewer", "lblStatus", "pnlPreview" })
             {
                 Control control = window.Controls.Find(name, true).Single();
@@ -1134,7 +1487,7 @@ public sealed class FileViewerTests
         }
     }
 
-    private static async Task RunOnUiAsync(Func<Task> action, TimeSpan? timeout = null)
+    internal static async Task RunOnUiAsync(Func<Task> action, TimeSpan? timeout = null)
     {
         var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -1157,7 +1510,7 @@ public sealed class FileViewerTests
         await complete.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(70));
     }
 
-    private static string SamplePdf()
+    internal static string SamplePdf()
     {
         const string content = "BT /F1 20 Tf 40 720 Td (Sharp PDF document text) Tj 0 -36 Td /F1 12 Tf (Rendered by the full PDF viewer, with zoom.) Tj ET\n";
         string[] objects =

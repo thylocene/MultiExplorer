@@ -259,7 +259,9 @@ internal sealed class OperationManager : IDisposable
             {
                 FileName = hostPath,
                 UseShellExecute = false,
-                ArgumentList = { "--broker", "--exit-when-idle" },
+                // The short-lived launcher also covers an idle-exit/crash race.
+                // WriteRequest has already signalled any ready resident broker.
+                ArgumentList = { "--broker", "--reuse" },
             });
             if (process == null)
                 throw new InvalidOperationException("Windows did not start the operation host.");

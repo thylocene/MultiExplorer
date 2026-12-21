@@ -41,6 +41,32 @@ public sealed class OperationRateAccuracyTests
     });
 
     [Fact]
+    public Task RemainingTimeSmoothsAShortBurstOverALongerWindowAsync() => OnStaAsync(() =>
+    {
+        long now = 1_000;
+        using var row = new Host.OperationProgressRow(Guid.NewGuid(), () => now);
+        Host.FileOperationState state = CreateCopyState(now);
+        state.TotalBytes = 100_000;
+        row.UpdateState(state);
+
+        // Steady progress for four seconds followed by a one-second burst.
+        // A short rate window would report "About 7 seconds" here because it
+        // only sees the burst, while the longer remaining-time window keeps
+        // the estimate stable.
+        long[] timestamps = [2_000, 3_000, 4_000, 5_000, 6_000];
+        ulong[] completed = [1_000, 2_000, 3_000, 4_000, 25_000];
+        for (int index = 0; index < timestamps.Length; index++)
+        {
+            now = state.ProgressTimestampMilliseconds = timestamps[index];
+            state.BytesCompleted = completed[index];
+            row.UpdateState(state);
+        }
+
+        Assert.Equal("Time remaining: About 15 seconds",
+            Get<Label>(row, "_timeRemaining").Text);
+    });
+
+    [Fact]
     public Task UnchangedSnapshotEventuallyShowsZeroSpeedAndNoCountdownAsync() => OnStaAsync(() =>
     {
         long now = 1_000;

@@ -81,6 +81,23 @@ public sealed class PathBarHistoryKeyboardTests
     }
 
     [Fact]
+    public async Task EnterExpandsTildeToTheUserHomeDirectory()
+    {
+        await PanelInitialLoadingTests.RunOnStaAsync(async owner =>
+        {
+            using var bar = CreateBar(owner);
+            bar.EditAddress();
+            await UntilAsync(() => Popup(bar)?.Visible == true);
+            var destinations = new List<string>();
+            bar.Navigate += (_, path) => destinations.Add(path);
+            Editor(bar).Text = @"~\Documents";
+            SendKey(Editor(bar), Keys.Enter);
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            Assert.Equal([Path.Combine(home, "Documents")], destinations);
+        });
+    }
+
+    [Fact]
     public async Task EscapeCancelsPreviewWithoutChangingTheCurrentPathOrHistory()
     {
         await PanelInitialLoadingTests.RunOnStaAsync(async owner =>
@@ -172,9 +189,18 @@ public sealed class PathBarHistoryKeyboardTests
     // loop, so the test catches dialog-navigation keys that never reach KeyDown.
     private static void SendKey(TextBox editor, Keys key)
     {
-        var message = Message.Create(editor.Handle, 0x0100, (IntPtr)key, (IntPtr)1);
-        if (editor.PreProcessControlMessage(ref message) != PreProcessControlState.MessageProcessed)
-            NativeMethods.SendMessageI(editor.Handle, (uint)message.Msg, message.WParam, message.LParam);
+        byte[] original = new byte[256];
+        Assert.True(NativeMethods.GetKeyboardState(original));
+        try
+        {
+            // Synthetic unmodified keys must not inherit the user's current
+            // modifier state. This changes only this test thread's key state.
+            Assert.True(NativeMethods.SetKeyboardState(new byte[256]));
+            var message = Message.Create(editor.Handle, 0x0100, (IntPtr)key, (IntPtr)1);
+            if (editor.PreProcessControlMessage(ref message) != PreProcessControlState.MessageProcessed)
+                NativeMethods.SendMessageI(editor.Handle, (uint)message.Msg, message.WParam, message.LParam);
+        }
+        finally { NativeMethods.SetKeyboardState(original); }
     }
 
     private static async Task UntilAsync(Func<bool> condition)

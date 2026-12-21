@@ -108,7 +108,7 @@ limits stop the scan rather than presenting an incomplete plan.
 ### File comparison and merging
 
 In **Sync files**, select a file present on both sides and click **Compare & merge…** (or
-double-click its relative path). Comparison is available by default, independently of the checksum
+double-click its Relative path, Difference, Left or Right value). Comparison is available by default, independently of the checksum
 option. The button becomes available when the selected result represents an ordinary file on both
 sides.
 
@@ -161,13 +161,19 @@ In **Sync files**, setting a folder to **Skip** also skips every file and subfol
 including rows hidden by the Difference filter. The folder's Skip choice continues to exclude its
 contents when other shown actions change. An unrelated folder with a similar name is unaffected.
 
-Copies check destination conflicts before transferring files. Choose to replace existing items, skip
+Copies and conflicting moves use the shared themed decision and per-file review dialogs. Choose to replace existing items, skip
 them, review individual versions, or cancel. Per-file review can keep either version, both with a
-numbered copied name, or neither source copy.
+numbered destination name, or skip the source. Skipped move sources remain in place. Moves without existing destination names keep their quick path without a recursive conflict scan.
 
 **Use fast copying for local and network files** is enabled by default in **Settings →
 Performance**. Supported copies use bounded parallel transfers while preserving timestamps,
-attributes and supported alternate streams. NTFS-compressed destination folders, folder merges
+attributes and supported alternate streams. Folder merges use bounded source/destination lookahead
+to avoid indexing unrelated destination files for small selections. Direct name queries require
+confirmed case-insensitive folder behaviour; other folders retain enumeration-based matching.
+Large batches of small files copied on the same local
+SSD use up to four file workers, bounded by the available processors. Storage capabilities are
+checked once per volume for each operation; HDDs, unknown devices and network copies retain
+their existing limits, with one active large-file transfer. NTFS-compressed destination folders, folder merges
 and replacement files use the same fast pipeline without changing folder compression. The separate
 **Use fast copying into NTFS-compressed folders** switch on the Performance tab is enabled by
 default. Turn it off to use Windows copying for compressed destinations; ordinary fast copying
@@ -197,6 +203,10 @@ and cross-drive moves use Windows.
 Large eligible permanent deletions have their own fast local path. Ordinary read-only files on
 supported NTFS volumes are deleted without changing attributes on surviving hard links. Recycle Bin
 deletion retains its Windows path. Copy and permanent-delete engine choices are independent.
+
+The operation helper stays ready for 60 seconds after finishing its work. New requests wake it
+immediately, reducing repeated operation startup delays. It exits after that idle window and
+continues active operations independently when the main application closes.
 
 The progress window supports pause, resume and cancellation. **Undo** and **Redo** on the command
 bar, **Ctrl+Z** and **Ctrl+Y** use Windows' shared operation history. Windows determines
@@ -295,7 +305,8 @@ separated by **›** chevrons.
   while keeping focus in the editor. **Enter** navigates to the displayed address; **Escape**
   cancels. Typing edits the address and clears the history highlight.
 - **Click blank space, press F4, or press Enter**: switch to a plain text editor for typing or
-  pasting any path. Environment variables (e.g. `%USERPROFILE%`) are expanded on Enter. UNC paths
+  pasting any path. Environment variables (e.g. `%USERPROFILE%`) are expanded on Enter. A leading
+  `~` means your home folder, so `~\Documents` opens your Documents folder. UNC paths
   (e.g. `\\server\share`) are supported. Press **Escape** to cancel.
 
 ### Toolbar (command bar)
@@ -352,7 +363,7 @@ their normal rendering when re-enabled. The preference is stored as `Application
 - Start typing any printable character while the file list has focus to instantly filter the current
   folder's contents. There is no need to press a dedicated key — typing begins filtering
   immediately.  
-  A yellow **Contains:** bar appears at the bottom of the panel showing the current filter text, and
+  A yellow **Contains:** bar appears above the results with a larger label and filter textbox, and
   a results list overlays the shell view:
 - Results show **Name**, **Type**, **Size**, and **Date modified** columns. Folders are listed first
   (alphabetically), followed by files (alphabetically).
@@ -372,6 +383,10 @@ their normal rendering when re-enabled. The preference is stored as `Application
   match. Reapply the filter to update its matches. A completed move or delete clears the filter;
   copying leaves it open.
 - **Backspace**: removes the last character from the filter.
+- **Up / Down** from the filter text moves to the results, keeping the selected item.
+  With no selection, Down starts at the first result and Up at the last.
+- **Tab / Shift+Tab** switches between the filter text and results while filtering.
+  During filename editing, Tab and Shift+Tab still rename the next or previous item.
 - **Escape** or click **×**: clears the filter and returns focus to the shell view.
 - Typing continues to refine the filter while the results list is open.
 
@@ -486,7 +501,15 @@ pane, or Windows File Explorer:
   Open uses the original file. Conversion uses a temporary
   snapshot and private engine shared by both panes. The engine prepares in the background,
   unchanged previews are cached until app exit, and closing stops an active conversion.
-  The active pane's viewer stays ready between previews. The first Office preview after
+  The active pane's viewer stays ready between previews. Small local JPEG/JFIF, PNG and BMP
+  images appear while the full image controls initialize,
+  including the first preview after startup. This initial display respects photo orientation
+  and transparency and releases its bitmap when the full preview is ready or the window closes.
+  Background preparation also initializes shared rendering resources for document, web,
+  table, archive and media previews. Local PDFs and converted Office documents can display
+  their first page while the interactive viewer loads. Larger local text and code files
+  can be read before syntax highlighting is ready.
+  The first Office preview after
   application startup may wait briefly for preparation to finish.
   Office previews open at page width for readable text, with manual zoom still available.
   A failed Office engine is restarted automatically and the same document is retried once;
@@ -501,8 +524,9 @@ pane, or Windows File Explorer:
   WebView2 Runtime. The built-in viewer requires .NET Framework 4.6.2 or later on the computer.
   The MSI includes the main application's .NET 8 runtime; no separate .NET 8 installation is needed.
   The separate side Preview pane uses registered Windows preview handlers for non-text formats.
-  The viewer always uses light colors and a **#fafafa** canvas, including source-code highlighting,
-  independently of the application's selected theme.
+  The viewer's controls, text/code previews and generated Markdown follow the application's
+  selected Light or Dark theme, including syntax highlighting, line numbers and scrollbars.
+  Authored document and image colors are preserved.
   **Space** opens or activates a preview; **Esc** closes it. Space remains available for text
   entry and normal preview controls. File panes and search results share the Office engine and
   document cache. No separate QuickLook installation is needed.
@@ -685,9 +709,13 @@ Windows SDK.
 WiX ICE checks are suppressed by the installer project. Payload hash validation is a separate check
 and normally remains enabled.
 
-Output is under `MultiExplorer.Installer\bin\Release\en-US\`: `MultiExplorer-Setup.msi` and
-`MultiExplorer-Setup-<version>.msi`. Rebuilt binaries and sparse identity packages receive
-increasing internal versions while retaining the displayed product version.
+The final distribution is under `MultiExplorer.Installer\bin\Release\en-US\`. Keep one installer,
+`MultiExplorer-Setup-<version>.msi`, and its matching Office-source companion there; remove the
+unversioned build copy and superseded releases after validating the new package.
+Rebuilt binaries receive increasing internal file versions
+while retaining the displayed product version. Since 2.0.7 the installer no longer registers a
+sparse package identity: Windows refuses the unsigned package for a per-user install. Install and
+uninstall remove any identity registration left by an earlier version.
 
 The build also creates `MultiExplorer-Office-Sources-<version>.zip` in that folder. Offer it
 beside the corresponding MSI without an additional charge, or include it on offline distribution
@@ -915,7 +943,7 @@ Graphviz diagrams are snapshots; maintained Markdown describes the current imple
 | `%LOCALAPPDATA%\MultiExplorer\Operations\v3` | Request/state JSON and pause/cancel markers                                                |
 | Windows Shell and Registry                   | Folder views, metadata, context menus, file associations, previews and fallback operations |
 | Windows Task Scheduler                       | Optional current-user sign-in launch                                                       |
-| Sparse package identity                      | Optional Start integration and installed activation                                        |
+| Sparse package identity                      | Not registered since 2.0.7; earlier registrations are removed by the installer             |
 | QuickLook named pipe                         | Optional local preview requests to a running QuickLook process                             |
 
 ## Privacy

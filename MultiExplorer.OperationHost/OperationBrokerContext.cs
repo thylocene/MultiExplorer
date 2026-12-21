@@ -11,17 +11,21 @@ internal sealed class OperationBrokerContext : ApplicationContext
     private readonly HashSet<Guid> _reportedFailures = [];
     private readonly OperationProgressForm _progressForm;
     private readonly System.Windows.Forms.Timer _refreshTimer;
-    private readonly bool _exitWhenIdle;
+    private readonly OperationBrokerIdleLifetime _idleLifetime;
+    private readonly OperationBrokerWakeup? _wakeup;
     private readonly OperationBrokerPoller _poller;
     private readonly CancellationTokenSource _pollCancellation = new();
     private Task? _refreshTask;
-    private bool _hasScanned;
+    private bool _refreshAgain;
+    private bool _idleExitPending;
+    private int _wakeQueued;
     private bool _shutdownRequested;
-    private bool _disposed;
+    private volatile bool _disposed;
 
-    internal OperationBrokerContext(bool exitWhenIdle, OperationBrokerPoller? poller = null)
+    internal OperationBrokerContext(bool exitWhenIdle, OperationBrokerPoller? poller = null,
+        TimeSpan? idleTimeout = null, TimeProvider? timeProvider = null)
     {
-        _exitWhenIdle = exitWhenIdle;
+        _idleLifetime = new(idleTimeout ?? (exitWhenIdle ? TimeSpan.Zero : null), timeProvider ?? TimeProvider.System);
         _poller = poller ?? new OperationBrokerPoller();
         _progressForm = new OperationProgressForm();
         _progressForm.CancellationRequested += OnCancellationRequested;
@@ -35,6 +39,33 @@ internal sealed class OperationBrokerContext : ApplicationContext
         _refreshTimer = new System.Windows.Forms.Timer { Interval = 125 };
         _refreshTimer.Tick += OnRefreshTimerTick;
         _refreshTimer.Start();
+        try { _wakeup = new OperationBrokerWakeup(QueueRefresh); }
+        catch (Exception error) when (error is WaitHandleCannotBeOpenedException
+            or UnauthorizedAccessException or IOException)
+        {
+            Debug.WriteLine($"Operation wake-up unavailable; retaining periodic queue discovery: {error.Message}");
+        }
+        _progressForm.BeginInvoke((MethodInvoker)(() => OnRefreshTimerTick(null, EventArgs.Empty)));
+    }
+
+    private void QueueRefresh()
+    {
+        if (_disposed || Interlocked.Exchange(ref _wakeQueued, 1) != 0) return;
+        try
+        {
+            _progressForm.BeginInvoke((MethodInvoker)(() =>
+            {
+                Interlocked.Exchange(ref _wakeQueued, 0);
+                if (_disposed) return;
+                _refreshAgain = true;
+                OnRefreshTimerTick(null, EventArgs.Empty);
+            }));
+        }
+        catch (InvalidOperationException error)
+        {
+            Interlocked.Exchange(ref _wakeQueued, 0);
+            Debug.WriteLine($"Could not post an operation wake-up: {error.Message}");
+        }
     }
 
     private async void OnRefreshTimerTick(object? sender, EventArgs e)
@@ -53,11 +84,43 @@ internal sealed class OperationBrokerContext : ApplicationContext
             return Task.CompletedTask;
         }
         if (_refreshTask is { IsCompleted: false }) return _refreshTask;
-        HashSet<Guid> completedIds = _activeOperations
-            .Where(static operation => operation.Value.Task.IsCompleted)
-            .Select(static operation => operation.Key).ToHashSet();
-        _refreshTask = PollAndPublishAsync(_activeOperations.Keys.ToHashSet(), completedIds, _pollCancellation.Token);
+        _refreshTask = RefreshLoopAsync();
         return _refreshTask;
+    }
+
+    private async Task RefreshLoopAsync()
+    {
+        do
+        {
+            _refreshAgain = false;
+            HashSet<Guid> completedIds = _activeOperations
+                .Where(static operation => operation.Value.Task.IsCompleted)
+                .Select(static operation => operation.Key).ToHashSet();
+            await PollAndPublishAsync(_activeOperations.Keys.ToHashSet(), completedIds, _pollCancellation.Token);
+            if (_idleExitPending && !_disposed)
+            {
+                // Readiness was withdrawn before this final queue check. A
+                // submitter that observed readiness has already published its
+                // request; later submitters have a launcher to take ownership.
+                bool pending;
+                try
+                {
+                    pending = await Task.Run(() => Directory.EnumerateFiles(
+                        FileOperationStore.DirectoryPath, "*.request.json").Any(), _pollCancellation.Token);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    Debug.WriteLine($"Could not confirm the operation queue is idle: {error.Message}");
+                    pending = true;
+                }
+                if (_disposed) return;
+                _idleExitPending = false;
+                if (!pending) { ExitThread(); return; }
+                _idleLifetime.Observe(hasWork: true);
+                _wakeup?.StartAccepting();
+                _refreshAgain = true;
+            }
+        } while (_refreshAgain && !_disposed && !_shutdownRequested);
     }
 
     private async Task PollAndPublishAsync(IReadOnlySet<Guid> activeIds, IReadOnlySet<Guid> completedIds,
@@ -92,7 +155,6 @@ internal sealed class OperationBrokerContext : ApplicationContext
     private void Publish(OperationBrokerSnapshot result, IReadOnlySet<Guid> completedIds)
     {
         if (_disposed || _shutdownRequested) return;
-        _hasScanned = true;
         foreach (FileOperationRequest request in result.NewRequests)
         {
             if (_activeOperations.ContainsKey(request.Id)) continue;
@@ -105,8 +167,13 @@ internal sealed class OperationBrokerContext : ApplicationContext
                 request, ExecuteOperationAsync(request, _progressForm), Stopwatch.GetTimestamp()));
         }
         RefreshProgressWindow(result.States, completedIds);
-        if (_exitWhenIdle && _hasScanned && _activeOperations.Count == 0 && !result.HasPendingRequests)
-            ExitThread();
+        bool hasWork = _activeOperations.Count != 0 || result.HasPendingRequests;
+        _refreshTimer.Interval = hasWork || _wakeup is null ? 125 : 1000;
+        if (_idleLifetime.Observe(hasWork, result.ReleaseRequested))
+        {
+            _wakeup?.StopAccepting();
+            _idleExitPending = true;
+        }
     }
 
     private static async Task ExecuteOperationAsync(
@@ -250,6 +317,7 @@ internal sealed class OperationBrokerContext : ApplicationContext
         if (!_disposed)
         {
             _disposed = true;
+            _wakeup?.Dispose();
             _pollCancellation.Cancel();
             _refreshTimer.Stop();
             _refreshTimer.Dispose();
@@ -259,6 +327,9 @@ internal sealed class OperationBrokerContext : ApplicationContext
             _progressForm.ShutdownRequested -= OnShutdownRequested;
             _progressForm.Dispose();
             _pollCancellation.Dispose();
+            // The marker only asks a running broker to exit. Clearing it here
+            // keeps the queue folder free of state no later submitter needs.
+            FileOperationStore.TryDeleteFile(FileOperationStore.BrokerReleasePath);
         }
 
     }

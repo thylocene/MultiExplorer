@@ -251,7 +251,7 @@ internal sealed partial class ManagedDetailsListView
     /// </summary>
     internal Direct3DScene? BuildDirect3DScene(Rectangle surfaceBounds)
     {
-        if (_navigationFrameLoading && _navigationScene is { } held) return held;
+        if (_navigationPresentation.IsLoadingFrame && _navigationPresentation.HeldScene is { } held) return held;
         if (!IsHandleCreated || Columns.Count == 0
             || Columns.Count != _visibleColumns.Count)
         {
@@ -471,8 +471,8 @@ internal sealed partial class ManagedDetailsListView
                     _renderer.Resize(pixelSize.Width, pixelSize.Height, _owner.DeviceDpi);
                     _renderedPixelSize = pixelSize;
                 }
-                _renderer.Render(scene, _owner._navigationFrameLoading ? null : _owner._navigationScene,
-                    _owner._navigationReveal);
+                _renderer.Render(scene, _owner._navigationPresentation.IsLoadingFrame ? null : _owner._navigationPresentation.HeldScene,
+                    _owner._navigationPresentation.Reveal);
             }
             catch (SharpGen.Runtime.SharpGenException ex)
             {

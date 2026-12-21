@@ -48,57 +48,10 @@ internal static class FileOperationRunner
                     return state;
                 }
             }
-            if (request.Kind == FileOperationKind.Copy)
+            if (request.Kind is FileOperationKind.Copy or FileOperationKind.Move)
             {
-                FileOperationStore.WriteState(state);
-                string? missingDestination = await Task.Run(() => request.GetCopyItems()
-                    .Select(static item => item.Destination).Distinct(StringComparer.OrdinalIgnoreCase)
-                    .FirstOrDefault(static destination => !Directory.Exists(destination)));
-                if (missingDestination is not null)
-                {
-                    stage = "Resolve destination Shell item";
-                    throw new DirectoryNotFoundException($"The destination does not exist: {missingDestination}");
-                }
-                using var cancellation = new CancellationTokenSource();
-                using var timer = new System.Windows.Forms.Timer { Interval = 125 };
-                timer.Tick += (_, _) =>
-                {
-                    if (FileOperationStore.IsCancellationRequested(request.Id)) cancellation.Cancel();
-                };
-                timer.Start();
-                long scanStarted = Stopwatch.GetTimestamp();
-                plan = await CopyPreflight.ScanAsync(request, progress =>
-                {
-                    state.ScannedFiles = progress.Files;
-                    state.ScannedFolders = progress.Folders;
-                    state.Conflicts = progress.Conflicts;
-                    state.CurrentItem = progress.CurrentPath;
-                    state.UpdatedUtc = DateTime.UtcNow;
-                    FileOperationStore.WriteState(state);
-                }, cancellation.Token);
-                state.CopyPreparationMilliseconds = Stopwatch.GetElapsedTime(scanStarted).TotalMilliseconds;
-                cancellation.Token.ThrowIfCancellationRequested();
-                if (FileOperationStore.IsCancellationRequested(request.Id))
-                    throw new OperationCanceledException();
-                if (plan.Conflicts > 0)
-                {
-                    state.Phase = FileOperationPhase.AwaitingDecision;
-                    state.UpdatedUtc = DateTime.UtcNow;
-                    FileOperationStore.WriteState(state);
-                    using (var dialog = new CopyConflictDialog(plan.Conflicts))
-                    {
-                        ShowDecisionDialog(dialog, request, ownerWindow, cancellation.Token);
-                        choice = dialog.Choice;
-                    }
-                    state.ConflictChoice = choice;
-                    if (choice == CopyConflictChoice.ChoosePerFile)
-                    {
-                        using var review = new CopyConflictReviewDialog(plan);
-                        ShowDecisionDialog(review, request, ownerWindow, cancellation.Token);
-                        plan = review.SelectedPlan;
-                    }
-                }
-                timer.Stop();
+                stage = "Check source and destination file conflicts";
+                (plan, choice) = await PrepareTransferAsync(request, state, ownerWindow, value => stage = value);
             }
             if (plan is not null && await Task.Run(() => FastFileOperation.CanExecute(request, plan)))
             {
@@ -133,6 +86,68 @@ internal static class FileOperationRunner
         }
     }
 
+    private static async Task<(CopyPlan? Plan, CopyConflictChoice Choice)> PrepareTransferAsync(
+        FileOperationRequest request, FileOperationState state, IWin32Window? ownerWindow, Action<string> setStage)
+    {
+        CopyPlan? plan;
+        CopyConflictChoice choice = CopyConflictChoice.Ask;
+        using var cancellation = new CancellationTokenSource();
+        using var timer = new System.Windows.Forms.Timer { Interval = 125 };
+        timer.Tick += (_, _) =>
+        {
+            if (FileOperationStore.IsCancellationRequested(request.Id)) cancellation.Cancel();
+        };
+        timer.Start();
+        // Ordinary moves without an existing target must retain their quick
+        // same-volume rename path rather than recursively scanning all contents.
+        if (request.Kind == FileOperationKind.Move
+            && !await MoveConflictPreparation.NeedsReviewAsync(request, cancellation.Token))
+            return (null, choice);
+        FileOperationStore.WriteState(state);
+        string? missingDestination = await Task.Run(() => request.GetCopyItems()
+            .Select(static item => item.Destination).Distinct(StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault(static destination => !Directory.Exists(destination)), cancellation.Token);
+        if (missingDestination is not null)
+        {
+            setStage("Resolve destination Shell item");
+            throw new DirectoryNotFoundException($"The destination does not exist: {missingDestination}");
+        }
+        long scanStarted = Stopwatch.GetTimestamp();
+        plan = await CopyPreflight.ScanAsync(request, progress =>
+        {
+            state.ScannedFiles = progress.Files;
+            state.ScannedFolders = progress.Folders;
+            state.Conflicts = progress.Conflicts;
+            state.CurrentItem = progress.CurrentPath;
+            state.UpdatedUtc = DateTime.UtcNow;
+            FileOperationStore.WriteState(state);
+        }, cancellation.Token);
+        state.CopyPreparationMilliseconds = Stopwatch.GetElapsedTime(scanStarted).TotalMilliseconds;
+        cancellation.Token.ThrowIfCancellationRequested();
+        if (FileOperationStore.IsCancellationRequested(request.Id))
+            throw new OperationCanceledException();
+        if (plan.Conflicts > 0)
+        {
+            state.Phase = FileOperationPhase.AwaitingDecision;
+            state.UpdatedUtc = DateTime.UtcNow;
+            FileOperationStore.WriteState(state);
+            using (var dialog = new CopyConflictDialog(plan.Conflicts, request.Kind))
+            {
+                ShowDecisionDialog(dialog, request, ownerWindow, cancellation.Token);
+                choice = dialog.Choice;
+            }
+            state.ConflictChoice = choice;
+            if (choice == CopyConflictChoice.ChoosePerFile)
+            {
+                using var review = new CopyConflictReviewDialog(plan, request.Kind);
+                ShowDecisionDialog(review, request, ownerWindow, cancellation.Token);
+                plan = review.SelectedPlan;
+            }
+        }
+        timer.Stop();
+        return (plan, choice);
+    }
+
     internal static void ShowDecisionDialog(Form dialog, FileOperationRequest request,
         IWin32Window? ownerWindow, CancellationToken cancellationToken)
     {
@@ -140,21 +155,40 @@ internal static class FileOperationRunner
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
         // Use the live Form owner so WinForms tracks the popup across handle
-        // changes. Match its topmost band before showing either decision dialog.
+        // changes. Both windows stay in the normal window band.
         dialog.TopMost = ownerWindow is Form { TopMost: true };
         // Registration belongs only to this modal window. ShowDialog can destroy
         // its handle on return, so it must be unregistered before the next dialog.
         _ = dialog.Handle;
         using CancellationTokenRegistration registration = cancellationToken.Register(() =>
             dialog.BeginInvoke((MethodInvoker)(() => dialog.Close())));
-        dialog.Shown += (_, _) =>
+        using var windowOrderTimer = new System.Windows.Forms.Timer { Interval = 100 };
+        windowOrderTimer.Tick += (_, _) =>
+        {
+            if (!dialog.IsDisposed && dialog.Visible)
+                OperationWindowOrder.KeepAbove(dialog.Handle,
+                    OperationWindowOrder.FindOwner(request.WindowPlacement));
+        };
+        EventHandler onShown = (_, _) =>
         {
             if (request.WindowPlacement is { } placement
                 && placement.TryCalculateLocation(dialog.Width, dialog.Height, out int x, out int y))
                 dialog.Location = new(x, y);
+            OperationWindowOrder.KeepAbove(dialog.Handle,
+                OperationWindowOrder.FindOwner(request.WindowPlacement));
+            windowOrderTimer.Start();
         };
-        DialogResult result = ownerWindow is null
-            ? dialog.ShowDialog() : dialog.ShowDialog(ownerWindow);
+        dialog.Shown += onShown;
+        DialogResult result;
+        try
+        {
+            result = ownerWindow is null ? dialog.ShowDialog() : dialog.ShowDialog(ownerWindow);
+        }
+        finally
+        {
+            windowOrderTimer.Stop();
+            dialog.Shown -= onShown;
+        }
         cancellationToken.ThrowIfCancellationRequested();
         if (result != DialogResult.OK) throw new OperationCanceledException();
     }

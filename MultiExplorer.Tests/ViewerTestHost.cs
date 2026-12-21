@@ -188,6 +188,11 @@ internal static class ViewerTestHost
         await pipe.ConnectAsync(15000);
         using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 4096, true) { AutoFlush = true };
         using var reader = new StreamReader(pipe, Encoding.UTF8, true, 4096, true);
+        if (mode == "delayed-ready")
+        {
+            await File.WriteAllTextAsync(Path.Combine(state, "startup-entered.txt"), "waiting");
+            while (!File.Exists(Path.Combine(state, "release-startup.txt"))) await Task.Delay(10);
+        }
         await writer.WriteLineAsync("{\"Type\":\"Ready\",\"Plugins\":[]}");
         bool formatError = false;
         while (await reader.ReadLineAsync() is { } line)
@@ -203,6 +208,12 @@ internal static class ViewerTestHost
                 if (mode == "disconnect") { pipe.Dispose(); await Task.Delay(Timeout.Infinite); break; }
             }
             if (type == "Close") break;
+            if (type == "Open" && mode == "hang-open")
+            {
+                await File.WriteAllTextAsync(Path.Combine(state, "entered.txt"), mode);
+                await Task.Delay(Timeout.Infinite);
+                break;
+            }
             if (type == "Open" && mode == "busy-status")
             {
                 string? path = request.RootElement.GetProperty("SourcePath").GetString();

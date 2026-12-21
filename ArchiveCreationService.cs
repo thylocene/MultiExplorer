@@ -10,7 +10,7 @@ internal sealed record ArchiveCreationProgress(string Message, int? Percentage =
 
 internal interface IArchiveCreationService
 {
-    Task CreateAsync(IReadOnlyList<string> sources, string destination, ArchiveCreationOptions options,
+    Task<OperationErrorAggregator?> CreateAsync(IReadOnlyList<string> sources, string destination, ArchiveCreationOptions options,
         bool overwrite, IProgress<ArchiveCreationProgress>? progress, CancellationToken cancellationToken);
 }
 
@@ -24,7 +24,7 @@ internal sealed class ArchiveCreationService(Func<string, string?>? resolveWrite
             .Select(method => new ArchiveCreationOptions(format, method).Extension.Length)).Max();
     private static readonly string WriterExecutable = Path.Combine(AppContext.BaseDirectory, "ThirdParty", "7-Zip", "x64", "7za.exe");
 
-    public async Task CreateAsync(IReadOnlyList<string> sources, string destination,
+    public async Task<OperationErrorAggregator?> CreateAsync(IReadOnlyList<string> sources, string destination,
         ArchiveCreationOptions options, bool overwrite, IProgress<ArchiveCreationProgress>? progress,
         CancellationToken cancellationToken)
     {
@@ -34,7 +34,7 @@ internal sealed class ArchiveCreationService(Func<string, string?>? resolveWrite
         options.Validate();
         string[] selection = sources.ToArray();
         // Enumeration, path validation and final replacement can all touch a network drive.
-        await Task.Run(() => CreateCoreAsync(selection, destination, options, overwrite,
+        return await Task.Run(() => CreateCoreAsync(selection, destination, options, overwrite,
             progress, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
@@ -124,9 +124,30 @@ internal sealed class ArchiveCreationService(Func<string, string?>? resolveWrite
             FileShare.None, bufferSize: 1, FileOptions.DeleteOnClose);
     }
 
-    private async Task CreateCoreAsync(string[] sources, string destination,
+    private async Task<OperationErrorAggregator?> CreateCoreAsync(string[] sources, string destination,
         ArchiveCreationOptions options, bool overwrite, IProgress<ArchiveCreationProgress>? progress,
         CancellationToken cancellationToken)
+    {
+        var errorAggregator = new OperationErrorAggregator("Archive creation");
+        try
+        {
+            await CreateCoreAsyncImpl(sources, destination, options, overwrite, progress, cancellationToken, errorAggregator);
+        }
+        finally
+        {
+            if (errorAggregator.HasErrors)
+            {
+                // Don't log via AppLog.Warn - let caller decide how to present errors
+                // AppLog.Warn would fire MessageLogged event and show in status bar
+                AppLog.Debug(null, "Create archive", errorAggregator.GetDetailsForLog());
+            }
+        }
+        return errorAggregator.HasErrors ? errorAggregator : null;
+    }
+
+    private async Task CreateCoreAsyncImpl(string[] sources, string destination,
+        ArchiveCreationOptions options, bool overwrite, IProgress<ArchiveCreationProgress>? progress,
+        CancellationToken cancellationToken, OperationErrorAggregator errorAggregator)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!Path.IsPathFullyQualified(destination))
@@ -145,8 +166,11 @@ internal sealed class ArchiveCreationService(Func<string, string?>? resolveWrite
         if (roots.Contains(destination, StringComparer.OrdinalIgnoreCase))
             throw new IOException("The destination archive cannot replace one of the selected files.");
         string workingDirectory = FindCommonParent(roots);
-        List<string> entries = CollectEntries(roots, workingDirectory, destination, cancellationToken);
+        List<string> entries = CollectEntries(roots, workingDirectory, destination, cancellationToken, errorAggregator);
         cancellationToken.ThrowIfCancellationRequested();
+        // An incomplete selection must never become a successful replacement,
+        // including TAR, whose writer only sees the entries collected here.
+        if (errorAggregator.HasErrors) return;
         // Create all missing ancestors only after validating the selection.
         // This runs on the worker thread, including for network destinations.
         Directory.CreateDirectory(parent);
@@ -160,75 +184,84 @@ internal sealed class ArchiveCreationService(Func<string, string?>? resolveWrite
         {
             progress?.Report(new($"Compressing {entries.Count:N0} files and folders…"));
             cancellationToken.ThrowIfCancellationRequested();
-            if (options.Format != ArchiveCreationFormat.Tar)
+            try
             {
-                string? processDirectory = _resolveWriterDirectory(workingDirectory);
-                bool fullPaths = processDirectory is null;
-                await File.WriteAllLinesAsync(listPath,
-                    roots.Select(path => fullPaths ? path : Path.GetRelativePath(workingDirectory, path)),
-                    new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
-                var arguments = new List<string>
+                if (options.Format != ArchiveCreationFormat.Tar)
                 {
-                    "a", options.Format == ArchiveCreationFormat.Zip ? "-tzip" : "-t7z",
-                    "-mx=" + (options.Method == ArchiveCompressionMethod.Store ? "0" : options.Level.ToString(CultureInfo.InvariantCulture)),
-                    (options.Format == ArchiveCreationFormat.Zip ? "-mm=" : "-m0=") + (options.Method switch
+                    string? processDirectory = _resolveWriterDirectory(workingDirectory);
+                    bool fullPaths = processDirectory is null;
+                    await File.WriteAllLinesAsync(listPath,
+                        roots.Select(path => fullPaths ? path : Path.GetRelativePath(workingDirectory, path)),
+                        new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
+                    var arguments = new List<string>
                     {
-                        ArchiveCompressionMethod.Store => "Copy",
-                        ArchiveCompressionMethod.LZMA1 => "LZMA",
-                        _ => options.Method.ToString(),
-                    }),
-                    "-scsUTF-8", "-sccUTF-8", "-spd", "-r-", "-snl", "-y", "-bb1", "-bso1", "-bse2", "-bsp1",
-                };
-                // SharpCompress's solid Deflate reader can misalign consecutive
-                // entries. Independent streams retain compatibility with browsing.
-                if (options.Format == ArchiveCreationFormat.SevenZip && options.Method == ArchiveCompressionMethod.Deflate)
-                    arguments.Add("-ms=off");
-                if (fullPaths) arguments.Add("-spf2");
-                // Literal path matching (-spd), including leading '-' and '@'
-                // filenames in the UTF-8 list. No command shell is involved.
-                foreach (string excluded in new[] { destination, temporary, listPath })
-                {
-                    string relative = Path.GetRelativePath(workingDirectory, excluded);
-                    if (!Path.IsPathFullyQualified(relative) && relative != ".."
-                        && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                        arguments.Add("-x!" + (fullPaths ? GetVolumeRelativePath(excluded) : relative));
-                }
-                arguments.Add(temporary);
-                arguments.Add("@" + listPath);
-                await RunWriterAsync(arguments, processDirectory ?? Environment.SystemDirectory,
-                    null, null, cancellationToken, progress).ConfigureAwait(false);
-                if (fullPaths)
-                    await RestoreRelativeArchivePathsAsync(roots, workingDirectory, temporary, listPath,
-                        cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                await using var archiveOutput = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
-                    FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                if (options.Method == ArchiveCompressionMethod.None)
-                    await WriteTarAsync(archiveOutput, workingDirectory, entries, progress, cancellationToken).ConfigureAwait(false);
-                else if (options.Method == ArchiveCompressionMethod.Zstandard)
-                {
-                    int level = new[] { 1, 2, 3, 5, 7, 10, 13, 16, 19 }[options.Level - 1];
-                    await using var compressed = new SharpCompress.Compressors.ZStandard.CompressionStream(
-                        archiveOutput, level, leaveOpen: true);
-                    await WriteTarAsync(compressed, workingDirectory, entries, progress, cancellationToken).ConfigureAwait(false);
+                        "a", options.Format == ArchiveCreationFormat.Zip ? "-tzip" : "-t7z",
+                        "-mx=" + (options.Method == ArchiveCompressionMethod.Store ? "0" : options.Level.ToString(CultureInfo.InvariantCulture)),
+                        (options.Format == ArchiveCreationFormat.Zip ? "-mm=" : "-m0=") + (options.Method switch
+                        {
+                            ArchiveCompressionMethod.Store => "Copy",
+                            ArchiveCompressionMethod.LZMA1 => "LZMA",
+                            _ => options.Method.ToString(),
+                        }),
+                        "-scsUTF-8", "-sccUTF-8", "-spd", "-r-", "-snl", "-y", "-bb1", "-bso1", "-bse2", "-bsp1",
+                    };
+                    // SharpCompress's solid Deflate reader can misalign consecutive
+                    // entries. Independent streams retain compatibility with browsing.
+                    if (options.Format == ArchiveCreationFormat.SevenZip && options.Method == ArchiveCompressionMethod.Deflate)
+                        arguments.Add("-ms=off");
+                    if (fullPaths) arguments.Add("-spf2");
+                    // Literal path matching (-spd), including leading '-' and '@'
+                    // filenames in the UTF-8 list. No command shell is involved.
+                    foreach (string excluded in new[] { destination, temporary, listPath })
+                    {
+                        string relative = Path.GetRelativePath(workingDirectory, excluded);
+                        if (!Path.IsPathFullyQualified(relative) && relative != ".."
+                            && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                            arguments.Add("-x!" + (fullPaths ? GetVolumeRelativePath(excluded) : relative));
+                    }
+                    arguments.Add(temporary);
+                    arguments.Add("@" + listPath);
+                    await RunWriterAsync(arguments, processDirectory ?? Environment.SystemDirectory,
+                        null, null, cancellationToken, progress).ConfigureAwait(false);
+                    if (fullPaths)
+                        await RestoreRelativeArchivePathsAsync(roots, workingDirectory, temporary, listPath,
+                            cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
-                    string filter = options.Method switch
+                    await using var archiveOutput = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
+                        FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                    if (options.Method == ArchiveCompressionMethod.None)
+                        await WriteTarAsync(archiveOutput, workingDirectory, entries, progress, cancellationToken).ConfigureAwait(false);
+                    else if (options.Method == ArchiveCompressionMethod.Zstandard)
                     {
-                        ArchiveCompressionMethod.BZip2 => "bzip2",
-                        ArchiveCompressionMethod.Gzip => "gzip",
-                        _ => "xz",
-                    };
-                    string[] arguments = ["a", "-t" + filter, "-mx=" + options.Level.ToString(CultureInfo.InvariantCulture),
-                        "-siarchive.tar", "-so", "-bd", "-bso2", "-bse2", "-bsp0", temporary + "." + filter];
-                    await RunWriterAsync(arguments, Environment.SystemDirectory,
-                        stream => WriteTarAsync(stream, workingDirectory, entries, progress, cancellationToken),
-                        archiveOutput, cancellationToken).ConfigureAwait(false);
+                        int level = new[] { 1, 2, 3, 5, 7, 10, 13, 16, 19 }[options.Level - 1];
+                        await using var compressed = new SharpCompress.Compressors.ZStandard.CompressionStream(
+                            archiveOutput, level, leaveOpen: true);
+                        await WriteTarAsync(compressed, workingDirectory, entries, progress, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        string filter = options.Method switch
+                        {
+                            ArchiveCompressionMethod.BZip2 => "bzip2",
+                            ArchiveCompressionMethod.Gzip => "gzip",
+                            _ => "xz",
+                        };
+                        string[] arguments = ["a", "-t" + filter, "-mx=" + options.Level.ToString(CultureInfo.InvariantCulture),
+                            "-siarchive.tar", "-so", "-bd", "-bso2", "-bse2", "-bsp0", temporary + "." + filter];
+                        await RunWriterAsync(arguments, Environment.SystemDirectory,
+                            stream => WriteTarAsync(stream, workingDirectory, entries, progress, cancellationToken),
+                            archiveOutput, cancellationToken).ConfigureAwait(false);
+                    }
+                    await archiveOutput.FlushAsync(cancellationToken).ConfigureAwait(false);
                 }
-                await archiveOutput.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (IOException ex)
+            {
+                // Archive creation failed - add to error aggregator instead of throwing
+                errorAggregator.AddError("(archive writer)", ex.Message);
+                return;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -433,7 +466,7 @@ internal sealed class ArchiveCreationService(Func<string, string?>? resolveWrite
         return parent;
     }
 
-    private static List<string> CollectEntries(string[] roots, string parent, string destination, CancellationToken cancellationToken)
+    private static List<string> CollectEntries(string[] roots, string parent, string destination, CancellationToken cancellationToken, OperationErrorAggregator? errorAggregator = null)
     {
         var result = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -442,16 +475,23 @@ internal sealed class ArchiveCreationService(Func<string, string?>? resolveWrite
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (path.Equals(destination, StringComparison.OrdinalIgnoreCase) || !seen.Add(path)) continue;
-            FileAttributes attributes = File.GetAttributes(path);
-            result.Add(Path.GetRelativePath(parent, path).Replace('\\', '/'));
-            // Preserve links without following them outside the selection or
-            // recursing through junction cycles. Empty folders get entries too.
-            if ((attributes & FileAttributes.Directory) == 0) continue;
-            if ((attributes & FileAttributes.ReparsePoint) != 0 && new DirectoryInfo(path).LinkTarget is not null) continue;
-            foreach (string child in Directory.EnumerateFileSystemEntries(path))
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                pending.Push(child);
+                FileAttributes attributes = File.GetAttributes(path);
+                result.Add(Path.GetRelativePath(parent, path).Replace('\\', '/'));
+                // Preserve links without following them outside the selection or
+                // recursing through junction cycles. Empty folders get entries too.
+                if ((attributes & FileAttributes.Directory) == 0) continue;
+                if ((attributes & FileAttributes.ReparsePoint) != 0 && new DirectoryInfo(path).LinkTarget is not null) continue;
+                foreach (string child in Directory.EnumerateFileSystemEntries(path))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    pending.Push(child);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                errorAggregator?.AddError(path, ex.Message);
             }
         }
         return result;

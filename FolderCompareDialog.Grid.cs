@@ -52,7 +52,7 @@ internal sealed partial class FolderCompareDialog
 
     private sealed class ActionComboBoxEditingControl : DataGridViewComboBoxEditingControl
     {
-        public ActionComboBoxEditingControl() { }
+        public ActionComboBoxEditingControl() => ChoiceControlTheme.ApplyTo(this);
 
         protected override void OnHandleCreated(EventArgs e)
         {

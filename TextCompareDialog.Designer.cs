@@ -17,8 +17,8 @@ internal sealed partial class TextCompareDialog
     private Label lblRightPath = null!;
     private Label lblStatus = null!;
     private Label lblHint = null!;
-    private DataGridView dgvLeft = null!;
-    private DataGridView dgvRight = null!;
+    private ComparisonGrid dgvLeft = null!;
+    private ComparisonGrid dgvRight = null!;
     private ComboBox cmbDestination = null!;
     private Label lblDestination = null!;
     private RoundedButton btnPreviousPage = null!;
@@ -57,7 +57,7 @@ internal sealed partial class TextCompareDialog
     private void InitializeComponent()
     {
         components = new Container();
-        tipPaths = new ToolTip(components);
+        tipPaths = new ThemedToolTip(components);
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -148,9 +148,9 @@ internal sealed partial class TextCompareDialog
         lblLeftPath = new Label { Name = "lblLeftPath", Text = "Left", Dock = DockStyle.Fill, AutoEllipsis = true, Height = 42, TextAlign = ContentAlignment.MiddleLeft };
         lblRightPath = new Label { Name = "lblRightPath", Text = "Right", Dock = DockStyle.Fill, AutoEllipsis = true, Height = 42, TextAlign = ContentAlignment.MiddleLeft };
         _codeFont = new Font("Consolas", 10F, FontStyle.Regular, GraphicsUnit.Point);
-        dgvLeft = new DataGridView { Name = "dgvLeft" };
-        dgvRight = new DataGridView { Name = "dgvRight" };
-        foreach (DataGridView grid in new[] { dgvLeft, dgvRight })
+        dgvLeft = new ComparisonGrid { Name = "dgvLeft" };
+        dgvRight = new ComparisonGrid { Name = "dgvRight" };
+        foreach (ComparisonGrid grid in new[] { dgvLeft, dgvRight })
         {
             grid.Dock = DockStyle.Fill;
             grid.Font = _codeFont;
@@ -226,5 +226,37 @@ internal sealed partial class TextCompareDialog
         FormClosing += new FormClosingEventHandler(dialog_FormClosing);
         KeyDown += new KeyEventHandler(dialog_KeyDown);
         ResumeLayout(false);
+    }
+
+    private sealed class ComparisonGrid : DataGridView
+    {
+        private readonly DarkGridScrollBar[] _scrollBarThemes;
+
+        internal ComparisonGrid()
+        {
+            DoubleBuffered = true;
+            _scrollBarThemes = [new(VerticalScrollBar), new(HorizontalScrollBar)];
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (ThemeManager.IsDark && !SystemInformation.HighContrast
+                && VerticalScrollBar.Visible && HorizontalScrollBar.Visible)
+            {
+                using var background = new SolidBrush(ThemeManager.Surface);
+                e.Graphics.FillRectangle(background, new Rectangle(
+                    VerticalScrollBar.Left, HorizontalScrollBar.Top,
+                    VerticalScrollBar.Width, HorizontalScrollBar.Height));
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                foreach (DarkGridScrollBar theme in _scrollBarThemes)
+                    theme.Dispose();
+            base.Dispose(disposing);
+        }
     }
 }

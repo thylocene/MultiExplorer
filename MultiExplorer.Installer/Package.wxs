@@ -194,11 +194,19 @@
           <Component Id="MainExe" Guid="{802E9B3B-9AAA-41A8-AF21-CB895645D4C1}">
             <File Id="MultiExplorerExe"
                   Source="$(var.PublishDir)MultiExplorer.exe" />
-            <File Id="IdentityPackageFile"
-                  Source="$(var.PublishDir)MultiExplorer.Identity.msix" />
+            <!-- Kept so install and uninstall can remove a Start-menu identity
+                 registration left by an earlier version (see RemoveIdentityPackage). -->
             <File Id="IdentityManagementScript"
                   Source="$(var.SourceDir)MultiExplorer.Identity\Manage-IdentityPackage.ps1"
                   Name="Manage-IdentityPackage.ps1" />
+            <!-- Versions up to 2.0.6 installed this sparse identity package in the
+                 same component. Windows no longer registers it unsigned for a
+                 per-user install, and overwriting it could fail during upgrade
+                 (error 1304, then 2349). Delete the stale copy explicitly, since a
+                 major upgrade keeps this component and would otherwise leave it. -->
+            <RemoveFile Id="RemoveLegacyIdentityPackage"
+                        Name="MultiExplorer.Identity.msix"
+                        On="install" />
             <File Id="LicenseFile"
                   Source="$(var.SourceDir)LICENSE.txt"
                   Name="LICENSE.txt" />
@@ -276,36 +284,30 @@
     </Feature>
 
     <!--
-      Register a sparse package identity for the otherwise normal Win32 install.
-      The package contains only the manifest and visual assets; all application
-      files stay in INSTALLFOLDER and continue to be serviced by this MSI.
-      AllowUnsigned is supported by the package's special unsigned publisher ID
-      and avoids adding a private development certificate to the user's trust store.
+      MultiExplorer no longer registers a sparse package identity. Windows now
+      refuses to register the unsigned identity package per user
+      (0x80073D2B: an unsigned package cannot include Executable activations),
+      and the application runs normally without it.
+
+      Remove any registration left by an earlier version, both on install
+      (including upgrades) and on uninstall, so no stale identity keeps pointing
+      at INSTALLFOLDER. The script ships for this purpose only.
 
       These actions must be deferred. During immediate execution, InstallFiles has
-      only queued its work, so the management script and identity package do not
-      exist at their target paths yet. The matching property names pass each
-      command line to its deferred action through CustomActionData.
-
-      Package identity is an optional enhancement used by Pin to Start. AppX can
-      be unavailable because of the Windows version, service state, or enterprise
-      policy, so registration and cleanup failures must not roll back installation
-      or prevent uninstallation. WixQuietExec still writes failures to an MSI log.
-
-      The Install action is a clean re-registration: the script removes any
-      existing MultiExplorer.Identity registration before adding, because
-      Add-AppxPackage refuses to reinstall a registered package of the same
-      identity version (0x80073CFB). Without the remove-first step, a repair or
-      same-version upgrade silently left the old registration in place while the
-      binaries were replaced, and Windows kept showing its "select Repair" error.
+      only queued its work, so the management script does not exist at its target
+      path yet. The matching property names pass each command line to its deferred
+      action through CustomActionData. AppX can be unavailable because of the
+      Windows version, service state, or enterprise policy, so cleanup failures
+      must not roll back installation or prevent uninstallation. WixQuietExec still
+      writes failures to an MSI log.
     -->
-    <CustomAction Id="SetRegisterIdentityCommand"
-                  Property="RegisterIdentityPackage"
-                  Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#IdentityManagementScript]&quot; -Action Install -PackagePath &quot;[#IdentityPackageFile]&quot; -ExternalLocation &quot;[INSTALLFOLDER].&quot;" />
+    <CustomAction Id="SetClearLegacyIdentityCommand"
+                  Property="ClearLegacyIdentityPackage"
+                  Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#IdentityManagementScript]&quot; -Action Remove" />
     <CustomAction Id="SetRemoveIdentityCommand"
                   Property="RemoveIdentityPackage"
                   Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#IdentityManagementScript]&quot; -Action Remove" />
-    <CustomAction Id="RegisterIdentityPackage"
+    <CustomAction Id="ClearLegacyIdentityPackage"
                   BinaryRef="Wix4UtilCA_X86"
                   DllEntry="WixQuietExec"
                   Execute="deferred"
@@ -343,11 +345,11 @@
       <Custom Action="RemoveIdentityPackage"
               Before="RemoveFiles"
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
-      <Custom Action="SetRegisterIdentityCommand"
+      <Custom Action="SetClearLegacyIdentityCommand"
               After="InstallFiles"
               Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="RegisterIdentityPackage"
-              After="SetRegisterIdentityCommand"
+      <Custom Action="ClearLegacyIdentityPackage"
+              After="SetClearLegacyIdentityCommand"
               Condition="NOT REMOVE~=&quot;ALL&quot;" />
     </InstallExecuteSequence>
 
@@ -396,15 +398,29 @@
       <ProgressText Action="DuplicateFiles" Message="Copying files..."
                     Template="Copying file: [1]   Folder: [9]" />
       <ProgressText Action="RemoveExistingProducts" Message="Removing the previous version..." />
+      <ProgressText Action="CostInitialize" Message="Preparing to check the installed files..." />
+      <ProgressText Action="FileCost" Message="Checking file sizes and available space..." />
+      <ProgressText Action="CostFinalize" Message="Completing the disk-space and installation checks..." />
       <ProgressText Action="InstallValidate" Message="Checking the installation..." />
       <ProgressText Action="InstallInitialize" Message="Preparing installation changes..." />
+      <ProgressText Action="ProcessComponents" Message="Preparing application components..." />
+      <ProgressText Action="InstallExecute" Message="Applying the installation changes..." />
       <ProgressText Action="InstallFinalize" Message="Finishing installation changes..." />
       <ProgressText Action="WriteRegistryValues" Message="Updating Windows registration..." />
       <ProgressText Action="RemoveRegistryValues" Message="Removing Windows registration..." />
       <ProgressText Action="CreateShortcuts" Message="Creating shortcuts..." />
       <ProgressText Action="RemoveShortcuts" Message="Removing shortcuts..." />
       <ProgressText Action="RegisterProduct" Message="Registering the installed application..." />
+      <ProgressText Action="RegisterUser" Message="Completing registration for your Windows account..." />
+      <ProgressText Action="PublishFeatures" Message="Registering installed application features..." />
+      <ProgressText Action="UnpublishFeatures" Message="Removing the previous feature registration..." />
       <ProgressText Action="PublishProduct" Message="Updating installed application information..." />
+      <ProgressText Action="CreateFolders" Message="Creating application folders..."
+                    Template="Creating folder: [1]" />
+      <ProgressText Action="RemoveFolders" Message="Removing unused application folders..."
+                    Template="Removing folder: [1]" />
+      <ProgressText Action="Wix4RemoveFoldersEx_X86" Message="Checking folders from the previous installation..." />
+      <ProgressText Action="Wix4CheckRebootRequired_X86" Message="Checking whether Windows needs to restart..." />
       <!--
         Windows Installer leaves the previous action description on ProgressDlg
         when a custom action has no ActionText row. Give the actions that can take
@@ -415,8 +431,8 @@
                     Message="Closing MultiExplorer and background file operations..." />
       <ProgressText Action="Wix4CloseApplicationsDeferred_X86"
                     Message="Finishing shutdown of MultiExplorer background processes..." />
-      <ProgressText Action="RegisterIdentityPackage"
-                    Message="Registering MultiExplorer with Windows..." />
+      <ProgressText Action="ClearLegacyIdentityPackage"
+                    Message="Removing the earlier MultiExplorer registration from Windows..." />
       <ProgressText Action="RemoveIdentityPackage"
                     Message="Removing MultiExplorer registration from Windows..." />
       <ProgressText Action="RemoveStartupTask"
@@ -448,20 +464,13 @@
         <Control Id="Bitmap"
                  Type="Bitmap"
                  X="0" Y="0" Width="370" Height="234"
-                 Disabled="yes"
+                 TabSkip="no"
                  Text="WixUI_Bmp_Dialog" />
         <Control Id="Back"
                  Type="PushButton"
                  X="180" Y="243" Width="56" Height="17"
                  Disabled="yes"
                  Text="&amp;Back" />
-        <Control Id="OptionalCheckBox"
-                 Type="CheckBox"
-                 X="135" Y="190" Width="220" Height="40"
-                 Property="WIXUI_EXITDIALOGOPTIONALCHECKBOX"
-                 CheckBoxValue="1"
-                 Text="[WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT]"
-                 HideCondition="NOT WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT OR REMOVE~=&quot;ALL&quot;" />
         <Control Id="Description"
                  Type="Text"
                  X="135" Y="70" Width="220" Height="40"
@@ -485,6 +494,16 @@
                  NoPrefix="yes"
                  Text="[WIXUI_EXITDIALOGOPTIONALTEXT]"
                  ShowCondition="WIXUI_EXITDIALOGOPTIONALTEXT AND NOT Installed" />
+        <!-- Keep the background in the control chain before the launch choice.
+             A tab-skipped bitmap is created after the checkbox and can paint
+             over it until the user moves the mouse or Windows repaints it. -->
+        <Control Id="OptionalCheckBox"
+                 Type="CheckBox"
+                 X="135" Y="190" Width="220" Height="40"
+                 Property="WIXUI_EXITDIALOGOPTIONALCHECKBOX"
+                 CheckBoxValue="1"
+                 Text="[WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT]"
+                 HideCondition="NOT WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT OR REMOVE~=&quot;ALL&quot;" />
       </Dialog>
 
       <Dialog Id="ReleaseNotesDlg"

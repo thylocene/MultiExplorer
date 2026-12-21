@@ -4,6 +4,58 @@ namespace MultiExplorer.Tests;
 public sealed class CommandBarOverflowThemeTests
 {
     [Theory]
+    [InlineData(ApplicationTheme.Light, 1F)]
+    [InlineData(ApplicationTheme.Light, 1.5F)]
+    [InlineData(ApplicationTheme.Light, 2F)]
+    [InlineData(ApplicationTheme.Light, 2.5F)]
+    [InlineData(ApplicationTheme.Dark, 1F)]
+    [InlineData(ApplicationTheme.Dark, 1.5F)]
+    [InlineData(ApplicationTheme.Dark, 2F)]
+    [InlineData(ApplicationTheme.Dark, 2.5F)]
+    public Task ApplicationMenuHasAnEllipsisAndSolidFill(ApplicationTheme theme, float scale) =>
+        PanelInitialLoadingTests.RunOnStaAsync(owner =>
+        {
+            ApplicationTheme previous = ThemeManager.Current;
+            try
+            {
+                ThemeManager.SetCurrent(theme);
+                using var bar = new CommandBar { Width = (int)(1400 * scale) };
+                owner.Controls.Add(bar);
+                bar.Scale(new SizeF(scale, scale));
+                bar.ApplyTheme();
+                bar.PerformLayout();
+                ToolStripButton menu = bar.Items.OfType<ToolStripButton>()
+                    .Single(item => item.Name == "btnApplicationMenu");
+                Assert.Equal("…  ▾", menu.Text);
+                Assert.Equal(ToolStripItemOverflow.Never, menu.Overflow);
+                Assert.True(menu.Available);
+                int textWidth = TextRenderer.MeasureText(menu.Text, menu.Font).Width;
+                Assert.True(menu.Width >= textWidth + menu.Padding.Horizontal,
+                    $"Menu width {menu.Width} must fit text width {textWidth} and padding {menu.Padding.Horizontal} at scale {scale}.");
+                using var image = new Bitmap(menu.Width, menu.Height);
+                using (Graphics graphics = Graphics.FromImage(image))
+                {
+                    graphics.Clear(bar.BackColor);
+                    bar.Renderer.DrawButtonBackground(new ToolStripItemRenderEventArgs(graphics, menu));
+                }
+                Color expectedFill = SystemInformation.HighContrast ? SystemColors.ButtonFace
+                    : theme == ApplicationTheme.Dark ? Color.FromArgb(0x27, 0x2D, 0x36) : Color.FromArgb(0xCB, 0xDF, 0xF2);
+                Assert.Equal(expectedFill.ToArgb(), image.GetPixel(image.Width / 2, image.Height / 2).ToArgb());
+                if (Environment.GetEnvironmentVariable("MULTIEXPLORER_UI_CAPTURE_DIR") is { Length: > 0 } directory)
+                {
+                    Directory.CreateDirectory(directory);
+                    using var capture = new Bitmap(bar.Width, bar.Height);
+                    bar.DrawToBitmap(capture, bar.ClientRectangle);
+                    capture.Save(Path.Combine(directory, $"application-menu-{theme}-{(int)(scale * 100)}.png"));
+                }
+                bar.ShowApplicationMenu = false;
+                Assert.False(menu.Available);
+            }
+            finally { ThemeManager.SetCurrent(previous); }
+            return Task.CompletedTask;
+        });
+
+    [Theory]
     [InlineData(ApplicationTheme.Light)]
     [InlineData(ApplicationTheme.Dark)]
     public Task ToolbarBackground_IsContinuousUntilAnIconIsHovered(ApplicationTheme theme) =>

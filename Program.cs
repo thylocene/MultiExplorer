@@ -62,8 +62,8 @@ static class Program
         // Single-instance guard: if another instance is already running, signal it to
         // show its window and then exit immediately. A Windows sign-in launch is
         // intentionally silent if the application is already running.
-        using var mutex = new Mutex(true, SingleInstanceMutexName, out bool ownsMutex);
-        if (!ownsMutex)
+        using var mutex = new Mutex(false, SingleInstanceMutexName);
+        if (!TryAcquireMainWindowMutex(mutex))
         {
             if (activationPath is not null)
                 ActivationRequestStore.TryWriteFolder(activationPath);
@@ -73,14 +73,53 @@ static class Program
             return;
         }
 
-        RunUi(startedWithWindows, activationPath);
+        bool mainWindowOwnsMutex = true;
+        void ReleaseMainWindowMutex()
+        {
+            if (!mainWindowOwnsMutex) return;
+            mutex.ReleaseMutex();
+            mainWindowOwnsMutex = false;
+        }
+        // A running application keeps its operation broker resident so repeated
+        // operations reuse one host. Its exit withdraws that reservation.
+        SetBrokerReservation(reserved: true);
+        try { RunUi(startedWithWindows, activationPath, ReleaseMainWindowMutex); }
+        finally
+        {
+            ReleaseMainWindowMutex();
+            SetBrokerReservation(reserved: false);
+        }
+    }
+
+    private static void SetBrokerReservation(bool reserved)
+    {
+        try
+        {
+            if (reserved) FileOperationStore.CancelBrokerRelease();
+            else FileOperationStore.RequestBrokerRelease();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Debug(ex, nameof(SetBrokerReservation), reserved
+                ? "Could not keep the operation host resident."
+                : "Could not ask the operation host to exit; it will close after its reuse window.");
+        }
+    }
+
+    internal static bool TryAcquireMainWindowMutex(Mutex mutex)
+    {
+        ArgumentNullException.ThrowIfNull(mutex);
+        // A background compression process can retain the named object after
+        // releasing ownership. Object creation does not tell us who owns it.
+        try { return mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { return true; }
     }
 
     // The preliminary installed process normally exits after package activation.
     // Keeping WinForms in a separate non-inline method avoids loading its UI
     // dependency graph in that process and on other early-exit launch paths.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunUi(bool startedWithWindows, string? activationPath)
+    private static void RunUi(bool startedWithWindows, string? activationPath, Action mainWindowClosed)
     {
         // Must be called before any window is created.
         // ApplicationHighDpiMode in the csproj generates a manifest entry but
@@ -95,6 +134,7 @@ static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         using var form = new MainForm(settings, startedWithWindows,
             activationPath);
+        form.FormClosed += (_, _) => mainWindowClosed();
         using var context = new ViewerApplicationContext(form);
         using var scrolling = new SmoothWheelMessageFilter();
         Application.Run(context);

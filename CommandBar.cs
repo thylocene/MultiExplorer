@@ -71,7 +71,6 @@ public sealed partial class CommandBar : KeyboardToolStrip
     private const char GlyphCheckbox  = (char)0xE73A;
     private const char GlyphFileExt   = (char)0xE8AC;
     private const char GlyphHidden    = (char)0xED1A;
-    private const char GlyphQuickLook = (char)0xE71E;
 
     // Avoid enumerating every installed font during cold start. Windows 11 ships
     // Segoe Fluent Icons, while supported Windows 10 versions ship Segoe MDL2
@@ -224,7 +223,7 @@ public sealed partial class CommandBar : KeyboardToolStrip
         IconBtn(GlyphTaskManager, "Task Manager", Cmd.TaskManager);
         IconBtn(GlyphWindowsSettings, "Windows Settings", Cmd.WindowsSettings);
 
-        _more = new ToolStripButton("…  ▾")
+        _more = new ToolStripButton()
         {
             AccessibleName    = "More commands",
             ToolTipText       = "More commands",
@@ -271,6 +270,16 @@ public sealed partial class CommandBar : KeyboardToolStrip
     {
         _miLightTheme.Checked = theme == ApplicationTheme.Light;
         _miDarkTheme.Checked  = theme == ApplicationTheme.Dark;
+    }
+
+    internal bool ShowApplicationMenu
+    {
+        get => _more.Available;
+        set
+        {
+            _more.Available = value;
+            sepMoreMenu.Available = value;
+        }
     }
 
     public void SetStartWithWindowsChecked(bool enabled) =>
@@ -348,7 +357,8 @@ public sealed partial class CommandBar : KeyboardToolStrip
         ImageScalingSize = new Size(_iconPx, _iconPx);
         _viewMenu.ImageScalingSize = new Size(_iconPx, _iconPx);
         _showMenu.ImageScalingSize = new Size(_iconPx, _iconPx);
-        _more.Width  = LogicalToDeviceUnits(66);
+        _more.Width = Math.Max(LogicalToDeviceUnits(66),
+            TextRenderer.MeasureText(_more.Text, _more.Font).Width + LogicalToDeviceUnits(24));
         _more.Height = LogicalToDeviceUnits(38);
         ConfigureOverflowButton();
 
@@ -483,19 +493,6 @@ public sealed partial class CommandBar : KeyboardToolStrip
         item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
         _commands.Add(item, cmd);
         _glyphItems.Add((item, glyph));
-        parent.DropDownItems.Add(item);
-        return item;
-    }
-
-    private ToolStripMenuItem DropCheckItem(ToolStripDropDownItem parent, string text, Cmd cmd)
-    {
-        var item = new ToolStripMenuItem(text)
-        {
-            Font         = Font,
-            CheckOnClick = false,
-        };
-        item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
-        _commands.Add(item, cmd);
         parent.DropDownItems.Add(item);
         return item;
     }

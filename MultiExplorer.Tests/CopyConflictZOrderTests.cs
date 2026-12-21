@@ -9,6 +9,100 @@ namespace MultiExplorer.Tests;
 public sealed class CopyConflictZOrderTests
 {
     [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    public Task ReplacementPromptStaysAboveMainWindowOnAnotherUiThread(int progressState, bool perFileReview) =>
+        PanelInitialLoadingTests.RunOnStaAsync(async main =>
+        {
+            IntPtr mainWindow = main.Handle;
+            await PanelInitialLoadingTests.RunOnStaAsync(dispatcher =>
+            {
+                using var progress = new Host.OperationProgressForm { Location = new(-30000, -30000) };
+                var placement = new Host.OperationWindowPlacement
+                {
+                    OwnerWindowHandle = mainWindow.ToInt64(), OwnerProcessId = Environment.ProcessId,
+                };
+                var state = new Host.FileOperationState
+                {
+                    Id = Guid.NewGuid(), Status = Host.FileOperationStatus.Running,
+                    Kind = Host.FileOperationKind.Copy, Phase = Host.FileOperationPhase.AwaitingDecision,
+                    CreatedUtc = DateTime.UtcNow, Conflicts = 4,
+                };
+                if (progressState > 0) progress.UpdateOperations([state], placement);
+                if (progressState == 2) progress.WindowState = FormWindowState.Minimized;
+                using Form dialog = perFileReview
+                    ? new CopyConflictReviewDialog(CopyConflictReviewTests.MakePlan(4))
+                    : new CopyConflictDialog(4);
+                using var unrelated = new Form
+                {
+                    Location = new(-30000, -30000), StartPosition = FormStartPosition.Manual,
+                    ShowInTaskbar = false,
+                };
+                Exception? failure = null;
+                int refreshes = 0;
+                using var timer = new System.Windows.Forms.Timer { Interval = 175 };
+                timer.Tick += (_, _) =>
+                {
+                    if (!dialog.Visible) return;
+                    try
+                    {
+                        refreshes++;
+                        progress.UpdateOperations([state], placement);
+                        Assert.Same(progress, dialog.Owner);
+                        Assert.False(dialog.TopMost);
+                        if (refreshes == 2)
+                        {
+                            // A main window on another STA remains usable while
+                            // the operation host is waiting for a decision.
+                            Assert.True(IsWindowEnabled(mainWindow));
+                            Raise(mainWindow);
+                        }
+                        else
+                        {
+                            AssertAbove(dialog.Handle, mainWindow);
+                            if (refreshes == 3)
+                            {
+                                unrelated.Show();
+                                Raise(unrelated.Handle);
+                            }
+                            if (refreshes >= 4) AssertAbove(unrelated.Handle, dialog.Handle);
+                        }
+                    }
+                    catch (Exception ex) { failure = ex; }
+                    if (failure is not null || refreshes >= 5)
+                    {
+                        timer.Stop();
+                        dialog.DialogResult = DialogResult.Cancel;
+                        dialog.Close();
+                    }
+                };
+                timer.Start();
+                Assert.Throws<OperationCanceledException>(() => Host.FileOperationRunner.ShowDecisionDialog(
+                    dialog, new Host.FileOperationRequest { WindowPlacement = placement }, progress, default));
+                if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+                Assert.Equal(5, refreshes);
+                progress.UpdateOperations([], null);
+                return Task.CompletedTask;
+            });
+        });
+
+    private static void Raise(IntPtr window) =>
+        Assert.True(SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0, 0x0013));
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter,
+        int x, int y, int width, int height, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(IntPtr window);
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -62,7 +156,7 @@ public sealed class CopyConflictZOrderTests
                             Phase = Host.FileOperationPhase.Transferring,
                         }], null);
                         Assert.Same(progress, dialog.Owner);
-                        Assert.True(dialog.TopMost);
+                        Assert.False(dialog.TopMost);
                         Assert.Equal(progressWasVisible, progress.Visible);
                         if (progress.Visible) AssertAbove(dialog.Handle, progress.Handle);
                     }
@@ -82,7 +176,7 @@ public sealed class CopyConflictZOrderTests
                 state.Phase = Host.FileOperationPhase.Transferring;
                 progress.UpdateOperations([state], null);
                 Assert.True(progress.Visible);
-                Assert.True(progress.TopMost);
+                Assert.False(progress.TopMost);
                 completion.SetResult();
             }
             catch (Exception ex) { completion.SetException(ex); }

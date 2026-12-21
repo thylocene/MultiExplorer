@@ -5,6 +5,7 @@ internal sealed partial class ArchiveBrowserControl
     private ArchiveListView lvEntries = null!;
     private Label lblPath = null!;
     private Label lblStatus = null!;
+    private ProgressBar prgReading = null!;
     private RoundedButton btnUp = null!;
     private RoundedButton btnExtractSelected = null!;
     private RoundedButton btnExtractAll = null!;
@@ -26,6 +27,7 @@ internal sealed partial class ArchiveBrowserControl
         btnCancel = new RoundedButton();
         lblPath = new Label();
         lblStatus = new Label();
+        prgReading = new ThemedProgressBar();
         lvEntries = new ArchiveListView();
         cmsEntries = new ContextMenuStrip();
         miOpen = new ToolStripMenuItem("Open");
@@ -34,13 +36,14 @@ internal sealed partial class ArchiveBrowserControl
         SuspendLayout();
         pnlLayout.Dock = DockStyle.Fill;
         pnlLayout.ColumnCount = 1;
-        pnlLayout.RowCount = 4;
+        pnlLayout.RowCount = 5;
         pnlLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         pnlLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         lblPath.Name = "lblPath";
+        pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         lblPath.Text = "Opening archive…";
         lblPath.AutoSize = true;
         lblPath.Dock = DockStyle.Fill;
@@ -113,6 +116,16 @@ internal sealed partial class ArchiveBrowserControl
         lblStatus.AutoEllipsis = true;
         lblStatus.Padding = new Padding(6);
         pnlLayout.Controls.Add(lblStatus, 0, 3);
+        prgReading.Name = "prgReading";
+        prgReading.AccessibleName = "Archive loading progress";
+        prgReading.Dock = DockStyle.Fill;
+        prgReading.Height = 12;
+        prgReading.Minimum = 0;
+        prgReading.Maximum = 100;
+        prgReading.MarqueeAnimationSpeed = 30;
+        prgReading.Style = ProgressBarStyle.Marquee;
+        prgReading.Visible = false;
+        pnlLayout.Controls.Add(prgReading, 0, 4);
         Controls.Add(pnlLayout);
         Dock = DockStyle.None;
         AutoScaleDimensions = new SizeF(96, 96);

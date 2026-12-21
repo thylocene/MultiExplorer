@@ -21,7 +21,6 @@ namespace MultiExplorer;
 /// </summary>
 internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTarget
 {
-    private const int MaximumAutomaticNameWidth = 520;
     private const int AdditionalRowPadding = 5;
     private const int CompactMinimumRowHeight = 24;
     private const int StandardMinimumRowHeight = 32;
@@ -50,9 +49,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     private bool _compactMode;
     private bool _synchronizingItemChecks;
     private bool _applyingWidths;
-    private bool _responsiveColumnWidthsPending;
-    private bool _fitColumnContents;
-    private int[]? _contentColumnWidths;
+    private bool _headerDividerDragging;
     private bool _hasInputFocus;
     private int _hoveredItemIndex = -1;
     private int _dragPaintItemIndex = -1;
@@ -74,27 +71,16 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     private Point _lastBlankAreaClickPoint;
     private IReadOnlyList<ManagedFileItem> _entries = [];
     private IReadOnlyList<ManagedFileItem> _displayEntries = [];
-    private string _completedLoadPath = string.Empty;
-    private string _successfulLoadPath = string.Empty;
+    private readonly FolderNavigationPresentation _navigationPresentation;
     private readonly VirtualListItemCache _virtualItemCache = new();
+    private int _virtualRowColumnCount = 1;
     private int _editingItemIndex = -1;
     private bool _ownedResourcesDisposed;
     private IReadOnlyList<ColumnDefinition>? _availableColumns;
-    // Content-based column widths are measured once per rows/font/DPI/column set
-    // and reused across responsive fit toggles, so collapsing a pane or resizing
-    // the window no longer re-measures every value in the folder.
-    private int[]? _measuredContentWidths;
-    private int _measuredDisplayGeneration = -1;
-    private int _measuredDpi = -1;
-    private int _measuredLeading = -1;
-    private int _measuredRowCount = -1;
-    private Font? _measuredFont;
-    private string[]? _measuredColumns;
     // Sorts of large folders run on a background thread; a generation counter
     // lets a newer populate supersede one still in flight so rows, selection,
     // and scroll anchors always reflect the latest state.
     private int _populateGeneration;
-    private int _displayGeneration;
     internal const int AsyncPopulateThreshold = 2000;
     private readonly ListViewScrollBar _verticalScrollBar;
     private readonly HeaderWindowHook _headerWindowHook;
@@ -106,12 +92,14 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     private string[] _columnDisplayOrder = [];
     private int _columnLayoutGeneration;
     private int _pendingColumnOrderGeneration = -1;
+    /// <summary>Smallest width, in logical pixels, a Details column can be resized to.</summary>
+    internal const int MinimumColumnWidth = 99;
     private readonly List<ColumnDefinition> _visibleColumns =
     [
-        new("Name", "Name", 180, 180),
-        new("DateModified", "Date modified", 120, 120),
-        new("Type", "Type", 100, 100),
-        new("Size", "Size", 80, 80, HorizontalAlignment.Right),
+        new("Name", "Name", 180, MinimumColumnWidth),
+        new("DateModified", "Date modified", 120, MinimumColumnWidth),
+        new("Type", "Type", 100, MinimumColumnWidth),
+        new("Size", "Size", 80, MinimumColumnWidth, HorizontalAlignment.Right),
     ];
 
     internal event EventHandler<string>? ItemActivatedPath;
@@ -131,6 +119,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     {
         ArgumentNullException.ThrowIfNull(snapshotLoader);
         _snapshotLoader = snapshotLoader;
+        _navigationPresentation = new(this);
         View = View.Details;
         FullRowSelect = true;
         HideSelection = false;
@@ -146,7 +135,9 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         _headerWindowHook = new HeaderWindowHook(this);
         _columnDragFeedback = new ListViewHeaderDragFeedback(this, index =>
             index >= 0 && index < _visibleColumns.Count
-                && _visibleColumns[index].Id == _sortColumnId ? _sortAscending : null);
+                && _visibleColumns[index].Id == _sortColumnId ? _sortAscending : null,
+            index => index >= 0 && index < _visibleColumns.Count
+                ? LogicalToDeviceUnits(_visibleColumns[index].MinimumWidth) : 0);
         _columnDragFeedback.OrderCommitted += (_, _) => PublishColumnDisplayOrder();
         _rowHeightImageList = new ImageList { ColorDepth = ColorDepth.Depth32Bit };
         SmallImageList = _rowHeightImageList;
@@ -174,6 +165,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         DragDrop += OnDragDrop;
         ItemDrag += OnItemDrag;
         ColumnWidthChanging += OnColumnWidthChanging;
+        ColumnWidthChanged += OnColumnWidthChanged;
         ClipboardCutState.Changed += OnClipboardCutStateChanged;
 
         _fileSystemChangeDebounce = new System.Windows.Forms.Timer { Interval = 250 };
@@ -196,13 +188,10 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     }
 
     internal bool HasCompletedLoad(string path) =>
-        !string.IsNullOrWhiteSpace(path)
-        && string.Equals(path, _completedLoadPath,
-            StringComparison.OrdinalIgnoreCase);
+        _navigationPresentation.HasCompletedLoad(path);
 
     internal bool HasLoadedDirectory(string path) =>
-        !string.IsNullOrWhiteSpace(path)
-        && string.Equals(path, _successfulLoadPath, StringComparison.OrdinalIgnoreCase);
+        _navigationPresentation.HasLoadedDirectory(path);
 
     internal int FileItemCount => _entries.Count;
 
@@ -399,7 +388,6 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     {
         FinishNavigationPresentation();
         ResetSmoothWheel();
-        _responsiveColumnWidthsPending = false;
         Interlocked.Exchange(ref _folderSnapshotUiUpdatePending, 0);
         _columnLayoutGeneration++;
         // The swap chain is bound to this window; drop it with the handle and
@@ -444,8 +432,30 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
             or 0x020A /* WM_MOUSEWHEEL */ or 0x020E /* WM_MOUSEHWHEEL */
             or 0x1014 /* LVM_SCROLL */ or 0x1013 /* LVM_ENSUREVISIBLE */)
             QueueDirect3DViewportRefresh();
+        TrackHeaderDividerDrag(ref message);
         _columnDragFeedback?.ObserveNotification(ref message);
         ListViewHeaderBackground.ObserveNotification(this, ref message);
+    }
+
+    private void TrackHeaderDividerDrag(ref Message message)
+    {
+        const int WmNotify = 0x004E;
+        if (message.Msg != WmNotify || message.LParam == IntPtr.Zero)
+            return;
+
+        int code = Marshal.ReadInt32(message.LParam, IntPtr.Size * 2);
+        switch (code)
+        {
+            case -306: // HDN_BEGINTRACKA
+            case -326: // HDN_BEGINTRACKW
+                _headerDividerDragging = true;
+                break;
+            case -307: // HDN_ENDTRACKA
+            case -327: // HDN_ENDTRACKW
+                _headerDividerDragging = false;
+                EnforceMinimumColumnWidths();
+                break;
+        }
     }
 
     /// <summary>Native row count straight from the control (LVM_GETITEMCOUNT),
@@ -503,18 +513,14 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
         base.OnDpiChangedAfterParent(e);
-        _contentColumnWidths = null;
-        UpdateRowHeight();
-        if (_fitColumnContents) ApplyResponsiveColumnWidths();
-    }
+                UpdateRowHeight();
+            }
 
     protected override void OnFontChanged(EventArgs e)
     {
         base.OnFontChanged(e);
-        _contentColumnWidths = null;
-        UpdateRowHeight();
-        if (_fitColumnContents) ApplyResponsiveColumnWidths();
-    }
+                UpdateRowHeight();
+            }
 
     protected override void OnKeyPress(KeyPressEventArgs e)
     {
@@ -560,7 +566,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
 
     internal void CancelDirectoryLoad()
     {
-        FinishNavigationPresentation();
+        _navigationPresentation.Cancel();
         CancelNavigationPreparation();
         CancelFolderSizeCalculation();
         CancelNavigationSelection();
@@ -569,8 +575,6 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         _populateGeneration++;
         _fileSystemChangeDebounce.Stop();
         ReleaseFolderWatches();
-        _completedLoadPath = string.Empty;
-        _successfulLoadPath = string.Empty;
         _pendingSelectionPath = null;
         _pendingRenameSourcePath = null;
         ResetRenameRowOrder();
@@ -742,8 +746,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
 
     protected override void OnResize(EventArgs e)
     {
-        base.OnResize(e);
-        if (_applyingWidths || _responsiveColumnWidthsPending || Disposing || IsDisposed) return;
+        base.OnResize(e);            if (_applyingWidths || Disposing || IsDisposed) return;
         if (!IsHandleCreated)
         {
             ApplyResponsiveColumnWidths();
@@ -754,11 +757,9 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         // resize notifications and apply widths after pane layout finishes,
         // using the latest client size rather than every intermediate width.
         IntPtr window = Handle;
-        _responsiveColumnWidthsPending = true;
         BeginInvoke((MethodInvoker)(() =>
         {
             if (IsDisposed || Disposing || !IsHandleCreated || Handle != window) return;
-            _responsiveColumnWidthsPending = false;
             ApplyResponsiveColumnWidths();
             // Even when every column already has its final width, the resized
             // GDI list still needs a complete frame after a continuous drag.
@@ -774,8 +775,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
             CancelFolderSizeCalculation();
             CancelRenameContinuation();
             _ownedResourcesDisposed = true;
-            FinishNavigationPresentation();
-            _navigationAnimation?.Dispose();
+            _navigationPresentation.Dispose();
             _smoothWheel?.Dispose();
             CancelNavigationPreparation();
             ClipboardCutState.Changed -= OnClipboardCutStateChanged;
@@ -843,21 +843,14 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
 
     private void StartLoad(string path, bool showHiddenItems)
     {
-        if (_navigationFrameLoading) _navigationPresentationPath = path;
-        else FinishNavigationPresentation();
         ResetSmoothWheel();
         CancelFolderSizeCalculation();
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
         _populateGeneration++;
-        _completedLoadPath = string.Empty;
-        // Keep valid rows visible during a refresh of the same directory. In
-        // particular, a network poll must not briefly expose the hidden Shell
-        // list while its replacement snapshot is being loaded.
-        if (!string.Equals(path, _successfulLoadPath, StringComparison.OrdinalIgnoreCase))
-            _successfulLoadPath = string.Empty;
         var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
+        _navigationPresentation.StartLoad(path, cancellation.Token);
         ColumnDefinition[] columns = _visibleColumns.ToArray();
         bool showFileExtensions = _showFileExtensions;
         _ = LoadDirectoryAsync(
@@ -994,7 +987,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     {
         PreparedDirectoryRows prepared;
         DisplaySortState requestedSort = CaptureSortState();
-        bool changingDirectory = !string.Equals(path, _displayedDirectoryPath, StringComparison.OrdinalIgnoreCase);
+        bool changingDirectory = !string.Equals(path, _navigationPresentation.DisplayedPath, StringComparison.OrdinalIgnoreCase);
         try
         {
             if (string.Equals(path, _navigationPreparationPath, StringComparison.OrdinalIgnoreCase)
@@ -1023,7 +1016,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
                     if (changingDirectory && requestedSort.GroupColumn is null
                         && snapshot.Items.Count <= MaximumPreparedDirectoryItems
                         && columns.All(static column => column.PropertyKey is null))
-                        rows.GetDisplayOrder([], requestedSort);
+                        rows.GetDisplayOrder([], requestedSort, new Dictionary<string, int>());
                     return rows;
                 },
                 cancellationToken);
@@ -1057,9 +1050,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         Task? bindTask = null;
         await RunOnUiThreadAsync(() =>
         {
-            if (cancellationToken.IsCancellationRequested
-                || IsDisposed
-                || !string.Equals(path, _folderPath, StringComparison.OrdinalIgnoreCase))
+            if (!_navigationPresentation.CanAccept(path, cancellationToken))
                 return;
 
             _preparedRows = prepared;
@@ -1073,26 +1064,18 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         await bindTask;
         await RunOnUiThreadAsync(() =>
         {
-            if (cancellationToken.IsCancellationRequested
-                || !string.Equals(path, _folderPath, StringComparison.OrdinalIgnoreCase))
+            if (!_navigationPresentation.CanAccept(path, cancellationToken))
                 return;
             if (!_renameInProgress) ApplyResponsiveColumnWidths();
-            _successfulLoadPath = path;
-            CompleteLoad(path, cancellationToken);
+            CompleteLoad(path, cancellationToken, success: true);
         });
     }
 
-    private void CompleteLoad(string path, CancellationToken cancellationToken)
+    private void CompleteLoad(string path, CancellationToken cancellationToken, bool success = false)
     {
-        if (cancellationToken.IsCancellationRequested
-            || IsDisposed
-            || !string.Equals(path, _folderPath,
-                StringComparison.OrdinalIgnoreCase))
-            return;
-
-        _completedLoadPath = path;
+        if (!_navigationPresentation.CompleteLoad(path, cancellationToken, success)) return;
         ApplyNavigationSelection(path);
-        RevealNavigationPresentation(HasLoadedDirectory(path));
+        _navigationPresentation.RevealFrame();
         DirectoryLoadCompleted?.Invoke(this, path);
         ContinueRenameAfterLoad();
     }
@@ -1109,7 +1092,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         // A synchronous populate supersedes any background sort still in flight.
         _populateGeneration++;
         BindDisplayEntries(previousSelections,
-            PrepareDisplayOrder(_entries, _displayEntries, CaptureSortState(), _preparedRows));
+            PrepareDisplayOrder(_entries, _displayEntries, CaptureSortState(), _preparedRows, (IReadOnlyDictionary<string, int>)new Dictionary<string, int>()));
     }
 
     private void BindDisplayEntries(IReadOnlySet<string> previousSelections,
@@ -1125,11 +1108,11 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         if (_groupColumn is { } grouping && VirtualMode && displayEntries.Length < VirtualizationThreshold
             && !displayEntries.Any(static row => row.GroupHeader is not null))
             displayEntries = AddVirtualGroupHeaders(displayEntries, grouping);
-        bool changingDirectory = !string.Equals(_displayedDirectoryPath, _folderPath, StringComparison.OrdinalIgnoreCase);
+        bool changingDirectory = !string.Equals(_navigationPresentation.DisplayedPath, _folderPath, StringComparison.OrdinalIgnoreCase);
         if (!changingDirectory
             && TryUpdateExistingRows(displayEntries)) return;
         ResetSmoothWheel();
-        _displayedDirectoryPath = _folderPath;
+        _navigationPresentation.RowsBound(_folderPath);
 
         // Capture scroll and focus anchors against the rows currently on screen,
         // before the new order replaces them.
@@ -1141,9 +1124,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
             ? GetPathAt(TopItem?.Index ?? -1)
             : null;
         _displayEntries = displayEntries;
-        _displayGeneration++;
-        _contentColumnWidths = null;
-        bool revealRenamedItem = _pendingSelectionPath is { } selectionPath
+                bool revealRenamedItem = _pendingSelectionPath is { } selectionPath
             && FindDisplayEntry(selectionPath) >= 0;
         if (revealRenamedItem)
         {
@@ -1258,8 +1239,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         _boundGroupColumn = _groupColumn;
         _boundGroupAscending = _groupAscending;
         _boundRowImageSize = _rowHeightImageList.ImageSize;
-        if (_fitColumnContents) ApplyResponsiveColumnWidths();
-    }
+            }
 
     /// <summary>
     /// Re-sorts and rebinds rows, moving the sort of a large folder off the UI
@@ -1281,7 +1261,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         IReadOnlyList<ManagedFileItem> previousOrder = _displayEntries;
         PreparedDirectoryRows? prepared = _preparedRows;
         return BindWhenSortedAsync(generation, Task.Run(
-            () => PrepareDisplayOrder(source, previousOrder, state, prepared)));
+            () => PrepareDisplayOrder(source, previousOrder, state, prepared, (IReadOnlyDictionary<string, int>)new Dictionary<string, int>())));
     }
 
     private async Task BindWhenSortedAsync(int generation, Task<ManagedFileItem[]> sortTask)
@@ -1353,7 +1333,8 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     private static ManagedFileItem[] BuildDisplayEntries(
         IReadOnlyList<ManagedFileItem> source,
         IReadOnlyList<ManagedFileItem> previousDisplayOrder,
-        DisplaySortState state)
+        DisplaySortState state,
+        IReadOnlyDictionary<string, int> sortPriority)
     {
         // Sort lightweight indexes, preserving source order for exact ties.
         // LINQ's ThenBy(entry => entry) copied the full row into another key
@@ -1488,13 +1469,26 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     {
         if (e.ItemIndex < 0 || e.ItemIndex >= _displayEntries.Count)
         {
-            e.Item = new ListViewItem();
+            e.Item = CompleteVirtualItemColumns(new ListViewItem());
             return;
         }
 
-        e.Item = _virtualItemCache.GetOrCreate(
+        ListViewItem item = _virtualItemCache.GetOrCreate(
             e.ItemIndex,
             () => CreateListViewItem(_displayEntries[e.ItemIndex]));
+        e.Item = CompleteVirtualItemColumns(item);
+    }
+
+    private ListViewItem CompleteVirtualItemColumns(ListViewItem item)
+    {
+        int required = Math.Max(_virtualRowColumnCount, Math.Max(Columns.Count, _visibleColumns.Count));
+        if (item.SubItems.Count >= required) return item;
+        // Cached rows may already belong to the native virtual list. Prepare an
+        // unbound copy instead of sending native text updates during retrieval.
+        if (item.ListView is not null) item = (ListViewItem)item.Clone();
+        while (item.SubItems.Count < required)
+            item.SubItems.Add(string.Empty);
+        return item;
     }
 
     private ListViewItem CreateListViewItem(ManagedFileItem entry)
@@ -1540,7 +1534,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
             if (attempts % 10 == 0
                 && (File.Exists(path) || Directory.Exists(path))
                 && ExplorerHost.PathsReferToSameFolder(
-                    _completedLoadPath, _folderPath))
+                    _navigationPresentation.CompletedPath, _folderPath))
             {
                 DirectorySnapshotCache.Invalidate(_folderPath);
                 Reload(_showHiddenItems);
@@ -1978,132 +1972,84 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         }
     }
 
-    internal void SetFitColumnContents(bool enabled)
-    {
-        if (_fitColumnContents == enabled) return;
-        _fitColumnContents = enabled;
-        _contentColumnWidths = null;
-        ApplyResponsiveColumnWidths();
-    }
-
-    private int[] MeasureContentColumnWidths()
-    {
-        int leading = _rowHeightImageList.ImageSize.Width + LogicalToDeviceUnits(IconPadding);
-        if (CheckBoxes)
-        {
-            using Graphics graphics = CreateGraphics();
-            leading += CheckBoxRenderer.GetGlyphSize(graphics,
-                CheckBoxState.UncheckedNormal).Width + LogicalToDeviceUnits(8);
-        }
-
-        // Reuse the previous measurement while everything it depends on is
-        // unchanged. Fit toggles and pane resizes call this often; only a real
-        // change of rows, font, DPI, icon lead-in, or visible columns re-measures.
-        string[] columns = new string[_visibleColumns.Count];
-        for (int index = 0; index < _visibleColumns.Count; index++)
-            columns[index] = $"{_visibleColumns[index].Id}\n{_visibleColumns[index].Text}";
-        if (_measuredContentWidths is not null
-            && _measuredDisplayGeneration == _displayGeneration
-            && _measuredDpi == DeviceDpi
-            && _measuredLeading == leading
-            && _measuredRowCount == _displayEntries.Count
-            && ReferenceEquals(_measuredFont, Font)
-            && _measuredColumns.AsSpan().SequenceEqual(columns))
-        {
-            return _measuredContentWidths;
-        }
-
-        ColumnWidthMeasurement? previous = _preparedRows?.ColumnWidths;
-        int[] widths = previous is not null && previous.Dpi == DeviceDpi
-            && previous.Leading == leading && previous.RowCount == _displayEntries.Count
-            && ReferenceEquals(previous.Font, Font) && previous.Columns.AsSpan().SequenceEqual(columns)
-                ? previous.Widths
-                : ListViewContentSizing.MeasureWidths(this, _displayEntries.Count,
-                    (row, column) => _displayEntries[row].GetDisplayValue(_visibleColumns[column]), leading);
-        if (_preparedRows is { } prepared)
-            prepared.ColumnWidths = new(DeviceDpi, leading, _displayEntries.Count, Font, columns, widths);
-        _measuredContentWidths = widths;
-        _measuredDisplayGeneration = _displayGeneration;
-        _measuredDpi = DeviceDpi;
-        _measuredLeading = leading;
-        _measuredRowCount = _displayEntries.Count;
-        _measuredFont = Font;
-        _measuredColumns = columns;
-        return widths;
-    }
-
     private void ApplyResponsiveColumnWidths()
     {
-        if (_applyingWidths || Columns.Count != _visibleColumns.Count || ClientSize.Width <= 0)
+        // Disabled: Allow columns to maintain their width independently of the available panel width.
+        // A horizontal scrollbar will appear when columns exceed the panel width.
+    }
+
+    private void RebuildColumns()
+    {
+        _columnDragFeedback.CancelDrag();
+        _columnLayoutGeneration++;
+        // Column deletion/insertion can synchronously request virtual items.
+        // Cover both schemas until all native column updates have completed.
+        _virtualRowColumnCount = Math.Max(1, Math.Max(Columns.Count, _visibleColumns.Count));
+        _virtualItemCache.Clear();
+        try
+        {
+            Columns.Clear();
+            foreach (ColumnDefinition column in _visibleColumns)
+            {
+                Columns.Add(new ColumnHeader
+                {
+                    Name = column.Id,
+                    Text = column.Text,
+                    Width = LogicalToDeviceUnits(column.PreferredWidth),
+                    TextAlign = column.Alignment,
+                });
+            }
+            ListViewColumnOrder.Apply(this, _columnDisplayOrder);
+
+            // Set minimum width on the actual ColumnHeader objects to enforce the constraint
+            for (int i = 0; i < Columns.Count && i < _visibleColumns.Count; i++)
+            {
+                Columns[i].Width = Math.Max(Columns[i].Width, LogicalToDeviceUnits(_visibleColumns[i].MinimumWidth));
+            }
+        }
+        finally { _virtualRowColumnCount = Math.Max(1, Columns.Count); }
+    }
+
+    private void OnColumnWidthChanging(object? sender, ColumnWidthChangingEventArgs e)
+    {
+        // Intentionally no minimum-width clamp/cancel here. Any width change or
+        // cancellation during a live native header divider drag desyncs the
+        // header's mouse tracking, which makes the width stick at the minimum
+        // when the user drags back out in the same gesture. The minimum is
+        // enforced after the drag ends (OnColumnWidthChanged / HDN_ENDTRACK).
+    }
+
+    private void OnColumnWidthChanged(object? sender, ColumnWidthChangedEventArgs e)
+    {
+        if (_applyingWidths || e.ColumnIndex < 0 || e.ColumnIndex >= _visibleColumns.Count)
+            return;
+
+        if (_headerDividerDragging && (Control.MouseButtons & MouseButtons.Left) == 0)
+        {
+            // Safety net for a missed ENDTRACK notification.
+            _headerDividerDragging = false;
+        }
+
+        // Enforce during drag too so the column never looks narrower than its
+        // minimum. ColumnWidthChanging is intentionally left alone so the native
+        // divider drag keeps its mouse-anchor tracking.
+        EnforceMinimumColumnWidth(e.ColumnIndex);
+    }
+
+    private void EnforceMinimumColumnWidth(int columnIndex)
+    {
+        if (_applyingWidths || columnIndex < 0 || columnIndex >= _visibleColumns.Count
+            || columnIndex >= Columns.Count)
+            return;
+
+        int minimum = LogicalToDeviceUnits(_visibleColumns[columnIndex].MinimumWidth);
+        if (Columns[columnIndex].Width >= minimum)
             return;
 
         _applyingWidths = true;
         try
         {
-            if (_fitColumnContents)
-            {
-                _contentColumnWidths ??= MeasureContentColumnWidths();
-                ListViewContentSizing.ApplyWidths(this, _contentColumnWidths);
-                return;
-            }
-
-            int available = Math.Max(1, ClientSize.Width - LogicalToDeviceUnits(2));
-            int nameIndex = _visibleColumns.FindIndex(
-                static column => column.Id == "Name");
-            if (nameIndex < 0) return;
-
-            ColumnDefinition name = _visibleColumns[nameIndex];
-            int nameMinimum = LogicalToDeviceUnits(name.MinimumWidth);
-            int nameMaximum = LogicalToDeviceUnits(MaximumAutomaticNameWidth);
-            List<int> metadata = Enumerable.Range(0, _visibleColumns.Count)
-                .Where(index => index != nameIndex)
-                .ToList();
-            int metadataMinimum = metadata.Sum(index =>
-                LogicalToDeviceUnits(_visibleColumns[index].MinimumWidth));
-            int metadataPreferred = metadata.Sum(index =>
-                LogicalToDeviceUnits(_visibleColumns[index].PreferredWidth));
-            int[] widths = new int[Columns.Count];
-
-            if (available <= nameMinimum + metadataMinimum)
-            {
-                widths[nameIndex] = nameMinimum;
-                foreach (int index in metadata)
-                    widths[index] = LogicalToDeviceUnits(_visibleColumns[index].MinimumWidth);
-                ApplyChangedColumnWidths(widths);
-                return;
-            }
-
-            int metadataBudget = Math.Min(metadataPreferred, available - nameMinimum);
-            int metadataRange = Math.Max(0, metadataPreferred - metadataMinimum);
-            int expansion = metadataBudget - metadataMinimum;
-            int allocated = 0;
-            foreach (int index in metadata)
-            {
-                ColumnDefinition column = _visibleColumns[index];
-                int minimum = LogicalToDeviceUnits(column.MinimumWidth);
-                int range = LogicalToDeviceUnits(column.PreferredWidth) - minimum;
-                int width = minimum + (metadataRange == 0
-                    ? 0
-                    : (int)((long)expansion * range / metadataRange));
-                widths[index] = width;
-                allocated += width;
-            }
-
-            for (int index = 0; allocated < metadataBudget && index < metadata.Count; index++)
-            {
-                int columnIndex = metadata[index];
-                int preferred = LogicalToDeviceUnits(_visibleColumns[columnIndex].PreferredWidth);
-                if (widths[columnIndex] >= preferred) continue;
-                widths[columnIndex]++;
-                allocated++;
-                if (index == metadata.Count - 1 && allocated < metadataBudget)
-                    index = -1;
-            }
-
-            // Once the other columns have their useful width, retain empty space
-            // instead of turning the Name column into an impractically wide field.
-            widths[nameIndex] = Math.Clamp(available - allocated, nameMinimum, nameMaximum);
-            ApplyChangedColumnWidths(widths);
+            Columns[columnIndex].Width = minimum;
         }
         finally
         {
@@ -2111,43 +2057,11 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         }
     }
 
-    private void ApplyChangedColumnWidths(ReadOnlySpan<int> widths)
+    private void EnforceMinimumColumnWidths()
     {
-        // Each native column-width message recalculates scrollbars and can paint.
-        // Keep unchanged columns untouched and shrink before expanding, so an
-        // intermediate total width cannot introduce a temporary horizontal bar.
-        for (int index = 0; index < widths.Length; index++)
-            if (Columns[index].Width > widths[index]) Columns[index].Width = widths[index];
-        for (int index = 0; index < widths.Length; index++)
-            if (Columns[index].Width < widths[index]) Columns[index].Width = widths[index];
-    }
-
-    private void RebuildColumns()
-    {
-        _contentColumnWidths = null;
-        _columnDragFeedback.CancelDrag();
-        _columnLayoutGeneration++;
-        Columns.Clear();
-        foreach (ColumnDefinition column in _visibleColumns)
-        {
-            Columns.Add(new ColumnHeader
-            {
-                Name = column.Id,
-                Text = column.Text,
-                Width = LogicalToDeviceUnits(column.PreferredWidth),
-                TextAlign = column.Alignment,
-            });
-        }
-        ListViewColumnOrder.Apply(this, _columnDisplayOrder);
-    }
-
-    private void OnColumnWidthChanging(object? sender, ColumnWidthChangingEventArgs e)
-    {
-        if (_applyingWidths || e.ColumnIndex < 0 || e.ColumnIndex >= _visibleColumns.Count)
-            return;
-
-        int minimum = LogicalToDeviceUnits(_visibleColumns[e.ColumnIndex].MinimumWidth);
-        e.NewWidth = Math.Max(e.NewWidth, minimum);
+        int count = Math.Min(Columns.Count, _visibleColumns.Count);
+        for (int i = 0; i < count; i++)
+            EnforceMinimumColumnWidth(i);
     }
 
     private void OnColumnClick(object? sender, ColumnClickEventArgs e)
@@ -2262,9 +2176,6 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         IntPtr menu, int columnIndex, Point screenLocation)
     {
         var commands = new Dictionary<int, Action>();
-        if (columnIndex >= 0 && columnIndex < Columns.Count)
-            Add("Size Column to Fit", () => FitHeaderColumns(columnIndex));
-        Add("Size All Columns to Fit", () => FitHeaderColumns(-1));
         Separator();
 
         IReadOnlyList<ColumnDefinition> available = GetAvailableColumns();
@@ -2299,28 +2210,6 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         }
 
         void Separator() => NativeMethods.AppendMenu(menu, NativeMethods.MF_SEPARATOR, 0, null);
-    }
-
-    private void FitHeaderColumns(int columnIndex)
-    {
-        int[] widths = MeasureContentColumnWidths();
-        _applyingWidths = true;
-        try
-        {
-            if (columnIndex >= 0 && columnIndex < Columns.Count)
-            {
-                Columns[columnIndex].Width = widths[columnIndex];
-                if (_contentColumnWidths is not null)
-                    _contentColumnWidths[columnIndex] = widths[columnIndex];
-            }
-            else
-            {
-                ListViewContentSizing.ApplyWidths(this, widths);
-                if (_fitColumnContents) _contentColumnWidths = widths;
-            }
-        }
-        finally { _applyingWidths = false; }
-        Invalidate(true);
     }
 
     private void ApplyColumnSelection(IReadOnlySet<string> selectedColumnIds)
@@ -2599,6 +2488,80 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
             }
         }
 
+        // Handle Home key
+        if (e.KeyCode == Keys.Home && e.Modifiers == Keys.None)
+        {
+            if (Items.Count > 0)
+            {
+                bool hasSelection = SelectedIndices.Count > 0;
+                if (hasSelection)
+                {
+                    // Files selected: deselect all
+                    SelectedIndices.Clear();
+                }
+                // Set focus and select the first item
+                ListViewItem firstItem = Items[0];
+                firstItem.Selected = true;
+                firstItem.Focused = true;
+                EnsureVisible(0);
+            }
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return;
+        }
+
+        // Handle End key
+        if (e.KeyCode == Keys.End && e.Modifiers == Keys.None)
+        {
+            if (Items.Count > 0)
+            {
+                bool hasSelection = SelectedIndices.Count > 0;
+                if (hasSelection)
+                {
+                    // Files selected: deselect all
+                    SelectedIndices.Clear();
+                }
+                // Set focus and select the last item
+                int lastIndex = Items.Count - 1;
+                ListViewItem lastItem = Items[lastIndex];
+                lastItem.Selected = true;
+                lastItem.Focused = true;
+                EnsureVisible(lastIndex);
+            }
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return;
+        }
+
+        // Handle Ctrl+Home to navigate to top without losing selection
+        if (e.KeyCode == Keys.Home && e.Modifiers == Keys.Control)
+        {
+            if (Items.Count > 0)
+            {
+                EnsureVisible(0);
+                // Keep selection intact, just move focus to first item
+                FocusedItem = Items[0];
+            }
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return;
+        }
+
+        // Handle Ctrl+End to navigate to bottom without losing selection
+        if (e.KeyCode == Keys.End && e.Modifiers == Keys.Control)
+        {
+            if (Items.Count > 0)
+            {
+                int lastIndex = Items.Count - 1;
+                EnsureVisible(lastIndex);
+                // Keep selection intact, just move focus to last item
+                FocusedItem = Items[lastIndex];
+            }
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return;
+        }
+
         CommandBar.Cmd? command = e.KeyCode switch
         {
             Keys.C when e.Modifiers == (Keys.Control | Keys.Shift) =>
@@ -2769,7 +2732,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     protected override void OnBeforeLabelEdit(LabelEditEventArgs e)
     {
         ArgumentNullException.ThrowIfNull(e);
-        if (_navigationFrameLoading || IsGroupHeader(e.Item)) { e.CancelEdit = true; return; }
+        if (_navigationPresentation.IsLoadingFrame || IsGroupHeader(e.Item)) { e.CancelEdit = true; return; }
         FinishNavigationPresentation();
         ResetSmoothWheel();
         bool nativeRename = !_renameInProgress;
@@ -3599,3 +3562,4 @@ internal enum ManagedDetailsGroupColumn
     Type,
     Size,
 }
+

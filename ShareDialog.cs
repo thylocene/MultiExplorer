@@ -7,10 +7,11 @@ internal sealed class ShareDialog : Form
     private readonly Action<Control, IReadOnlyList<string>> _showSendTo;
     private readonly Func<IReadOnlyList<string>, string, bool> _saveCopies;
     private readonly CancellationTokenSource _lifetimeCancellation = new();
-    private readonly ToolTip _toolTip = new();
+    private readonly ThemedToolTip _toolTip = new();
     private readonly TableLayoutPanel _actions;
     private readonly Label _status;
     private readonly Button _closeButton;
+    private bool _resourcesDisposed;
 
     internal ShareDialog(IReadOnlyList<string> files,
         FileSharingService sharingService,
@@ -198,8 +199,9 @@ internal sealed class ShareDialog : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !_resourcesDisposed)
         {
+            _resourcesDisposed = true;
             _lifetimeCancellation.Cancel();
             _lifetimeCancellation.Dispose();
             _toolTip.Dispose();

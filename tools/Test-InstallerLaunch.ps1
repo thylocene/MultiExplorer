@@ -30,6 +30,7 @@ function Select-SingleItem($Items, [string]$Description) {
 
 $installerFullPath = (Resolve-Path -LiteralPath $InstallerPath).Path
 $visibilityRules = @()
+$controlNext = @{}
 if ([IO.Path]::GetExtension($installerFullPath) -eq '.msi') {
     $ConditionSessionMsiPath = $installerFullPath
     $database = [WixToolset.Dtf.WindowsInstaller.Database]::new(
@@ -37,6 +38,11 @@ if ([IO.Path]::GetExtension($installerFullPath) -eq '.msi') {
     try {
         $dialog = Select-SingleItem ($database.ExecuteQuery('SELECT `Action` FROM `InstallUISequence` WHERE `Sequence` = -1')) 'success dialog'
         $dialogSql = $dialog.Replace("'", "''")
+        $firstControl = Select-SingleItem ($database.ExecuteQuery("SELECT ``Control_First`` FROM ``Dialog`` WHERE ``Dialog`` = '$dialogSql'")) 'first completion-page control'
+        $controlRows = $database.ExecuteQuery("SELECT ``Control``, ``Control_Next`` FROM ``Control`` WHERE ``Dialog_`` = '$dialogSql'")
+        for ($index = 0; $index -lt $controlRows.Count; $index += 2) {
+            $controlNext[$controlRows[$index]] = $controlRows[$index + 1]
+        }
         $visibilityRows = $database.ExecuteQuery("SELECT ``Action``, ``Condition`` FROM ``ControlCondition`` WHERE ``Dialog_`` = '$dialogSql' AND ``Control_`` = 'OptionalCheckBox'")
         for ($index = 0; $index -lt $visibilityRows.Count; $index += 2) {
             if ($visibilityRows[$index] -in @('Show', 'Hide')) {
@@ -70,6 +76,11 @@ elseif ([IO.Path]::GetExtension($installerFullPath) -eq '.wixipl') {
     $symbols = @($document.sections | ForEach-Object { $_.symbols })
     $success = Select-SingleItem ($symbols | Where-Object { $_.type -eq 'WixAction' -and $_.fields[0].data -eq 3 -and $null -ne $_.fields[3] -and $_.fields[3].data -eq -1 }) 'success dialog'
     $dialog = $success.fields[1].data
+    $dialogSymbol = Select-SingleItem ($symbols | Where-Object { $_.type -eq 'Dialog' -and $_.id.id -eq $dialog }) 'completion dialog definition'
+    $firstControl = $dialogSymbol.fields[16].data
+    foreach ($control in ($symbols | Where-Object { $_.type -eq 'Control' -and $_.fields[0].data -eq $dialog })) {
+        $controlNext[$control.fields[1].data] = if ($null -ne $control.fields[18]) { $control.fields[18].data } else { '' }
+    }
     $visibilityRules = @($symbols | Where-Object {
         $_.type -eq 'ControlCondition' -and $_.fields[0].data -eq $dialog -and
         $_.fields[1].data -eq 'OptionalCheckBox' -and $_.fields[2].data -in @('Show', 'Hide')
@@ -137,6 +148,18 @@ try {
 finally { [WixToolset.Dtf.WindowsInstaller.Installer]::SetInternalUI($previousUi, [ref]$ownerWindow) | Out-Null }
 $results.Add([pscustomobject]@{ Name = 'Checked by default'; Passed = $checkedByDefault })
 $results.Add([pscustomobject]@{ Name = 'Launch checkbox visible when dialog is created'; Passed = $initiallyVisible })
+$controlChain = [Collections.Generic.List[string]]::new()
+$nextControl = $firstControl
+while (-not [string]::IsNullOrEmpty($nextControl) -and -not $controlChain.Contains($nextControl)) {
+    $controlChain.Add($nextControl)
+    $nextControl = $controlNext[$nextControl]
+}
+$bitmapIndex = $controlChain.IndexOf('Bitmap')
+$checkboxIndex = $controlChain.IndexOf('OptionalCheckBox')
+$results.Add([pscustomobject]@{
+    Name = 'Background is created before the launch checkbox'
+    Passed = $bitmapIndex -ge 0 -and $checkboxIndex -gt $bitmapIndex
+})
 $results.Add([pscustomobject]@{ Name = 'Launch before closing Finish dialog'; Passed = $launchOrder -lt $endOrder })
 $results.Add([pscustomobject]@{ Name = 'Success dialog only'; Passed = $successOnly })
 $results.Add([pscustomobject]@{ Name = 'No launch on other dialogs'; Passed = $failureLaunches -eq 0 })

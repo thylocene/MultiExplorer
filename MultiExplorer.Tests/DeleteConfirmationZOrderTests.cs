@@ -68,7 +68,7 @@ public sealed class DeleteConfirmationZOrderTests
                 // A dismissed confirmation must not suppress subsequent progress.
                 progress.UpdateOperations([state], null);
                 Assert.True(progress.Visible);
-                Assert.True(progress.TopMost);
+                Assert.False(progress.TopMost);
             }
             finally
             {
@@ -89,7 +89,6 @@ public sealed class DeleteConfirmationZOrderTests
             permanent ? FileOperationKind.DeletePermanently : FileOperationKind.Delete,
             [@"C:\Confirmation test folder"])
         {
-            TopMost = true,
             StartPosition = FormStartPosition.Manual,
             Location = new Point(-30000, -30000),
         };

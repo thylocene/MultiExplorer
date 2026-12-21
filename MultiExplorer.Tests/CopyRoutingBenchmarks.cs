@@ -140,7 +140,9 @@ public sealed class CopyRoutingBenchmarks(Xunit.Abstractions.ITestOutputHelper o
 
         private static object? Invoke(MethodInfo method, params object?[] supplied)
         {
-            object?[] arguments = method.GetParameters().Select(static parameter => parameter.DefaultValue).ToArray();
+            object?[] arguments = method.GetParameters().Select(static parameter =>
+                parameter.ParameterType == typeof(IntPtr) && parameter.DefaultValue is int handle
+                    ? (object)new IntPtr(handle) : parameter.DefaultValue).ToArray();
             Array.Copy(supplied, arguments, supplied.Length);
             return method.Invoke(null, arguments);
         }

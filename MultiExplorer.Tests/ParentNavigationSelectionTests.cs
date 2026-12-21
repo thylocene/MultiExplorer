@@ -8,6 +8,152 @@ public sealed class ParentNavigationSelectionTests(ITestOutputHelper output)
 {
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    [Fact]
+    public async Task Backspace_DuringParentLoadingContinuesUpAndIgnoresLateRows()
+    {
+        DirectoryInfo root = Directory.CreateTempSubdirectory("MultiExplorer.PendingBackspace.");
+        string middle = root.CreateSubdirectory("middle").FullName;
+        string child = Directory.CreateDirectory(Path.Combine(middle, "child")).FullName;
+        var pending = new TaskCompletionSource<DirectorySnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await PanelInitialLoadingTests.RunOnStaAsync(async form =>
+            {
+                using var pane = new PanelView { Dock = DockStyle.Fill };
+                form.Controls.Add(pane);
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                pane.InitialBrowserReady += (_, _) => ready.TrySetResult();
+                pane.Launch([child]);
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(12));
+                var list = (ManagedDetailsListView)typeof(PanelView)
+                    .GetField("_managedDetailsListView", Hidden)!.GetValue(pane)!;
+                await UntilAsync(() => list.Visible && list.HasCompletedLoad(child));
+                FieldInfo loaderField = typeof(ManagedDetailsListView).GetField("_snapshotLoader", Hidden)!;
+                var loader = (Func<string, CancellationToken, Task<DirectorySnapshot>>)loaderField.GetValue(list)!;
+                loaderField.SetValue(list, (Func<string, CancellationToken, Task<DirectorySnapshot>>)((path, cancellationToken) =>
+                    ExplorerHost.PathsReferToSameFolder(path, middle)
+                        ? pending.Task.WaitAsync(cancellationToken) : loader(path, cancellationToken)));
+                Assert.True(list.Focus());
+                pane.ExecuteCommand(CommandBar.Cmd.GoToParent);
+                await UntilAsync(() => !list.Visible && typeof(PanelView)
+                    .GetField("_navigationFocusRestoration", Hidden)!.GetValue(pane) is not null);
+                Assert.True(NativeMethods.PostMessage(NativeMethods.GetFocus(), 0x0100, (IntPtr)Keys.Back, (IntPtr)1));
+                await UntilAsync(() => list.Visible && list.HasCompletedLoad(root.FullName));
+                pending.TrySetResult(await loader(middle, CancellationToken.None));
+                await Task.Delay(100);
+                Assert.Equal(root.FullName, pane.CurrentPath());
+                Assert.True(list.HasCompletedLoad(root.FullName));
+                Assert.True(list.Focused);
+                AssertSelection(list, middle);
+            });
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            foreach (string path in new[] { child, middle, root.FullName }) DirectorySnapshotCache.Invalidate(path);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ParentNavigation_DoesNotReclaimFocusMovedDuringLoading(bool directX)
+    {
+        DirectoryInfo root = Directory.CreateTempSubdirectory("MultiExplorer.NavigationFocus.");
+        string child = root.CreateSubdirectory("child").FullName;
+        var pending = new TaskCompletionSource<DirectorySnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await PanelInitialLoadingTests.RunOnStaAsync(async form =>
+            {
+                using var pane = new PanelView { Dock = DockStyle.Fill };
+                using var input = new TextBox { Dock = DockStyle.Bottom };
+                form.Controls.Add(pane);
+                form.Controls.Add(input);
+                pane.SetDirect3DRendering(directX);
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                pane.InitialBrowserReady += (_, _) => ready.TrySetResult();
+                pane.Launch([child]);
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(12));
+                var list = (ManagedDetailsListView)typeof(PanelView)
+                    .GetField("_managedDetailsListView", Hidden)!.GetValue(pane)!;
+                await UntilAsync(() => list.Visible && list.HasCompletedLoad(child));
+                FieldInfo loaderField = typeof(ManagedDetailsListView).GetField("_snapshotLoader", Hidden)!;
+                var loader = (Func<string, CancellationToken, Task<DirectorySnapshot>>)loaderField.GetValue(list)!;
+                loaderField.SetValue(list, (Func<string, CancellationToken, Task<DirectorySnapshot>>)((path, cancellationToken) =>
+                    ExplorerHost.PathsReferToSameFolder(path, root.FullName)
+                        ? pending.Task.WaitAsync(cancellationToken) : loader(path, cancellationToken)));
+                Assert.True(list.Focus());
+                pane.ExecuteCommand(CommandBar.Cmd.GoToParent);
+                await UntilAsync(() => !list.Visible && typeof(PanelView)
+                    .GetField("_navigationFocusRestoration", Hidden)!.GetValue(pane) is not null);
+                Assert.True(input.Focus());
+                pending.TrySetResult(await loader(root.FullName, CancellationToken.None));
+                await UntilAsync(() => list.Visible && list.HasCompletedLoad(root.FullName));
+                await Task.Delay(100);
+                Assert.True(input.Focused, "Finishing navigation must preserve the user's newer focus choice.");
+                AssertSelection(list, child);
+            });
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            DirectorySnapshotCache.Invalidate(child);
+            DirectorySnapshotCache.Invalidate(root.FullName);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Backspace_RepeatedlyNavigatesParentsWithoutLosingFileListFocus(bool directX)
+    {
+        DirectoryInfo root = Directory.CreateTempSubdirectory("MultiExplorer.Backspace.");
+        string first = root.CreateSubdirectory("folder1").FullName;
+        string second = Directory.CreateDirectory(Path.Combine(first, "folder2")).FullName;
+        string third = Directory.CreateDirectory(Path.Combine(second, "folder3")).FullName;
+        string fourth = Directory.CreateDirectory(Path.Combine(third, "folder4")).FullName;
+        try
+        {
+            await PanelInitialLoadingTests.RunOnStaAsync(async form =>
+            {
+                using var pane = new PanelView { Dock = DockStyle.Fill };
+                form.Controls.Add(pane);
+                pane.SetDirect3DRendering(directX);
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                pane.InitialBrowserReady += (_, _) => ready.TrySetResult();
+                pane.Launch([fourth]);
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(12));
+                var list = (ManagedDetailsListView)typeof(PanelView)
+                    .GetField("_managedDetailsListView", Hidden)!.GetValue(pane)!;
+                await UntilAsync(() => list.Visible && list.HasCompletedLoad(fourth));
+                Assert.True(list.Focus());
+                string departed = fourth;
+                foreach (string parent in new[] { third, second, first })
+                {
+                    output.WriteLine($"Before Backspace: {pane.CurrentPath()}, focus={Control.FromHandle(NativeMethods.GetFocus())?.GetType().Name}, listFocused={list.Focused}");
+                    Assert.True(list.Focused, "Backspace navigation lost keyboard focus from the file list.");
+                    Assert.True(NativeMethods.PostMessage(NativeMethods.GetFocus(), 0x0100, (IntPtr)Keys.Back, (IntPtr)1));
+                    Assert.True(NativeMethods.PostMessage(list.Handle, 0x0101, (IntPtr)Keys.Back, (IntPtr)1));
+                    await UntilAsync(() => list.Visible && list.HasCompletedLoad(parent));
+                    await Task.Delay(100);
+                    output.WriteLine($"After Backspace: {pane.CurrentPath()}, focus={Control.FromHandle(NativeMethods.GetFocus())?.GetType().Name}, listFocused={list.Focused}");
+                    AssertSelection(list, departed);
+                    Assert.True(list.Focused, "The displayed parent folder must retain file-list keyboard focus.");
+                    departed = parent;
+                }
+            });
+        }
+        finally
+        {
+            foreach (string path in new[] { fourth, third, second, first, root.FullName })
+                DirectorySnapshotCache.Invalidate(path);
+            root.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(@"C:\books\author", @"C:\books", @"C:\books\author")]
     [InlineData(@"C:\books\author\series", @"C:\books", @"C:\books\author")]

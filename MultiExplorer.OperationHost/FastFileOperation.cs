@@ -94,7 +94,9 @@ internal static class FastFileOperation
 
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var finishMonitoring = new CancellationTokenSource();
-        CopyTransferLimits limits = CopyTransferLimits.Create(plan.PathProfile?.UsesNetwork == true, Environment.ProcessorCount);
+        CopyTransferLimits limits = CopyTransferLimits.Create(plan.PathProfile?.UsesNetwork == true,
+            plan.PathProfile?.UsesSameVolume == true, metrics.ItemCount, metrics.TotalBytes, Environment.ProcessorCount,
+            solidState: plan.PathProfile?.UsesOnlySolidStateStorage == true);
         CancellationToken token = cancellation.Token;
         FileAttributes unsupportedDestination = request.UseFastCopyForCompressedDestinations
             ? SpecialDestinationAttributes : SpecialAttributes;

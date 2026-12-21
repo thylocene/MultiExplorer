@@ -8,6 +8,104 @@ namespace MultiExplorer.Tests;
 public sealed class OperationPerformanceGraphTests
 {
     [Fact]
+    public Task RateTargetChangeDoesNotImmediatelyReverseThePaintedVelocityAsync() => OnStaAsync(() =>
+    {
+        using var graph = new Host.OperationPerformanceGraph();
+        graph.SetRate(100);
+        graph.AdvanceAnimation(4_000);
+        double before = graph.DisplayedRate;
+        graph.SetRate(0);
+        graph.AdvanceAnimation(1);
+        Assert.InRange(Math.Abs(graph.DisplayedRate - before), 0, .01);
+        for (int frame = 0; frame < 80; frame++) graph.AdvanceAnimation(16);
+        Assert.InRange(graph.DisplayedRate, 0, 1);
+    });
+
+    [Fact]
+    public Task RateAnimationAndHistoryDoNotDependOnFrameCadenceAsync() => OnStaAsync(() =>
+    {
+        using var regular = new Host.OperationPerformanceGraph();
+        using var delayed = new Host.OperationPerformanceGraph();
+        foreach (double rate in new[] { 100D, 30, 90, 0, 60 })
+        {
+            regular.SetRate(rate);
+            delayed.SetRate(rate);
+            for (int frame = 0; frame < 10; frame++) regular.AdvanceAnimation(16);
+            delayed.AdvanceAnimation(160);
+            Assert.Equal(regular.DisplayedRate, delayed.DisplayedRate, precision: 9);
+            IReadOnlyList<Host.OperationGraphSample> expected = GetHistory(regular).GetSamples();
+            IReadOnlyList<Host.OperationGraphSample> actual = GetHistory(delayed).GetSamples();
+            Assert.Equal(expected.Count, actual.Count);
+            for (int index = 0; index < expected.Count; index++)
+            {
+                Assert.Equal(expected[index].ElapsedMilliseconds, actual[index].ElapsedMilliseconds, precision: 8);
+                Assert.Equal(expected[index].Rate, actual[index].Rate, precision: 8);
+            }
+        }
+    });
+
+    [Fact]
+    public Task NewRatePeaksHaveHeadroomAndCannotClipTheRetainedHistoryAsync() => OnStaAsync(() =>
+    {
+        using var graph = new Host.OperationPerformanceGraph();
+        graph.SetRate(100);
+        graph.AdvanceAnimation(4_000);
+        double maximum = GetDouble(graph, "_displayMaximum");
+        Assert.True(maximum >= graph.DisplayedRate * 1.1);
+        graph.SetRate(20);
+        for (int frame = 0; frame < 100; frame++)
+        {
+            graph.AdvanceAnimation(16);
+            Assert.InRange(graph.DisplayedRate, 0, 100);
+            Assert.True(GetDouble(graph, "_displayMaximum") >= maximum);
+            Assert.All(GetHistory(graph).GetSamples(), sample =>
+                Assert.InRange(sample.Rate, 0, GetDouble(graph, "_displayMaximum")));
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task BurstyTransferProducesRenderedEvidenceAndBoundedRatesAsync(bool dark) => OnStaAsync(() =>
+    {
+        Host.ApplicationTheme previous = Host.ThemeManager.Current;
+        try
+        {
+            Host.ThemeManager.SetCurrent(dark ? Host.ApplicationTheme.Dark : Host.ApplicationTheme.Light);
+            using var graph = new Host.OperationPerformanceGraph { Size = new(803, 180) };
+            double[] targets = [40, 90, 55, 110, 35, 80, 45, 100];
+            var rates = new List<double>();
+            double totalVariation = 0;
+            double accelerationVariation = 0;
+            double lastDelta = 0;
+            for (int frame = 0; frame < 1_200; frame++)
+            {
+                if (frame % 8 == 0) graph.SetRate(targets[frame / 8 % targets.Length]);
+                double before = graph.DisplayedRate;
+                graph.AdvanceAnimation(16);
+                graph.SetCompletionPercentage(5 + frame * 90D / 1_199, animate: false);
+                Assert.InRange(graph.DisplayedRate, 0, targets.Max());
+                double delta = graph.DisplayedRate - before;
+                totalVariation += Math.Abs(delta);
+                accelerationVariation += Math.Abs(delta - lastDelta);
+                lastDelta = delta;
+                rates.Add(graph.DisplayedRate);
+            }
+            if (Environment.GetEnvironmentVariable("MULTIEXPLORER_GRAPH_CAPTURE") is { Length: > 0 } capture)
+            {
+                Directory.CreateDirectory(capture);
+                string name = dark ? "dark" : "light";
+                using Bitmap image = Render(graph);
+                image.Save(Path.Combine(capture, $"bursty-copy-{name}.png"));
+                File.WriteAllText(Path.Combine(capture, $"bursty-copy-{name}.json"),
+                    System.Text.Json.JsonSerializer.Serialize(new { TotalVariation = totalVariation,
+                        AccelerationVariation = accelerationVariation, Rates = rates }));
+            }
+        }
+        finally { Host.ThemeManager.SetCurrent(previous); }
+    });
+
+    [Fact]
     public Task HiddenAndPausedGraphsStopTheirTimerAsync() => OnStaAsync(() =>
     {
         using var graph = new Host.OperationPerformanceGraph();

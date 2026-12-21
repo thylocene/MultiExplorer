@@ -151,6 +151,72 @@ public sealed class CopyPreflightTests(Xunit.Abstractions.ITestOutputHelper outp
     public void WorkerCount_IsBoundedForLocalAndNetworkPaths(string source, string target, int expected) =>
         Assert.Equal(expected, CopyPreflight.GetWorkerCount(Request(source, target)));
 
+    [Theory]
+    [InlineData(0, 256)]
+    [InlineData(1, 16)]
+    [InlineData(8, 16)]
+    [InlineData(8, 256)]
+    [InlineData(32, 256)]
+    [InlineData(33, 256)]
+    [InlineData(128, 16)]
+    public async Task MergeScan_PreservesEveryConflictAndMetadataAcrossLookupBoundaries(int selected, int unrelated)
+    {
+        string root = CreateRoot();
+        try
+        {
+            string source = Directory.CreateDirectory(Path.Combine(root, "payload")).FullName;
+            string destination = Directory.CreateDirectory(Path.Combine(root, "target")).FullName;
+            string merged = Directory.CreateDirectory(Path.Combine(destination, "payload")).FullName;
+            for (int index = 0; index < unrelated; index++)
+                await File.WriteAllTextAsync(Path.Combine(merged, $"aaa-unrelated-{index:D3}.txt"), "untouched");
+            DateTime sourceDate = new(2021, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+            DateTime targetDate = sourceDate.AddYears(-1);
+            ulong bytes = 0;
+            for (int index = 0; index < selected; index++)
+            {
+                string name = $"zzz-selected-{index:D3}.txt";
+                string contents = $"source-{index}";
+                string path = Path.Combine(source, name);
+                await File.WriteAllTextAsync(path, contents);
+                File.SetLastWriteTimeUtc(path, sourceDate);
+                bytes += (ulong)contents.Length;
+                if (index % 2 != 0) continue;
+                path = Path.Combine(merged, name.ToUpperInvariant());
+                await File.WriteAllTextAsync(path, $"target-{index}");
+                File.SetLastWriteTimeUtc(path, targetDate);
+            }
+
+            CopyPlan plan = await CopyPreflight.ScanAsync(Request(source, destination), _ => { }, default);
+            Assert.Equal(selected + 1, plan.Metrics.ItemCount);
+            Assert.Equal(bytes, plan.Metrics.TotalBytes);
+            Assert.Equal((selected + 1) / 2, plan.Conflicts);
+            Assert.Equal(selected / 2, plan.NonConflictingItems.Count);
+            Assert.All(plan.ConflictItems, conflict =>
+            {
+                Assert.Equal(sourceDate, conflict.Source.LastWriteTimeUtc);
+                Assert.Equal(targetDate, conflict.Destination.LastWriteTimeUtc);
+                Assert.Equal(new FileInfo(conflict.Source.FullPath).Length, conflict.Source.Length);
+                Assert.Equal(new FileInfo(conflict.Destination.FullPath).Length, conflict.Destination.Length);
+                Assert.False(conflict.SameDateAndSize);
+            });
+            Assert.Equal(unrelated + (selected + 1) / 2, Directory.GetFiles(merged).Length);
+
+            if (selected > 1)
+            {
+                string added = Path.Combine(merged, "zzz-selected-001.txt");
+                await File.WriteAllTextAsync(added, "new destination arrival");
+                File.SetLastWriteTimeUtc(added, targetDate.AddDays(1));
+                CopyPlan updated = await CopyPreflight.ScanAsync(Request(source, destination), _ => { }, default);
+                Assert.Equal(plan.Conflicts + 1, updated.Conflicts);
+                CopyConflict arrival = Assert.Single(updated.ConflictItems,
+                    conflict => Path.GetFileName(conflict.Source.FullPath) == "zzz-selected-001.txt");
+                Assert.Equal(new FileInfo(added).Length, arrival.Destination.Length);
+                Assert.Equal(targetDate.AddDays(1), arrival.Destination.LastWriteTimeUtc);
+            }
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     private static FileOperationRequest Request(string source, string destination) => new()
     {
         Kind = FileOperationKind.Copy, Sources = [source], Destination = destination,

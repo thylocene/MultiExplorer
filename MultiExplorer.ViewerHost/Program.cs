@@ -22,10 +22,10 @@ internal static class Program
             AppDomain.CurrentDomain.AssemblyResolve += ResolveRendererAssembly;
             RuntimeHelpers.RunClassConstructor(typeof(SettingHelper).TypeHandle);
             typeof(SettingHelper).GetField("LocalDataPath", BindingFlags.Public | BindingFlags.Static)!.SetValue(null, state);
-            SettingHelper.Set("AllowDarkTheme", false, "QuickLook.Plugin.TextViewer");
+            SettingHelper.Set("AllowDarkTheme", true, "QuickLook.Plugin.TextViewer");
             Run(pipe, log);
         }
-        catch (Exception ex) { File.WriteAllText(log, ex.ToString()); Environment.ExitCode = 1; }
+        catch (Exception ex) { Trace(log, ex.ToString()); Environment.ExitCode = 1; }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -39,8 +39,15 @@ internal static class Program
         app.Run();
     }
 
-    internal static void Trace(string log, string message) =>
-        File.AppendAllText(log, $"{DateTimeOffset.Now:O} {message}{Environment.NewLine}");
+    internal static void Trace(string log, string message)
+    {
+        try { File.AppendAllText(log, $"{DateTimeOffset.Now:O} {message}{Environment.NewLine}"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or System.Security.SecurityException or ArgumentException or NotSupportedException)
+        {
+            System.Diagnostics.Debug.WriteLine($"Renderer logging unavailable: {ex.Message}");
+        }
+    }
 
     private static Assembly? ResolveRendererAssembly(object? sender, ResolveEventArgs args)
     {

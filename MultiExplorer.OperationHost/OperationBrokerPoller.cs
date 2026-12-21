@@ -5,7 +5,8 @@ namespace MultiExplorer;
 internal sealed record OperationBrokerSnapshot(
     IReadOnlyList<FileOperationRequest> NewRequests,
     IReadOnlyDictionary<Guid, FileOperationState?> States,
-    bool HasPendingRequests);
+    bool HasPendingRequests,
+    bool ReleaseRequested = false);
 
 /// <summary>All queue discovery and status reads run on the broker's single background poll.</summary>
 internal sealed class OperationBrokerPoller(
@@ -69,7 +70,8 @@ internal sealed class OperationBrokerPoller(
             }
             cancellationToken.ThrowIfCancellationRequested();
             return new(requests, states,
-                Directory.EnumerateFiles(FileOperationStore.DirectoryPath, "*.request.json").Any());
+                Directory.EnumerateFiles(FileOperationStore.DirectoryPath, "*.request.json").Any(),
+                FileOperationStore.IsBrokerReleaseRequested());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

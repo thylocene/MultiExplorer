@@ -56,7 +56,6 @@ public sealed class ResponsivenessTests(Xunit.Abstractions.ITestOutputHelper out
             form.Controls.Add(pane);
             Invoke(pane, "AddHostInternal", folder.Path);
             Set(pane, "_active", 0);
-            Set(pane.GetTabHost(0), "_nextPathRefreshTick", long.MaxValue);
             var list = Get<ListView>(pane, "_filterListView");
             list.Visible = true;
             folder.Install();
@@ -140,34 +139,39 @@ public sealed class ResponsivenessTests(Xunit.Abstractions.ITestOutputHelper out
     [InlineData(100001)]
     public async Task PreparedRows_BoundRetainedDirectoriesAndItemsAndClearOnDisposal(int count)
     {
-        using var first = new SnapshotFolder(count);
-        using var second = new SnapshotFolder(count);
-        using var third = new SnapshotFolder(10);
-        await PanelInitialLoadingTests.RunOnStaAsync(async form =>
+        int capacity = Math.Min(ManagedDetailsListView.MaximumPreparedDirectories,
+            ManagedDetailsListView.MaximumPreparedDirectoryItems / count);
+        SnapshotFolder[] folders = Enumerable.Range(0, capacity + 1)
+            .Select(_ => new SnapshotFolder(count)).ToArray();
+        try
         {
-            using var list = new ManagedDetailsListView { Dock = DockStyle.Fill };
-            form.Controls.Add(list);
-            object? firstRows = null;
-            var cache = Get<ICollection>(list, "_preparedDirectories");
-            foreach (SnapshotFolder folder in new[] { first, second, third })
+            await PanelInitialLoadingTests.RunOnStaAsync(async form =>
             {
-                folder.Install();
-                list.ShowDirectory(folder.Path, true);
-                await UntilAsync(() => list.HasCompletedLoad(folder.Path));
-                firstRows ??= Get<object>(list, "_entries");
-                Assert.True(cache.Count <= ManagedDetailsListView.MaximumPreparedDirectories);
-                int retained = cache.Cast<object>().Sum(rows => ((DirectorySnapshot)rows.GetType()
-                    .GetProperty("Snapshot", Instance)!.GetValue(rows)!).Items.Count);
-                Assert.True(retained <= ManagedDetailsListView.MaximumPreparedDirectoryItems);
-            }
-            Assert.Equal(ManagedDetailsListView.MaximumPreparedDirectories, cache.Count);
-            first.Install();
-            list.ShowDirectory(first.Path, true);
-            await UntilAsync(() => list.HasCompletedLoad(first.Path));
-            Assert.NotSame(firstRows, Get<object>(list, "_entries"));
-            list.Dispose();
-            Assert.Empty(cache);
-        });
+                using var list = new ManagedDetailsListView { Dock = DockStyle.Fill };
+                form.Controls.Add(list);
+                object? firstRows = null;
+                var cache = Get<ICollection>(list, "_preparedDirectories");
+                foreach (SnapshotFolder folder in folders)
+                {
+                    folder.Install();
+                    list.ShowDirectory(folder.Path, true);
+                    await UntilAsync(() => list.HasCompletedLoad(folder.Path));
+                    firstRows ??= Get<object>(list, "_entries");
+                    Assert.True(cache.Count <= ManagedDetailsListView.MaximumPreparedDirectories);
+                    int retained = cache.Cast<object>().Sum(rows => ((DirectorySnapshot)rows.GetType()
+                        .GetProperty("Snapshot", Instance)!.GetValue(rows)!).Items.Count);
+                    Assert.True(retained <= ManagedDetailsListView.MaximumPreparedDirectoryItems);
+                }
+                Assert.True(cache.Count < folders.Length, "The fixture must exceed a cache limit and evict an entry.");
+                folders[0].Install();
+                list.ShowDirectory(folders[0].Path, true);
+                await UntilAsync(() => list.HasCompletedLoad(folders[0].Path));
+                Assert.NotSame(firstRows, Get<object>(list, "_entries"));
+                list.Dispose();
+                Assert.Empty(cache);
+            });
+        }
+        finally { foreach (SnapshotFolder folder in folders) folder.Dispose(); }
     }
 
     [Fact]
@@ -271,7 +275,6 @@ public sealed class ResponsivenessTests(Xunit.Abstractions.ITestOutputHelper out
         form.Controls.Add(pane);
         Invoke(pane, "AddHostInternal", folder.Path);
         Set(pane, "_active", 0);
-        Set(pane.GetTabHost(0), "_nextPathRefreshTick", long.MaxValue);
         Get<ListView>(pane, "_filterListView").Visible = true;
         folder.Install();
         return pane;

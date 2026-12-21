@@ -73,6 +73,8 @@ public sealed class ReviewedCopyExecutionTests
             {
                 await File.WriteAllTextAsync(Path.Combine(source, name), "source " + name);
                 await File.WriteAllTextAsync(Path.Combine(destination, name), "target " + name);
+                File.SetLastWriteTimeUtc(Path.Combine(source, name), new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc));
+                File.SetLastWriteTimeUtc(Path.Combine(destination, name), new DateTime(2021, 2, 3, 4, 5, 6, DateTimeKind.Utc));
             }
             await File.WriteAllTextAsync(Path.Combine(source, "new", "child.txt"), "new child");
             await File.WriteAllTextAsync(Path.Combine(destination, "both (2).txt"), "existing numbered copy");

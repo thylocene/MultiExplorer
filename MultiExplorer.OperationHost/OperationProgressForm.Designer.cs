@@ -8,9 +8,11 @@ internal sealed partial class OperationProgressForm
 
     private void InitializeComponent()
     {
+        MinimizeBox = true;
+        ShowInTaskbar = true;
         ShowIcon = true;
         using Stream? iconStream = typeof(OperationProgressForm).Assembly
-            .GetManifestResourceStream("MultiExplorer.MultiExplorer-Installer.ico");
+            .GetManifestResourceStream("MultiExplorer.FileOperations.ico");
         if (iconStream is null) return;
         using var embeddedIcon = new Icon(iconStream);
         _titleIcon = (Icon)embeddedIcon.Clone();

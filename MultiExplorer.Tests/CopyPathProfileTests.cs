@@ -111,25 +111,76 @@ public sealed class CopyPathProfileTests
     }
 
     [Theory]
-    [InlineData(false, 0, 1, 1)]
-    [InlineData(false, 1, 1, 1)]
-    [InlineData(false, 2, 2, 2)]
-    [InlineData(false, 4, 4, 4)]
-    [InlineData(false, 8, 8, 4)]
-    [InlineData(false, 16, 16, 4)]
-    [InlineData(false, 64, 16, 4)]
-    [InlineData(true, 0, 2, 2)]
-    [InlineData(true, 1, 2, 2)]
-    [InlineData(true, 2, 4, 2)]
-    [InlineData(true, 4, 8, 2)]
-    [InlineData(true, 64, 8, 2)]
-    public void TransferConcurrency_IsBoundedForLocalAndNetworkCopies(bool network, int cpus, int workers, int largeFiles)
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    public void HigherConcurrencyRequiresConfirmedSolidStateStorageAtBothEnds(
+        bool sourceSolidState, bool destinationSolidState, bool expected)
     {
-        CopyTransferLimits limits = CopyTransferLimits.Create(network, cpus);
-        Assert.Equal(workers, limits.FileWorkers);
-        Assert.Equal(largeFiles, limits.LargeFiles);
-        Assert.Equal(Math.Min(2, workers), limits.DirectoryWorkers);
+        var request = Request([@"C:\first", @"C:\second"], @"D:\destination");
+        var queries = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        CopyPathProfile profile = CopyPathProfile.Create(request, static _ => DriveType.Fixed,
+            getVolumeFeatures: root =>
+            {
+                queries[root] = queries.GetValueOrDefault(root) + 1;
+                return new(true, IsSolidState: root.StartsWith('C') ? sourceSolidState : destinationSolidState);
+            });
+        Assert.Equal(expected, profile.UsesOnlySolidStateStorage);
+        Assert.True(profile.CanFastCopy);
+        Assert.Equal(2, queries.Count);
+        Assert.All(queries.Values, count => Assert.Equal(1, count));
     }
+
+    [Theory]
+    [InlineData(@"\\server\share\source", @"C:\target")]
+    [InlineData(@"C:\source", @"\\server\share\target")]
+    [InlineData(@"Z:\source", @"C:\target")]
+    public void NetworkPathsNeverOptIntoLocalSolidStateLimits(string source, string destination)
+    {
+        CopyPathProfile profile = CopyPathProfile.Create(Request([source], destination),
+            root => root.StartsWith('Z') ? DriveType.Network : DriveType.Fixed,
+            getMappedRoot: _ => @"\\server\share",
+            getVolumeFeatures: _ => new(true, IsSolidState: true));
+        Assert.True(profile.CanFastCopy);
+        Assert.True(profile.UsesNetwork);
+        Assert.False(profile.UsesOnlySolidStateStorage);
+    }
+
+    [Theory]
+    [InlineData(false, true, true, 128, 32768, 16, 4)]
+    [InlineData(false, true, true, 128, 524288, 16, 4)]
+    [InlineData(false, true, true, 128, 524289, 16, 1)]
+    [InlineData(false, true, true, 127, 32768, 16, 1)]
+    [InlineData(false, true, true, 128, 32768, 1, 1)]
+    [InlineData(false, true, true, 128, 32768, 2, 2)]
+    [InlineData(false, true, true, 128, 32768, 3, 3)]
+    [InlineData(false, true, true, 128, 32768, 64, 4)]
+    [InlineData(false, true, false, 128, 32768, 16, 2)]
+    [InlineData(false, true, false, 128, 32768, 1, 1)]
+    [InlineData(false, true, true, 8, 33554432, 16, 1)]
+    [InlineData(false, true, true, 0, 0, 16, 1)]
+    [InlineData(true, false, true, 128, 32768, 16, 4)]
+    [InlineData(true, false, false, 128, 32768, 16, 4)]
+    [InlineData(false, false, true, 128, 32768, 16, 4)]
+    [InlineData(false, false, false, 128, 32768, 16, 4)]
+    public void WorkerLimitsRespectMediaCpuWorkloadAndLargeFileCap(bool network, bool sameVolume,
+        bool solidState, int count, int bytesPerItem, int cpu, int expected)
+    {
+        CopyTransferLimits limits = CopyTransferLimits.Create(network, sameVolume, count,
+            (ulong)count * (ulong)bytesPerItem, cpu, solidState);
+        Assert.Equal(expected, limits.FileWorkers);
+        Assert.Equal(1, limits.LargeFiles);
+    }
+
+    [Theory]
+    [InlineData(@"\\server\share\")]
+    [InlineData(@"\\?\UNC\server\share\")]
+    [InlineData(@"\\.\PhysicalDrive0")]
+    [InlineData(@"C:\not-a-volume-root")]
+    [InlineData(@"C:")]
+    public void StorageDeviceProbeRejectsNonLocalVolumeRootsWithoutAccessingThem(string path) =>
+        Assert.False(NativeFileCopy.IsSolidStateVolume(path));
 
     private static FileOperationRequest Request(string[] sources, string destination) => new()
     {

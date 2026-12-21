@@ -357,6 +357,126 @@ public sealed class CopyConflictIntegrationTests
         }
     }
 
+    [Theory]
+    [InlineData(false, "Replace")]
+    [InlineData(true, "Replace")]
+    [InlineData(false, "Skip")]
+    [InlineData(true, "Skip")]
+    [InlineData(false, "Review replace")]
+    [InlineData(true, "Review replace")]
+    [InlineData(false, "Keep both")]
+    [InlineData(true, "Keep both")]
+    [InlineData(false, "Cancel")]
+    [InlineData(true, "Cancel")]
+    [InlineData(false, "Request cancellation")]
+    [InlineData(true, "Request cancellation")]
+    [InlineData(false, "Review with arrival")]
+    [InlineData(true, "Review with arrival")]
+    public async Task Broker_MoveConflictsUseThemedChoicesAndPreserveSourcesAsync(bool dark, string choice)
+    {
+        DirectoryInfo root = Directory.CreateTempSubdirectory("MultiExplorer.MoveConflict.");
+        string? previousStore = Environment.GetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable);
+        Process? process = null;
+        try
+        {
+            string source = root.CreateSubdirectory("source").FullName;
+            string target = root.CreateSubdirectory("destination").FullName;
+            string movedFolder = Directory.CreateDirectory(Path.Combine(target, "source")).FullName;
+            foreach (string folder in new[] { source, movedFolder })
+            {
+                Directory.CreateDirectory(Path.Combine(folder, "nested"));
+                Directory.CreateDirectory(Path.Combine(folder, "merged-empty"));
+            }
+            foreach (string relative in new[] { "existing.txt", "nested/existing.txt" })
+            {
+                await File.WriteAllTextAsync(Path.Combine(source, relative), "replacement " + relative);
+                await File.WriteAllTextAsync(Path.Combine(movedFolder, relative), "original " + relative);
+            }
+            await File.WriteAllTextAsync(Path.Combine(source, "new.txt"), "new file");
+            Directory.CreateDirectory(Path.Combine(source, "new", "empty"));
+            await File.WriteAllTextAsync(Path.Combine(source, "new", "child.txt"), "new child");
+            Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable,
+                Path.Combine(root.FullName, "operations"));
+            Guid id = Guid.NewGuid();
+            ApplicationTheme theme = dark ? ApplicationTheme.Dark : ApplicationTheme.Light;
+            FileOperationStore.WriteRequest(new()
+            {
+                Id = id, Kind = FileOperationKind.Move, Sources = [source], Destination = target,
+                UseFastLocalMove = dark, CreatedUtc = DateTime.UtcNow, Theme = theme,
+            });
+            process = Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(AppContext.BaseDirectory, "MultiExplorer.OperationHost.exe"),
+                UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden,
+                ArgumentList = { "--broker", "--exit-when-idle" },
+            });
+            Assert.NotNull(process);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            string button = choice switch
+            {
+                "Replace" => "Replace existing files",
+                "Skip" => "Skip existing files",
+                "Cancel" or "Request cancellation" => "Cancel move",
+                _ => "Let me decide for each file",
+            };
+            IntPtr decision = await FindButtonAsync(process.Id, button, timeout.Token);
+            AssertWindowTheme(decision, theme);
+            FileOperationState waiting = FileOperationStore.TryReadState(FileOperationStore.StatePath(id))!;
+            Assert.Equal(FileOperationPhase.AwaitingDecision, waiting.Phase);
+            Assert.Equal(2, waiting.Conflicts);
+            Assert.False(File.Exists(Path.Combine(movedFolder, "new.txt")));
+            Assert.Equal("replacement existing.txt", await File.ReadAllTextAsync(Path.Combine(source, "existing.txt")));
+            Assert.Equal("original existing.txt", await File.ReadAllTextAsync(Path.Combine(movedFolder, "existing.txt")));
+            if (choice == "Request cancellation") FileOperationStore.RequestCancellation(id);
+            else NativeMethods.PostMessage(decision, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+            if (choice is "Review replace" or "Keep both" or "Review with arrival")
+            {
+                IntPtr sourceHeader = await FindButtonAsync(process.Id, "Files being moved", timeout.Token);
+                AssertWindowTheme(sourceHeader, theme);
+                NativeMethods.PostMessage(sourceHeader, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+                if (choice == "Keep both")
+                    NativeMethods.PostMessage(await FindButtonAsync(process.Id, "Files already in the destination", timeout.Token),
+                        0x00F5, IntPtr.Zero, IntPtr.Zero);
+                if (choice == "Review with arrival")
+                    await File.WriteAllTextAsync(Path.Combine(source, "late.txt"), "arrived after review");
+                NativeMethods.PostMessage(await FindButtonAsync(process.Id, "Continue", timeout.Token),
+                    0x00F5, IntPtr.Zero, IntPtr.Zero);
+            }
+            await process.WaitForExitAsync(timeout.Token);
+            FileOperationState state = FileOperationStore.TryReadState(FileOperationStore.StatePath(id))!;
+            bool cancelled = choice is "Cancel" or "Request cancellation";
+            Assert.Equal(cancelled ? FileOperationStatus.Cancelled : FileOperationStatus.Completed, state.Status);
+            Assert.False(state.UsedFastMove);
+            foreach (string relative in new[] { "existing.txt", "nested/existing.txt" })
+            {
+                bool replaced = choice is "Replace" or "Review replace" or "Review with arrival";
+                Assert.Equal((replaced ? "replacement " : "original ") + relative,
+                    await File.ReadAllTextAsync(Path.Combine(movedFolder, relative)));
+                Assert.Equal(cancelled || choice == "Skip", File.Exists(Path.Combine(source, relative)));
+                if (choice == "Keep both")
+                    Assert.Equal("replacement " + relative, await File.ReadAllTextAsync(
+                        Path.Combine(movedFolder, Path.GetDirectoryName(relative)!, "existing (2).txt")));
+            }
+            Assert.Equal(!cancelled, File.Exists(Path.Combine(movedFolder, "new.txt")));
+            Assert.Equal(!cancelled, Directory.Exists(Path.Combine(movedFolder, "new", "empty")));
+            Assert.Equal(cancelled || choice is "Skip" or "Review with arrival", Directory.Exists(source));
+            if (!cancelled) Assert.False(Directory.Exists(Path.Combine(source, "merged-empty")));
+            if (choice == "Review with arrival")
+                Assert.Equal("arrived after review", await File.ReadAllTextAsync(Path.Combine(source, "late.txt")));
+        }
+        finally
+        {
+            if (process is { HasExited: false })
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+            }
+            process?.Dispose();
+            Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, previousStore);
+            root.Delete(recursive: true);
+        }
+    }
+
     private static void AssertWindowTheme(IntPtr child, ApplicationTheme theme)
     {
         Assert.Equal(0, DwmGetWindowAttribute(GetAncestor(child, 2), 20, out int dark, sizeof(int)));

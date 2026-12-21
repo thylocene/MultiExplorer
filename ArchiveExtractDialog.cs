@@ -4,9 +4,12 @@ internal sealed partial class ArchiveExtractDialog : Form
 {
     internal string Destination => txtDestination.Text.Trim();
     internal bool Overwrite => chkOverwrite.Checked;
+    internal bool ShowExtractedFolder => _showCompletionOption && chkShowExtracted.Checked;
+    private readonly bool _showCompletionOption;
 
-    internal ArchiveExtractDialog(string destination)
+    internal ArchiveExtractDialog(string destination, bool showCompletionOption = false)
     {
+        _showCompletionOption = showCompletionOption;
         InitializeComponent();
         txtDestination.Text = destination;
         ThemeManager.ApplyTo(this);

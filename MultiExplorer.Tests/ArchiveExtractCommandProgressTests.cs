@@ -5,6 +5,41 @@ namespace MultiExplorer.Tests;
 [Collection("MainForm startup")]
 public sealed class ArchiveExtractCommandProgressTests
 {
+    [Fact]
+    public async Task FinishedNotificationCannotBeFollowedByAPendingProgressTick()
+    {
+        await ArchiveDragDropTests.WithArchiveAsync(async (root, archive) =>
+            await PanelInitialLoadingTests.RunOnStaAsync(async owner =>
+            {
+                var updates = new ConcurrentQueue<ArchiveDropUpdate>();
+                using var view = new ArchiveBrowserControl(archive, createExtractionUpdates: () =>
+                    new CallbackObserver(value =>
+                    {
+                        updates.Enqueue(value);
+                        if (!value.Finished) return;
+                        void DeliverPendingTick()
+                        {
+                            ArchiveExtractionProgressForm? window = Application.OpenForms
+                                .OfType<ArchiveExtractionProgressForm>()
+                                .FirstOrDefault(window => ReferenceEquals(window.Owner, owner));
+                            if (window is null) return;
+                            window.Report(new("pending file", 4, 4));
+                            typeof(ArchiveExtractionProgressForm).GetMethod("timerProgress_Tick",
+                                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                                .Invoke(window, [null, EventArgs.Empty]);
+                        }
+                        if (owner.InvokeRequired) owner.Invoke((MethodInvoker)DeliverPendingTick);
+                        else DeliverPendingTick();
+                    }));
+                owner.Controls.Add(view);
+                await view.LoadArchiveAsync();
+                await view.ExtractFilesAsync(Path.Combine(root, "ordered-completion"), all: true, overwrite: false);
+                Assert.Equal(1, updates.Count(update => update.Finished));
+                Assert.True(updates.Last().Finished);
+                Assert.StartsWith("Extracted", view.Controls.Find("lblStatus", true).Single().Text);
+            }));
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
@@ -104,5 +139,10 @@ public sealed class ArchiveExtractCommandProgressTests
     private sealed class Observer(ConcurrentQueue<ArchiveDropUpdate> updates) : IProgress<ArchiveDropUpdate>
     {
         public void Report(ArchiveDropUpdate value) => updates.Enqueue(value);
+    }
+
+    private sealed class CallbackObserver(Action<ArchiveDropUpdate> report) : IProgress<ArchiveDropUpdate>
+    {
+        public void Report(ArchiveDropUpdate value) => report(value);
     }
 }

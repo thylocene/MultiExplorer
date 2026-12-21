@@ -79,6 +79,20 @@ public sealed class SettingsFormTests
                         AssertFullyVisible(form, button);
                         Assert.True(button.Width >= TextRenderer.MeasureText(button.Text, button.Font).Width);
                     }
+                    if (page.Name == "tabIntegration")
+                    {
+                        var openLog = (RoundedButton)form.Controls.Find("btnOpenLog", true).Single();
+                        var clearLog = (RoundedButton)form.Controls.Find("btnClearLog", true).Single();
+                        foreach (RoundedButton button in new[] { openLog, clearLog })
+                        {
+                            Assert.True(button.Visible);
+                            AssertFullyVisible(form, button);
+                            Assert.True(button.Parent!.ClientRectangle.Contains(button.Bounds),
+                                button.Name + " extends beyond the log actions.");
+                            Assert.True(button.Width >= TextRenderer.MeasureText(button.Text, button.Font).Width);
+                        }
+                        Assert.False(openLog.Bounds.IntersectsWith(clearLog.Bounds));
+                    }
                 }
                 tabs.SelectedIndex = 0;
                 ((RoundedButton)form.Controls.Find("btnOpenExplorerOptions", true).Single()).PerformClick();
@@ -100,6 +114,55 @@ public sealed class SettingsFormTests
                 Assert.Equal(100, form.MaximumTabsPerPane);
             }
             finally { ThemeManager.SetCurrent(previous); }
+        });
+    }
+
+    [Fact]
+    public void DismissButton_TracksUnsavedValuesAndReturnsToCloseWhenTheyAreRestored()
+    {
+        RunOnSta(() =>
+        {
+            using var form = new SettingsForm(new SettingsDialogState(ApplicationTheme.Light,
+                0, 0, true, false, false, true, false, false, false,
+                ShowStartupNotification: false), () => { });
+            var dismiss = (RoundedButton)form.Controls.Find("btnCancel", true).Single();
+            Assert.Equal("Close", dismiss.Text);
+            Assert.Equal(DialogResult.Cancel, dismiss.DialogResult);
+            foreach (string name in new[]
+            {
+                "chkConfirmDeletions", "chkOpenDroppedTabs", "chkSortFoldersWithFiles",
+                "chkBrowseArchives", "chkArchiveAppendDateTime", "chkFastLocalCopy",
+                "chkFastCompressedDestinations", "chkFastLocalMove", "chkDirect3DRendering",
+                "chkSmoothScrolling", "chkStartWithWindows", "chkShowStartupNotification",
+                "chkMinimizeToTray", "chkMultipleViewerWindows",
+            })
+            {
+                var option = (CheckBox)form.Controls.Find(name, true).Single();
+                bool initial = option.Checked;
+                option.Checked = !initial;
+                Assert.Equal("Cancel", dismiss.Text);
+                option.Checked = initial;
+                Assert.Equal("Close", dismiss.Text);
+            }
+
+            var theme = (ComboBox)form.Controls.Find("cmbTheme", true).Single();
+            theme.SelectedIndex = 1;
+            Assert.Equal("Cancel", dismiss.Text);
+            var tabs = (NumericUpDown)form.Controls.Find("nudMaximumTabsPerPane", true).Single();
+            decimal original = tabs.Value;
+            tabs.Value++;
+            theme.SelectedIndex = 0;
+            Assert.Equal("Cancel", dismiss.Text);
+            tabs.Value = original;
+            Assert.Equal("Close", dismiss.Text);
+
+            foreach (string name in new[] { "rdoBuiltInViewer", "rdoQuickLook" })
+            {
+                ((RadioButton)form.Controls.Find(name, true).Single()).Checked = true;
+                Assert.Equal("Cancel", dismiss.Text);
+                ((RadioButton)form.Controls.Find("rdoViewerDisabled", true).Single()).Checked = true;
+                Assert.Equal("Close", dismiss.Text);
+            }
         });
     }
 
@@ -236,6 +299,63 @@ public sealed class SettingsFormTests
                 Assert.Contains(ThemeManager.MenuHighlightText.ToArgb(),
                     Enumerable.Range(4, 80).SelectMany(x => Enumerable.Range(0, bitmap.Height)
                         .Select(y => bitmap.GetPixel(x, y).ToArgb())));
+            }
+            finally { ThemeManager.SetCurrent(previous); }
+        });
+    }
+
+    [Theory]
+    [InlineData(ApplicationTheme.Light, 1f)]
+    [InlineData(ApplicationTheme.Light, 1.5f)]
+    [InlineData(ApplicationTheme.Light, 2f)]
+    [InlineData(ApplicationTheme.Light, 2.5f)]
+    [InlineData(ApplicationTheme.Dark, 1f)]
+    [InlineData(ApplicationTheme.Dark, 1.5f)]
+    [InlineData(ApplicationTheme.Dark, 2f)]
+    [InlineData(ApplicationTheme.Dark, 2.5f)]
+    public void ThemeDropdown_FocusCueUsesThePaintedBackground(ApplicationTheme theme, float scale)
+    {
+        RunOnSta(() =>
+        {
+            ApplicationTheme previous = ThemeManager.Current;
+            try
+            {
+                ThemeManager.SetCurrent(theme);
+                using var form = new SettingsForm(new SettingsDialogState(theme,
+                    0, 0, false, false, false, true, false, false, false), () => { });
+                var combo = (ComboBox)form.Controls.Find("cmbTheme", true).Single();
+                combo.SelectedIndex = 1;
+                using var font = new Font(combo.Font.FontFamily, combo.Font.SizeInPoints * scale);
+                var bounds = new Rectangle(0, 0, (int)(180 * scale), (int)(30 * scale));
+                using var unfocused = new Bitmap(bounds.Width, bounds.Height);
+                using var focused = new Bitmap(bounds.Width, bounds.Height);
+                void Render(Bitmap bitmap, bool focus)
+                {
+                    using Graphics graphics = Graphics.FromImage(bitmap);
+                    DrawItemState state = DrawItemState.Selected | DrawItemState.ComboBoxEdit;
+                    if (focus) state |= DrawItemState.Focus;
+                    var args = new DrawItemEventArgs(graphics, font, bounds, 1, state,
+                        Color.White, Color.FromArgb(0, 120, 215));
+                    typeof(ComboBox).GetMethod("OnDrawItem",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                        .Invoke(combo, [args]);
+                }
+                Render(unfocused, false);
+                Render(focused, true);
+                Point[] border = Enumerable.Range(0, bounds.Width)
+                    .SelectMany(x => new[] { new Point(x, 0), new Point(x, bounds.Height - 1) })
+                    .Concat(Enumerable.Range(1, bounds.Height - 2)
+                        .SelectMany(y => new[] { new Point(0, y), new Point(bounds.Width - 1, y) }))
+                    .ToArray();
+                Assert.Contains(border, point => focused.GetPixel(point.X, point.Y).ToArgb()
+                    != unfocused.GetPixel(point.X, point.Y).ToArgb());
+                if (!SystemInformation.HighContrast)
+                    Assert.DoesNotContain(border, point =>
+                    {
+                        Color pixel = focused.GetPixel(point.X, point.Y);
+                        return pixel.R > pixel.B + 32 && pixel.R > pixel.G + 16;
+                    });
+                Assert.Equal(ApplicationTheme.Dark, form.SelectedTheme);
             }
             finally { ThemeManager.SetCurrent(previous); }
         });

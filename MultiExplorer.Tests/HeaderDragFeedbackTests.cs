@@ -80,7 +80,7 @@ public sealed class HeaderDragFeedbackTests
         }, virtualRows: true);
 
     private static Control GetScrollBarSurface(ListView list) =>
-        (Control)GetField(GetField(list, "_verticalScrollBar")!, "_surface")!;
+        (Control)GetField(GetField(list, "_verticalScrollBar")!, "_verticalSurface")!;
 
     private static Bitmap RenderControl(Control control)
     {
