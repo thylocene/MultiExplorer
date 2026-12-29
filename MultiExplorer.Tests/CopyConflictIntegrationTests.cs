@@ -8,6 +8,99 @@ namespace MultiExplorer.Tests;
 public sealed class CopyConflictIntegrationTests
 {
     [Theory]
+    [InlineData(false, "Replace existing files")]
+    [InlineData(true, "Replace existing files")]
+    [InlineData(false, "Skip existing files")]
+    [InlineData(true, "Skip existing files")]
+    [InlineData(false, "Let me decide for each file")]
+    [InlineData(true, "Let me decide for each file")]
+    [InlineData(false, "Cancel copy")]
+    [InlineData(true, "Cancel copy")]
+    public async Task Broker_CopyBatchUsesOneConflictDecisionAcrossFoldersAsync(bool fast, string choice)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
+            "MultiExplorer.SyncBatch.Tests", Guid.NewGuid().ToString("N"))).FullName;
+        string? previousStore = Environment.GetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable);
+        Process? process = null;
+        try
+        {
+            var items = new List<FileOperationCopyItem>();
+            var targets = new List<string>();
+            for (int index = 0; index < 3; index++)
+            {
+                // Include both directions and identical names in separate folders.
+                string source = Directory.CreateDirectory(Path.Combine(root,
+                    index % 2 == 0 ? "left" : "right", $"folder-{index}")).FullName;
+                string destination = Directory.CreateDirectory(Path.Combine(root,
+                    index % 2 == 0 ? "right" : "left", $"folder-{index}")).FullName;
+                string existing = Path.Combine(destination, "same.txt");
+                await File.WriteAllTextAsync(existing, "original");
+                await File.WriteAllTextAsync(Path.Combine(source, "same.txt"), $"replacement {index}");
+                if (fast && index == 0)
+                    await NtfsCompressionTests.CompressAsync(Path.Combine(source, "same.txt"));
+                await File.WriteAllTextAsync(Path.Combine(source, "new.txt"), $"new {index}");
+                targets.Add(existing);
+                items.Add(new(Path.Combine(source, "same.txt"), destination));
+                items.Add(new(Path.Combine(source, "new.txt"), destination));
+            }
+            Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, Path.Combine(root, "operations"));
+            Guid id = Guid.NewGuid();
+            FileOperationStore.WriteRequest(new()
+            {
+                Id = id, Kind = FileOperationKind.Copy, Sources = items.Select(item => item.Source).ToArray(),
+                Destination = items[0].Destination, CopyItems = items.ToArray(), UseFastLocalCopy = fast,
+                CreatedUtc = DateTime.UtcNow, Theme = ApplicationTheme.Dark,
+            });
+            process = Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(AppContext.BaseDirectory, "MultiExplorer.OperationHost.exe"),
+                UseShellExecute = false, ArgumentList = { "--broker", "--exit-when-idle" },
+            });
+            Assert.NotNull(process);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            IntPtr decision = await FindButtonAsync(process.Id, choice, timeout.Token);
+            FileOperationState waiting = FileOperationStore.TryReadState(FileOperationStore.StatePath(id))!;
+            Assert.Equal(3, waiting.Conflicts);
+            Assert.Equal("multiple locations", waiting.DestinationDisplayName);
+            foreach (string target in targets)
+            {
+                Assert.Equal("original", await File.ReadAllTextAsync(target));
+                Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(target)!, "new.txt")));
+            }
+            NativeMethods.PostMessage(decision, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+            if (choice == "Let me decide for each file")
+            {
+                IntPtr replace = await FindButtonAsync(process.Id, "Files being copied", timeout.Token);
+                NativeMethods.PostMessage(replace, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+                NativeMethods.PostMessage(await FindButtonAsync(process.Id, "Continue", timeout.Token),
+                    0x00F5, IntPtr.Zero, IntPtr.Zero);
+            }
+            // A second replacement question would keep the broker running here.
+            await process.WaitForExitAsync(timeout.Token);
+            FileOperationState state = FileOperationStore.TryReadState(FileOperationStore.StatePath(id))!;
+            Assert.Equal(choice == "Cancel copy" ? FileOperationStatus.Cancelled : FileOperationStatus.Completed, state.Status);
+            Assert.Equal(fast && choice != "Cancel copy", state.UsedFastCopy);
+            for (int index = 0; index < targets.Count; index++)
+            {
+                bool replace = choice is "Replace existing files" or "Let me decide for each file";
+                Assert.Equal(replace ? $"replacement {index}" : "original", await File.ReadAllTextAsync(targets[index]));
+                Assert.Equal(choice != "Cancel copy", File.Exists(Path.Combine(Path.GetDirectoryName(targets[index])!, "new.txt")));
+            }
+        }
+        finally
+        {
+            if (process is { HasExited: false })
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+            }
+            process?.Dispose();
+            Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, previousStore);
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Theory]
     [InlineData("Replace")]
     [InlineData("Keep both")]
     [InlineData("Skip matching")]
@@ -34,6 +127,7 @@ public sealed class CopyConflictIntegrationTests
             FileOperationStore.WriteRequest(new()
             {
                 Id = id, Kind = FileOperationKind.Copy, Sources = Directory.GetFiles(source),
+                UseFastLocalCopy = true,
                 Destination = destination, CreatedUtc = DateTime.UtcNow, Theme = ApplicationTheme.Dark,
             });
             process = Process.Start(new ProcessStartInfo
@@ -67,6 +161,7 @@ public sealed class CopyConflictIntegrationTests
             Assert.NotNull(state);
             bool cancelled = choice is "Cancel" or "Request cancellation";
             Assert.Equal(cancelled ? FileOperationStatus.Cancelled : FileOperationStatus.Completed, state.Status);
+            Assert.Equal(!cancelled, state.UsedFastCopy);
             Assert.Equal(CopyConflictChoice.ChoosePerFile, state.ConflictChoice);
             Assert.Equal(!cancelled, File.Exists(Path.Combine(destination, "new.txt")));
             Assert.Equal(choice is "Replace" or "Skip matching" ? "replacement" : "original",
@@ -131,6 +226,7 @@ public sealed class CopyConflictIntegrationTests
                 FileOperationStore.WriteRequest(new FileOperationRequest
                 {
                     Id = id, Kind = FileOperationKind.Copy, Sources = sources, Destination = target,
+                    UseFastLocalCopy = true,
                     CreatedUtc = DateTime.UtcNow, Theme = theme,
                 });
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -157,6 +253,7 @@ public sealed class CopyConflictIntegrationTests
                 } while (finished is not { IsTerminal: true });
                 Assert.Equal(choice == "Cancel copy" ? FileOperationStatus.Cancelled : FileOperationStatus.Completed,
                     finished.Status);
+                Assert.Equal(choice != "Cancel copy", finished.UsedFastCopy);
                 Assert.Equal(fileCount + 1, finished.Conflicts);
                 Assert.Equal(fileCount + 1, finished.ScannedFiles);
                 Assert.Equal(target, finished.DestinationPath);
@@ -214,6 +311,7 @@ public sealed class CopyConflictIntegrationTests
             FileOperationStore.WriteRequest(new FileOperationRequest
             {
                 Id = id, Kind = FileOperationKind.Copy, Sources = [source], Destination = target,
+                UseFastLocalCopy = true,
                 CreatedUtc = DateTime.UtcNow,
             });
             process = Process.Start(new ProcessStartInfo
@@ -256,6 +354,126 @@ public sealed class CopyConflictIntegrationTests
             process?.Dispose();
             Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, previousStore);
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "Replace")]
+    [InlineData(true, "Replace")]
+    [InlineData(false, "Skip")]
+    [InlineData(true, "Skip")]
+    [InlineData(false, "Review replace")]
+    [InlineData(true, "Review replace")]
+    [InlineData(false, "Keep both")]
+    [InlineData(true, "Keep both")]
+    [InlineData(false, "Cancel")]
+    [InlineData(true, "Cancel")]
+    [InlineData(false, "Request cancellation")]
+    [InlineData(true, "Request cancellation")]
+    [InlineData(false, "Review with arrival")]
+    [InlineData(true, "Review with arrival")]
+    public async Task Broker_MoveConflictsUseThemedChoicesAndPreserveSourcesAsync(bool dark, string choice)
+    {
+        DirectoryInfo root = Directory.CreateTempSubdirectory("MultiExplorer.MoveConflict.");
+        string? previousStore = Environment.GetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable);
+        Process? process = null;
+        try
+        {
+            string source = root.CreateSubdirectory("source").FullName;
+            string target = root.CreateSubdirectory("destination").FullName;
+            string movedFolder = Directory.CreateDirectory(Path.Combine(target, "source")).FullName;
+            foreach (string folder in new[] { source, movedFolder })
+            {
+                Directory.CreateDirectory(Path.Combine(folder, "nested"));
+                Directory.CreateDirectory(Path.Combine(folder, "merged-empty"));
+            }
+            foreach (string relative in new[] { "existing.txt", "nested/existing.txt" })
+            {
+                await File.WriteAllTextAsync(Path.Combine(source, relative), "replacement " + relative);
+                await File.WriteAllTextAsync(Path.Combine(movedFolder, relative), "original " + relative);
+            }
+            await File.WriteAllTextAsync(Path.Combine(source, "new.txt"), "new file");
+            Directory.CreateDirectory(Path.Combine(source, "new", "empty"));
+            await File.WriteAllTextAsync(Path.Combine(source, "new", "child.txt"), "new child");
+            Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable,
+                Path.Combine(root.FullName, "operations"));
+            Guid id = Guid.NewGuid();
+            ApplicationTheme theme = dark ? ApplicationTheme.Dark : ApplicationTheme.Light;
+            FileOperationStore.WriteRequest(new()
+            {
+                Id = id, Kind = FileOperationKind.Move, Sources = [source], Destination = target,
+                UseFastLocalMove = dark, CreatedUtc = DateTime.UtcNow, Theme = theme,
+            });
+            process = Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(AppContext.BaseDirectory, "MultiExplorer.OperationHost.exe"),
+                UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden,
+                ArgumentList = { "--broker", "--exit-when-idle" },
+            });
+            Assert.NotNull(process);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            string button = choice switch
+            {
+                "Replace" => "Replace existing files",
+                "Skip" => "Skip existing files",
+                "Cancel" or "Request cancellation" => "Cancel move",
+                _ => "Let me decide for each file",
+            };
+            IntPtr decision = await FindButtonAsync(process.Id, button, timeout.Token);
+            AssertWindowTheme(decision, theme);
+            FileOperationState waiting = FileOperationStore.TryReadState(FileOperationStore.StatePath(id))!;
+            Assert.Equal(FileOperationPhase.AwaitingDecision, waiting.Phase);
+            Assert.Equal(2, waiting.Conflicts);
+            Assert.False(File.Exists(Path.Combine(movedFolder, "new.txt")));
+            Assert.Equal("replacement existing.txt", await File.ReadAllTextAsync(Path.Combine(source, "existing.txt")));
+            Assert.Equal("original existing.txt", await File.ReadAllTextAsync(Path.Combine(movedFolder, "existing.txt")));
+            if (choice == "Request cancellation") FileOperationStore.RequestCancellation(id);
+            else NativeMethods.PostMessage(decision, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+            if (choice is "Review replace" or "Keep both" or "Review with arrival")
+            {
+                IntPtr sourceHeader = await FindButtonAsync(process.Id, "Files being moved", timeout.Token);
+                AssertWindowTheme(sourceHeader, theme);
+                NativeMethods.PostMessage(sourceHeader, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+                if (choice == "Keep both")
+                    NativeMethods.PostMessage(await FindButtonAsync(process.Id, "Files already in the destination", timeout.Token),
+                        0x00F5, IntPtr.Zero, IntPtr.Zero);
+                if (choice == "Review with arrival")
+                    await File.WriteAllTextAsync(Path.Combine(source, "late.txt"), "arrived after review");
+                NativeMethods.PostMessage(await FindButtonAsync(process.Id, "Continue", timeout.Token),
+                    0x00F5, IntPtr.Zero, IntPtr.Zero);
+            }
+            await process.WaitForExitAsync(timeout.Token);
+            FileOperationState state = FileOperationStore.TryReadState(FileOperationStore.StatePath(id))!;
+            bool cancelled = choice is "Cancel" or "Request cancellation";
+            Assert.Equal(cancelled ? FileOperationStatus.Cancelled : FileOperationStatus.Completed, state.Status);
+            Assert.False(state.UsedFastMove);
+            foreach (string relative in new[] { "existing.txt", "nested/existing.txt" })
+            {
+                bool replaced = choice is "Replace" or "Review replace" or "Review with arrival";
+                Assert.Equal((replaced ? "replacement " : "original ") + relative,
+                    await File.ReadAllTextAsync(Path.Combine(movedFolder, relative)));
+                Assert.Equal(cancelled || choice == "Skip", File.Exists(Path.Combine(source, relative)));
+                if (choice == "Keep both")
+                    Assert.Equal("replacement " + relative, await File.ReadAllTextAsync(
+                        Path.Combine(movedFolder, Path.GetDirectoryName(relative)!, "existing (2).txt")));
+            }
+            Assert.Equal(!cancelled, File.Exists(Path.Combine(movedFolder, "new.txt")));
+            Assert.Equal(!cancelled, Directory.Exists(Path.Combine(movedFolder, "new", "empty")));
+            Assert.Equal(cancelled || choice is "Skip" or "Review with arrival", Directory.Exists(source));
+            if (!cancelled) Assert.False(Directory.Exists(Path.Combine(source, "merged-empty")));
+            if (choice == "Review with arrival")
+                Assert.Equal("arrived after review", await File.ReadAllTextAsync(Path.Combine(source, "late.txt")));
+        }
+        finally
+        {
+            if (process is { HasExited: false })
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+            }
+            process?.Dispose();
+            Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, previousStore);
+            root.Delete(recursive: true);
         }
     }
 

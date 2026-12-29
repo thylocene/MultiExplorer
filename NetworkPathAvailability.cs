@@ -10,12 +10,14 @@ namespace MultiExplorer;
 internal static class NetworkPathAvailability
 {
     internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(2);
+    private static readonly NetworkProbeScheduler SharedScheduler = new(maximumConcurrentProbes: 4);
 
     internal static async Task<bool> CheckAsync(
         string path,
         CancellationToken cancellationToken = default,
         Func<string, bool>? directoryExists = null,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        NetworkProbeScheduler? scheduler = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         cancellationToken.ThrowIfCancellationRequested();
@@ -31,8 +33,9 @@ internal static class NetworkPathAvailability
         directoryExists ??= Directory.Exists;
         try
         {
-            Task<bool> check = Task.Run(
-                () => directoryExists(path), cancellationToken);
+            Task<bool>? check = (scheduler ?? SharedScheduler).TryStart(path, directoryExists);
+            // Do not queue additional provider calls behind already blocked work.
+            if (check is null) return false;
             return await check.WaitAsync(effectiveTimeout, cancellationToken);
         }
         catch (TimeoutException)
@@ -62,5 +65,52 @@ internal static class NetworkPathAvailability
         server = server.TrimEnd('\\');
         return !server.IsEmpty && !server.ContainsAny('\\', '/')
             && !server.SequenceEqual("?") && !server.SequenceEqual(".");
+    }
+}
+
+/// <summary>Owns probes until the synchronous provider call actually finishes.</summary>
+internal sealed class NetworkProbeScheduler
+{
+    private readonly object _gate = new();
+    private readonly int _maximumConcurrentProbes;
+    private readonly Dictionary<(string Path, Func<string, bool> Probe), Task<bool>> _running = [];
+
+    internal NetworkProbeScheduler(int maximumConcurrentProbes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumConcurrentProbes);
+        _maximumConcurrentProbes = maximumConcurrentProbes;
+    }
+
+    internal Task<bool>? TryStart(string path, Func<string, bool> probe)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(probe);
+        var key = (Path.TrimEndingDirectorySeparator(path).ToUpperInvariant(), probe);
+        TaskCompletionSource<bool> completion;
+        lock (_gate)
+        {
+            if (_running.TryGetValue(key, out Task<bool>? pending)) return pending;
+            if (_running.Count >= _maximumConcurrentProbes) return null;
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _running.Add(key, completion.Task);
+        }
+
+        _ = Task.Run(() =>
+        {
+            bool available = false;
+            Exception? failure = null;
+            try { available = probe(path); }
+            catch (Exception ex) { failure = ex; }
+            finally { lock (_gate) _running.Remove(key); }
+
+            if (failure is null) completion.TrySetResult(available);
+            else
+            {
+                completion.TrySetException(failure);
+                // All callers may have timed out; still observe the eventual fault.
+                _ = completion.Task.Exception;
+            }
+        }, CancellationToken.None);
+        return completion.Task;
     }
 }

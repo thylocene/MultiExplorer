@@ -2,6 +2,21 @@ namespace MultiExplorer;
 
 internal static class ListViewRowBackground
 {
+    internal static void InvalidateRows(ListView list, int first, int last)
+    {
+        ArgumentNullException.ThrowIfNull(list);
+        int count = list.VirtualMode ? list.VirtualListSize : list.Items.Count;
+        if (!list.IsHandleCreated || first < 0 || first >= count || last < first) return;
+        last = Math.Min(last, count - 1);
+
+        // Native invalidation can stop at the final column, but owner-drawn
+        // selection also covers the empty space to its right.
+        Rectangle rows = Rectangle.FromLTRB(0, list.GetItemRect(first).Top,
+            list.ClientSize.Width, list.GetItemRect(last).Bottom);
+        Rectangle visibleRows = Rectangle.Intersect(list.ClientRectangle, rows);
+        if (!visibleRows.IsEmpty) list.Invalidate(visibleRows);
+    }
+
     internal static void DrawTrailingArea(ListView list, Graphics graphics,
         Rectangle rowBounds, Color background)
     {

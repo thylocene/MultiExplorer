@@ -92,7 +92,7 @@ public sealed class ToolbarAvailabilityTests
                     Assert.False(Button(band, "Open selected item").Enabled);
                     Assert.False(Menu("Properties").Enabled);
                     Assert.True(Menu("Select all").Enabled);
-                    Assert.True(Button(bar, "New folder").Enabled);
+                    Assert.True(Button(band, "Create a new folder").Enabled);
                     CommandBar.Cmd? issued = null;
                     bar.CommandIssued += (_, cmd) => issued = cmd;
                     Button(bar, "Delete (Del)").PerformClick();
@@ -163,11 +163,29 @@ public sealed class ToolbarAvailabilityTests
 
                     left.ExecuteCommand(CommandBar.Cmd.NewTab);
                     left.NavigateTo(Path.Combine(folder.FullName, "empty"));
-                    await WaitUntilAsync(() => left.ActiveTabIndex == 1 && files.Visible
-                        && files.HasCompletedLoad(Path.Combine(folder.FullName, "empty")));
+                    // Shell folder templates can inherit the Icons mode selected
+                    // above. Request Details explicitly before checking the
+                    // managed list; a new folder does not guarantee that mode.
+                    await WaitUntilAsync(() => left.ActiveTabIndex == 1
+                        && left.GetTabHost(1).TryGetFileViewBounds(out _));
+                    left.ExecuteCommand(CommandBar.Cmd.ViewDetails);
+                    try
+                    {
+                        await WaitUntilAsync(() => left.ActiveTabIndex == 1 && files.Visible
+                            && files.HasCompletedLoad(Path.Combine(folder.FullName, "empty")));
+                    }
+                    catch (OperationCanceledException ex)
+                    {
+                        throw new InvalidOperationException($"Empty-tab state: active={left.ActiveTabIndex}, "
+                            + $"host={left.ActiveHost?.GetCurrentPath()}, visible={files.Visible}, "
+                            + $"folder={GetField<string>(files, "_folderPath")}, "
+                            + $"completed={files.NavigationPresentation.CompletedPath}, "
+                            + $"suppressed={GetField<bool>(left, "_managedDetailsOverlaySuppressed")}, "
+                            + $"mode={left.ActiveHost?.CurrentViewMode}.", ex);
+                    }
                     Assert.False(Button(bar, "Copy (Ctrl+C)").Enabled);
                     Assert.False(Menu("Select all").Enabled);
-                    Assert.True(Button(bar, "New folder").Enabled);
+                    Assert.True(Button(band, "Create a new folder").Enabled);
                 }
                 finally
                 {

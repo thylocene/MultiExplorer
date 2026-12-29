@@ -33,28 +33,6 @@ public sealed class OperationProgressTests
     }
 
     [Fact]
-    public void SmoothSamples_ReducesAnIsolatedPeak()
-    {
-        double[] smoothed = OperationProgressMath.SmoothSamples(
-            [0, 0, 100, 0, 0],
-            radius: 2);
-
-        Assert.Equal(100D / 3D, smoothed[2], precision: 8);
-        Assert.True(smoothed[1] > 0);
-        Assert.True(smoothed[3] > 0);
-    }
-
-    [Fact]
-    public void SmoothSamples_PreservesAFlatHistory()
-    {
-        double[] smoothed = OperationProgressMath.SmoothSamples(
-            [42, 42, 42, 42, 42],
-            radius: 2);
-
-        Assert.All(smoothed, value => Assert.Equal(42, value));
-    }
-
-    [Fact]
     public void CalculatePercentage_PrefersShellWorkEstimate()
     {
         var state = new FileOperationState
@@ -242,6 +220,53 @@ public sealed class OperationProgressTests
 
         Assert.Null(average.AddSample(2_000, 1_000));
         Assert.Equal(500, average.AddSample(3_000, 1_500));
+    }
+
+    [Fact]
+    public void RateAverage_InterpolatesTheBoundaryBetweenIrregularReports()
+    {
+        var average = new OperationRateAverage(TimeSpan.FromSeconds(2));
+        average.AddSample(0, 0);
+        average.AddSample(1_500, 150);
+
+        Assert.Equal(175, average.AddSample(3_000, 450));
+    }
+
+    [Fact]
+    public void RateAverage_StaleReportsDecayToZeroWithoutInventingObservations()
+    {
+        var average = new OperationRateAverage(TimeSpan.FromSeconds(2));
+        average.AddSample(1_000, 0);
+        average.AddSample(2_000, 1_000);
+
+        Assert.Equal(500, average.GetRate(3_000));
+        Assert.Equal(0, average.GetRate(4_000));
+        Assert.Equal(0, average.GetRate(10_000));
+        Assert.Equal(125, average.AddSample(10_000, 2_000));
+    }
+
+    [Fact]
+    public void RateAverage_RequiresEnoughHistoryBeforeEstimatingRemainingTime()
+    {
+        var average = new OperationRateAverage(TimeSpan.FromSeconds(2));
+        average.AddSample(1_000, 0);
+        average.AddSample(1_500, 500);
+
+        Assert.Equal(1_000, average.GetRate(1_500));
+        Assert.Null(average.GetRate(1_500, minimumElapsedMilliseconds: 1_000));
+        average.AddSample(2_000, 1_000);
+        Assert.Equal(1_000, average.GetRate(2_000, minimumElapsedMilliseconds: 1_000));
+    }
+
+    [Fact]
+    public void RateAverage_AcceptsAnUpdatedCounterAtTheSameTimestamp()
+    {
+        var average = new OperationRateAverage(TimeSpan.FromSeconds(2));
+        average.AddSample(0, 0);
+        average.AddSample(1_000, 500);
+
+        Assert.Equal(1_000, average.AddSample(1_000, 1_000));
+        Assert.Equal(1_000, average.AddSample(2_000, 2_000));
     }
 
     [Fact]

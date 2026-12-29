@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Windows.Forms;
 
@@ -13,25 +14,41 @@ internal sealed class OperationManager : IDisposable
     private readonly Dictionary<Guid, FileOperationState> _states = new();
     private readonly Dictionary<Guid, FileOperationRequest> _requests = new();
     private readonly System.Windows.Forms.Timer _pollTimer;
+    private readonly Func<string, FileOperationState?> _readState;
+    private readonly CancellationTokenSource _pollingCancellation = new();
+    private Task _refreshTask = Task.CompletedTask;
+    private readonly ConcurrentQueue<Action> _pendingPublications = new();
+    private bool _discoveryPending = true;
+    private bool _initialDiscoveryComplete;
     private readonly SynchronizationContext? _uiContext;
+    private readonly Control? _eventOwner;
     private readonly Func<OperationWindowPlacement?> _windowPlacementProvider;
     private readonly Func<FileOperationKind, IReadOnlyList<string>, bool>?
         _deletionConfirmation;
     private readonly Func<IReadOnlyList<string>, Task<bool>>? _prepareDeletion;
+    private readonly Func<bool> _useFastLocalCopy;
+    private readonly Func<bool> _useFastCopyForCompressedDestinations;
+    private readonly Func<bool> _useFastLocalMove;
     private DateTime _nextArtifactCleanupUtc;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     internal static OperationManager? Current { get; private set; }
 
     internal event EventHandler? OperationsChanged;
     internal event EventHandler? OperationsBecameIdle;
-    internal event Action<FileOperationRequest>? OperationFinished;
+    internal event Action<FileOperationRequest, FileOperationState>? OperationFinished;
+    internal bool InitialDiscoveryComplete => Volatile.Read(ref _initialDiscoveryComplete);
 
     internal OperationManager(
         Func<OperationWindowPlacement?> windowPlacementProvider,
         Func<FileOperationKind, IReadOnlyList<string>, bool>?
             deletionConfirmation = null,
-        Func<IReadOnlyList<string>, Task<bool>>? prepareDeletion = null)
+        Func<IReadOnlyList<string>, Task<bool>>? prepareDeletion = null,
+        Func<bool>? useFastLocalCopy = null,
+        Func<bool>? useFastLocalMove = null,
+        Func<bool>? useFastCopyForCompressedDestinations = null,
+        Func<string, FileOperationState?>? stateReader = null,
+        Control? eventOwner = null)
     {
         ArgumentNullException.ThrowIfNull(windowPlacementProvider);
         if (Current != null)
@@ -39,13 +56,17 @@ internal sealed class OperationManager : IDisposable
 
         Current = this;
         _uiContext = SynchronizationContext.Current;
+        _eventOwner = eventOwner;
         _windowPlacementProvider = windowPlacementProvider;
         _deletionConfirmation = deletionConfirmation;
         _prepareDeletion = prepareDeletion;
-        DiscoverExistingOperations();
+        _useFastLocalCopy = useFastLocalCopy ?? (() => false);
+        _useFastCopyForCompressedDestinations = useFastCopyForCompressedDestinations ?? (() => true);
+        _useFastLocalMove = useFastLocalMove ?? (() => false);
+        _readState = stateReader ?? FileOperationStore.TryReadState;
         _nextArtifactCleanupUtc = DateTime.UtcNow + ArtifactCleanupInterval;
         _pollTimer = new System.Windows.Forms.Timer { Interval = 500 };
-        _pollTimer.Tick += (_, _) => RefreshStates();
+        _pollTimer.Tick += PollTimer_Tick;
         _pollTimer.Start();
     }
 
@@ -127,9 +148,51 @@ internal sealed class OperationManager : IDisposable
         sources.Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
+    internal Guid? StartCopyBatch(IReadOnlyList<FileOperationCopyItem> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        if (_disposed || items.Count == 0) return null;
+        foreach (FileOperationCopyItem item in items)
+        {
+            ArgumentNullException.ThrowIfNull(item);
+            ArgumentException.ThrowIfNullOrWhiteSpace(item.Source);
+            ArgumentException.ThrowIfNullOrWhiteSpace(item.Destination);
+        }
+        FileOperationCopyItem[] copies = items.Select(static item => new FileOperationCopyItem(
+            Path.GetFullPath(item.Source), Path.GetFullPath(item.Destination))).ToArray();
+        return StartCore(FileOperationKind.Copy, copies.Select(static item => item.Source),
+            copies[0].Destination, copyItems: copies);
+    }
+
+    internal async Task<bool> StartFolderMergeAsync(string source, string destination,
+        CancellationToken cancellationToken)
+    {
+        string[] items = await Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            FolderMerge.ValidateRoots(source, destination);
+            return Directory.GetFileSystemEntries(source);
+        }, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_disposed) return false;
+        if (items.Length == 0)
+        {
+            await Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                FolderMerge.ValidateRoots(source, destination);
+                Directory.Delete(source, recursive: false);
+                DirectorySnapshotCache.Invalidate(Path.GetDirectoryName(source)!);
+            }, cancellationToken);
+            return true;
+        }
+        return StartCore(FileOperationKind.Move, items, destination, mergeSourceDirectory: source) is not null;
+    }
+
     private Guid? StartCore(
         FileOperationKind kind, IEnumerable<string> sources, string? destination,
-        bool deletionAlreadyConfirmed = false, Guid? id = null)
+        bool deletionAlreadyConfirmed = false, Guid? id = null,
+        FileOperationCopyItem[]? copyItems = null, string? mergeSourceDirectory = null)
     {
         if (_disposed)
         {
@@ -156,8 +219,14 @@ internal sealed class OperationManager : IDisposable
             Kind = kind,
             Sources = paths,
             Destination = destination,
+            CopyItems = copyItems ?? [],
+            MergeSourceDirectory = mergeSourceDirectory,
+            UseFastLocalCopy = kind == FileOperationKind.Copy && _useFastLocalCopy(),
+            UseFastCopyForCompressedDestinations = kind == FileOperationKind.Copy && _useFastCopyForCompressedDestinations(),
+            UseFastLocalMove = kind == FileOperationKind.Move && _useFastLocalMove(),
             WindowPlacement = GetWindowPlacement(),
             Theme = ThemeManager.Current,
+            SmoothScrollingEnabled = SmoothWheelMessageFilter.Enabled,
             CreatedUtc = DateTime.UtcNow,
         };
         var state = new FileOperationState
@@ -190,7 +259,9 @@ internal sealed class OperationManager : IDisposable
             {
                 FileName = hostPath,
                 UseShellExecute = false,
-                ArgumentList = { "--broker", "--exit-when-idle" },
+                // The short-lived launcher also covers an idle-exit/crash race.
+                // WriteRequest has already signalled any ready resident broker.
+                ArgumentList = { "--broker", "--reuse" },
             });
             if (process == null)
                 throw new InvalidOperationException("Windows did not start the operation host.");
@@ -294,18 +365,24 @@ internal sealed class OperationManager : IDisposable
             foreach (string path in Directory.EnumerateFiles(
                          FileOperationStore.DirectoryPath, "*.state.json"))
             {
-                FileOperationState? state = FileOperationStore.TryReadState(path);
+                if (_disposed) return;
+                FileOperationState? state = _readState(path);
                 if (state != null && !state.IsTerminal
-                    && IsOperationHostRunning(state.HostProcessId))
+                    && IsOperationHostRunning(state.HostProcessId, state.UpdatedUtc))
                 {
-                    _states[state.Id] = state;
+                    lock (_gate)
+                    {
+                        if (_disposed) return;
+                        _states.TryAdd(state.Id, state);
+                    }
                     string requestPath = FileOperationStore.RequestPath(state.Id);
                     if (File.Exists(requestPath))
                     {
                         try
                         {
-                            _requests[state.Id] = FileOperationStore.ReadRequest(
-                                requestPath);
+                            FileOperationRequest request = FileOperationStore.ReadRequest(requestPath);
+                            lock (_gate)
+                                if (!_disposed) _requests.TryAdd(state.Id, request);
                         }
                         catch (Exception ex) when (ex is IOException
                             or UnauthorizedAccessException
@@ -354,13 +431,13 @@ internal sealed class OperationManager : IDisposable
                     continue;
                 }
 
-                if (!IsOperationHostRunning(state.HostProcessId))
+                if (!IsOperationHostRunning(state.HostProcessId, state.UpdatedUtc))
                     MarkInterruptedOperationAsFailed(state);
             }
 
             CleanupOrphanedRequests(directory, cutoffUtc);
-            CleanupExpiredFiles(directory, "*.cancel", cutoffUtc);
-            CleanupExpiredFiles(directory, "*.pause", cutoffUtc);
+            CleanupExpiredControlFiles(directory, "*.cancel", cutoffUtc);
+            CleanupExpiredControlFiles(directory, "*.pause", cutoffUtc);
             CleanupExpiredFiles(directory, "*.tmp", cutoffUtc);
         }
         catch (Exception ex)
@@ -411,6 +488,25 @@ internal sealed class OperationManager : IDisposable
         FileOperationStore.RemoveTransientArtifacts(state.Id);
     }
 
+    private static void CleanupExpiredControlFiles(string directory, string searchPattern, DateTime cutoffUtc)
+    {
+        foreach (string path in Directory.EnumerateFiles(directory, searchPattern))
+        {
+            if (!IsExpired(path, cutoffUtc)) continue;
+            if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out Guid id))
+            {
+                FileOperationState? state = FileOperationStore.TryReadState(FileOperationStore.StatePath(id));
+                if (state is { IsTerminal: false } && IsOperationHostRunning(state.HostProcessId, state.UpdatedUtc))
+                    continue;
+                // An unreadable in-flight snapshot does not prove abandonment.
+                if (state is null && (File.Exists(FileOperationStore.StatePath(id))
+                    || File.Exists(FileOperationStore.RequestPath(id))))
+                    continue;
+            }
+            FileOperationStore.TryDeleteFile(path);
+        }
+    }
+
     private static void CleanupExpiredFiles(string directory, string searchPattern, DateTime cutoffUtc)
     {
         foreach (string path in Directory.EnumerateFiles(directory, searchPattern))
@@ -437,9 +533,112 @@ internal sealed class OperationManager : IDisposable
         }
     }
 
-    private void RefreshStates()
+    private async void PollTimer_Tick(object? sender, EventArgs e)
+    {
+        try
+        {
+            PublishPendingResults();
+            await RefreshStatesAsync();
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (Exception ex) { AppLog.Warn(ex, nameof(RefreshStatesAsync), "Could not refresh file operation status."); }
+    }
+
+    internal Task RefreshStatesAsync()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return Task.CompletedTask;
+            if (!_refreshTask.IsCompleted) return _refreshTask;
+            if (!_discoveryPending && _states.Count == 0 && DateTime.UtcNow < _nextArtifactCleanupUtc)
+                return Task.CompletedTask;
+            return _refreshTask = RefreshOnWorkerAsync(_pollingCancellation.Token,
+                _uiContext ?? SynchronizationContext.Current);
+        }
+    }
+
+    private async Task RefreshOnWorkerAsync(CancellationToken cancellationToken,
+        SynchronizationContext? context)
+    {
+        PollResult result = await Task.Run(() => ReadStates(cancellationToken), cancellationToken).ConfigureAwait(false);
+        if (_disposed) return;
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenRegistration registration = cancellationToken.Register(() => completed.TrySetCanceled(cancellationToken));
+        void Publish()
+        {
+            try
+            {
+                if (!_disposed && _eventOwner is not { IsDisposed: true }) PublishResult(result);
+                completed.TrySetResult();
+            }
+            catch (Exception ex) { completed.TrySetException(ex); }
+        }
+        _pendingPublications.Enqueue(Publish);
+        try
+        {
+            // Dispatch through the live form, independently of an ambient
+            // synchronization context left behind by a nested message loop.
+            if (_eventOwner is { } owner)
+            {
+                if (owner.IsDisposed) PublishPendingResults();
+                else if (owner.IsHandleCreated)
+                {
+                    if (owner.InvokeRequired) owner.BeginInvoke((Action)PublishPendingResults);
+                    else PublishPendingResults();
+                }
+            }
+            else if (context is not null) context.Post(_ => PublishPendingResults(), null);
+            else PublishPendingResults();
+        }
+        catch (InvalidOperationException) when (_disposed || _eventOwner is { IsDisposed: true } or { IsHandleCreated: false })
+        {
+            // A hidden/restored form can briefly recreate its HWND. The next
+            // timer tick publishes the queued result after that transition.
+            if (_disposed) completed.TrySetCanceled(cancellationToken);
+            else if (_eventOwner is { IsDisposed: true }) PublishPendingResults();
+        }
+        await completed.Task.ConfigureAwait(false);
+    }
+
+    private void PublishPendingResults()
+    {
+        if (_eventOwner is { IsDisposed: false } owner)
+        {
+            if (!owner.IsHandleCreated) return;
+            if (owner.InvokeRequired)
+            {
+                owner.BeginInvoke((Action)PublishPendingResults);
+                return;
+            }
+        }
+        while (!_disposed && _pendingPublications.TryDequeue(out Action? publish)) publish();
+    }
+
+    private void PublishResult(PollResult result)
     {
         if (_disposed) return;
+        foreach ((FileOperationRequest request, FileOperationState state) in result.Finished)
+        {
+            if (_disposed) return;
+            OperationFinished?.Invoke(request, state);
+        }
+        if (_disposed) return;
+        if (result.Changed) RaiseChanged();
+        if (!_disposed && result.BecameIdle && ActiveCount == 0)
+            OperationsBecameIdle?.Invoke(this, EventArgs.Empty);
+    }
+
+    private PollResult ReadStates(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        bool discovered;
+        lock (_gate)
+        {
+            discovered = _discoveryPending;
+            _discoveryPending = false;
+        }
+        if (discovered) DiscoverExistingOperations();
+        cancellationToken.ThrowIfCancellationRequested();
         if (DateTime.UtcNow >= _nextArtifactCleanupUtc)
         {
             CleanupExpiredOperationArtifacts();
@@ -447,18 +646,19 @@ internal sealed class OperationManager : IDisposable
         }
 
         bool wasActive;
-        bool changed = false;
+        bool changed = discovered;
         var failures = new List<FileOperationState>();
         var warnings = new List<FileOperationState>();
         var shellCancellations = new List<FileOperationState>();
-        var finishedRequests = new List<FileOperationRequest>();
+        var finishedRequests = new List<(FileOperationRequest Request, FileOperationState State)>();
         lock (_gate) wasActive = _states.Values.Any(state => !state.IsTerminal);
 
         Guid[] ids;
         lock (_gate) ids = _states.Keys.ToArray();
         foreach (Guid id in ids)
         {
-            FileOperationState? state = FileOperationStore.TryReadState(
+            cancellationToken.ThrowIfCancellationRequested();
+            FileOperationState? state = _readState(
                 FileOperationStore.StatePath(id));
             if (state == null)
             {
@@ -485,7 +685,7 @@ internal sealed class OperationManager : IDisposable
                     {
                         if (!FileOperationStore.TryWriteInitialState(state))
                         {
-                            state = FileOperationStore.TryReadState(
+                            state = _readState(
                                 FileOperationStore.StatePath(id));
                             if (state == null)
                                 continue;
@@ -494,14 +694,14 @@ internal sealed class OperationManager : IDisposable
                     catch (Exception ex) when (ex is IOException
                                                or UnauthorizedAccessException)
                     {
-                        AppLog.Debug(ex, nameof(RefreshStates),
+                        AppLog.Debug(ex, nameof(RefreshStatesAsync),
                             $"Could not persist the startup failure for operation {id:N}.");
                     }
                 }
                 else
                 {
                     if (utcNow - state.UpdatedUtc <= TimeSpan.FromSeconds(3)
-                        || IsOperationHostRunning(state.HostProcessId))
+                        || IsOperationHostRunning(state.HostProcessId, state.UpdatedUtc))
                         continue;
 
                     state.Status = FileOperationStatus.Failed;
@@ -516,7 +716,7 @@ internal sealed class OperationManager : IDisposable
 
             if (!state.IsTerminal && state.HostProcessId > 0
                 && DateTime.UtcNow - state.UpdatedUtc > TimeSpan.FromSeconds(3)
-                && !IsOperationHostRunning(state.HostProcessId))
+                && !IsOperationHostRunning(state.HostProcessId, state.UpdatedUtc))
             {
                 state.Status = FileOperationStatus.Failed;
                 state.Error = "The operation host exited before reporting completion.";
@@ -525,14 +725,16 @@ internal sealed class OperationManager : IDisposable
                 try { FileOperationStore.WriteState(state); }
                 catch (IOException ex)
                 {
-                    AppLog.Debug(ex, nameof(RefreshStates),
+                    AppLog.Debug(ex, nameof(RefreshStatesAsync),
                         $"Could not persist the failed state for operation {state.Id:N}.");
                 }
             }
             lock (_gate)
             {
-                if (!_states.TryGetValue(id, out FileOperationState? previous)
-                    || previous.Status != state.Status
+                // Enqueue failure or disposal can remove ownership while the
+                // worker is reading. An old result must not recreate that job.
+                if (_disposed || !_states.TryGetValue(id, out FileOperationState? previous)) continue;
+                if (previous.Status != state.Status
                     || previous.CompletedItems != state.CompletedItems
                     || previous.CurrentItem != state.CurrentItem
                     || previous.Warning != state.Warning)
@@ -561,14 +763,11 @@ internal sealed class OperationManager : IDisposable
                     _requests.TryGetValue(id, out request);
                     _requests.Remove(id);
                 }
-                if (state.Kind is FileOperationKind.Move
-                        or FileOperationKind.Delete
-                        or FileOperationKind.DeletePermanently
-                    && (state.Status == FileOperationStatus.Completed
-                        || state.CompletedItems > 0)
-                    && request is not null)
+                // A failed or cancelled operation can leave partial changes,
+                // even before its first item is counted as complete.
+                if (request is not null)
                 {
-                    finishedRequests.Add(request);
+                    finishedRequests.Add((request, state));
                 }
                 FileOperationStore.RemoveTransientArtifacts(id);
                 lock (_gate) _states.Remove(id);
@@ -596,15 +795,26 @@ internal sealed class OperationManager : IDisposable
 
         bool isActive;
         lock (_gate) isActive = _states.Values.Any(state => !state.IsTerminal);
-        foreach (FileOperationRequest request in finishedRequests)
-            OperationFinished?.Invoke(request);
-        if (changed) RaiseChanged();
-        if (wasActive && !isActive)
-            OperationsBecameIdle?.Invoke(this, EventArgs.Empty);
+        Volatile.Write(ref _initialDiscoveryComplete, true);
+        return new(changed, wasActive && !isActive, finishedRequests);
     }
+
+    private sealed record PollResult(bool Changed, bool BecameIdle,
+        IReadOnlyList<(FileOperationRequest Request, FileOperationState State)> Finished);
 
     private void RaiseChanged()
     {
+        if (_eventOwner is { } owner)
+        {
+            if (_disposed || owner.IsDisposed) return;
+            if (owner.InvokeRequired)
+            {
+                if (owner.IsHandleCreated)
+                    owner.BeginInvoke((Action)(() => { if (!_disposed) OperationsChanged?.Invoke(this, EventArgs.Empty); }));
+            }
+            else OperationsChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         if (_uiContext != null && SynchronizationContext.Current != _uiContext)
         {
             _uiContext.Post(_ => OperationsChanged?.Invoke(this, EventArgs.Empty), null);
@@ -613,12 +823,17 @@ internal sealed class OperationManager : IDisposable
         OperationsChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private static bool IsOperationHostRunning(int processId)
+    private static bool IsOperationHostRunning(int processId, DateTime observedAliveUtc)
     {
         try
         {
             using Process process = Process.GetProcessById(processId);
-            return !process.HasExited;
+            if (process.HasExited) return false;
+            // Windows recycles process ids. The host wrote the status being
+            // checked, so a process that started after that write is a
+            // different one and must not keep an abandoned operation alive.
+            return observedAliveUtc == default
+                || process.StartTime.ToUniversalTime() <= observedAliveUtc;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException
                                    or System.ComponentModel.Win32Exception)
@@ -637,6 +852,8 @@ internal sealed class OperationManager : IDisposable
         ScannedFolders = state.ScannedFolders,
         Conflicts = state.Conflicts,
         ConflictChoice = state.ConflictChoice,
+        UsedFastCopy = state.UsedFastCopy,
+        UsedFastMove = state.UsedFastMove,
         TotalItems = state.TotalItems,
         CompletedItems = state.CompletedItems,
         ProcessedItems = state.ProcessedItems,
@@ -645,6 +862,8 @@ internal sealed class OperationManager : IDisposable
         WorkCompleted = state.WorkCompleted,
         TotalBytes = state.TotalBytes,
         BytesCompleted = state.BytesCompleted,
+        ByteProgressIsEstimated = state.ByteProgressIsEstimated,
+        ProgressTimestampMilliseconds = state.ProgressTimestampMilliseconds,
         SourceDisplayName = state.SourceDisplayName,
         DestinationDisplayName = state.DestinationDisplayName,
         DestinationPath = state.DestinationPath,
@@ -666,7 +885,11 @@ internal sealed class OperationManager : IDisposable
         if (_disposed) return;
         _disposed = true;
         _pollTimer.Stop();
+        _pollTimer.Tick -= PollTimer_Tick;
         _pollTimer.Dispose();
+        _pollingCancellation.Cancel();
+        _pendingPublications.Clear();
+        _pollingCancellation.Dispose();
         if (ReferenceEquals(Current, this)) Current = null;
     }
 }

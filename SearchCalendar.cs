@@ -130,8 +130,8 @@ internal sealed class SearchCalendar : TableLayoutPanel
             bool selected = date == SelectionStart;
             day.TabStop = selected;
             day.Enabled = date.Year is >= 1753 and <= 9998;
-            day.BackColor = selected ? ThemeManager.ActiveTabBackground : ThemeManager.Surface;
-            day.ForeColor = selected ? ThemeManager.ActiveTabText
+            day.BackColor = selected ? ThemeManager.ActiveSelection : ThemeManager.Surface;
+            day.ForeColor = selected ? ThemeManager.ActiveSelectionText
                 : date.Month == SelectionStart.Month ? ThemeManager.Text : ThemeManager.MutedText;
         }
         _previous.Enabled = SelectionStart.Year != 1753 || SelectionStart.Month != 1;

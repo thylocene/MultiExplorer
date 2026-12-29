@@ -1,8 +1,6 @@
-using System;
-using System.Buffers;
+﻿using System;
 using System.Drawing;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,7 +14,10 @@ namespace MultiExplorer;
 /// </summary>
 internal sealed class PreviewPane : Panel
 {
-    private NativeMethods.IPreviewHandler? _handler;
+    private PreviewHandlerWorker? _handlerWorker;
+    private CancellationTokenSource? _handlerCancellation;
+    private readonly object _handlerCancellationGate = new();
+    private bool _handlerActive;
     private readonly IPreviewHandlerFactory _handlerFactory;
     private string?                        _currentPath;
     private long                           _previewGeneration;
@@ -39,10 +40,6 @@ internal sealed class PreviewPane : Panel
     private readonly record struct TextFileStamp(long Length, DateTime LastWriteUtc, DateTime CreationUtc);
     private sealed record TextPreviewContent(TextFileStamp Stamp, string Text);
     
-    // OPTIMIZATION #6: Memory pooling for preview buffers
-    private IMemoryOwner<byte>? _previewBufferPool;
-    private const int MaxPreviewBufferSize = 5_000_000; // 5 MB
-
     private readonly Font _placeholderFont = new Font("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Point);
     public PreviewPane() : this(new ShellPreviewHandlerFactory()) { }
 
@@ -102,11 +99,17 @@ internal sealed class PreviewPane : Panel
     /// <summary>Previews the given file path, or clears the preview if path is null/empty.</summary>
     public void Preview(string? filePath)
     {
+        if (_handlerActive && _handlerWorker is { HasFailed: true })
+        {
+            _handlerActive = false;
+            _previewUnavailable = true;
+            _handlerHost.Invalidate();
+        }
         // Selection polling must not repeatedly activate a failing handler. A
         // changed selection or closing/reopening the pane starts a new attempt.
         if (!string.IsNullOrEmpty(filePath)
             && string.Equals(filePath, _currentPath, StringComparison.OrdinalIgnoreCase)
-            && (_handler is not null
+            && (_handlerActive
                 || _previewUnavailable
                 || _handlerLoading
                 || _textPreview.Visible
@@ -139,7 +142,7 @@ internal sealed class PreviewPane : Panel
         // Clear requests must release resources even after the window handle
         // disappears (for example when the parent pane is closed or recreated).
         if (string.IsNullOrEmpty(filePath) || !IsHandleCreated
-            || IsDisposed || Disposing || !Visible || !File.Exists(filePath))
+            || IsDisposed || Disposing || !Visible)
         {
             _currentPath = null;
             _handlerHost.Invalidate();
@@ -155,54 +158,59 @@ internal sealed class PreviewPane : Panel
             return;
         }
 
-        NativeMethods.IPreviewHandler? pendingHandler = null;
         _handlerLoading = true;
+        _handlerHost.CreateControl();
+        var cancellation = new CancellationTokenSource();
+        lock (_handlerCancellationGate) _handlerCancellation = cancellation;
+        _handlerWorker ??= new PreviewHandlerWorker(_handlerFactory);
+        _ = LoadHandlerPreviewAsync(filePath, generation, _handlerHost.Handle,
+            HandlerRect(), ThemeManager.Window, ThemeManager.Text, cancellation);
+    }
+
+    private async Task LoadHandlerPreviewAsync(string path, long generation, IntPtr parent,
+        NativeMethods.RECT bounds, Color background, Color foreground,
+        CancellationTokenSource cancellation)
+    {
+        bool active = false;
+        CancellationToken token = cancellation.Token;
         try
         {
-            pendingHandler = _handlerFactory.Create(filePath);
-            if (!IsCurrentPreview(generation))
-                return;
-            if (pendingHandler is null)
-            {
-                _previewUnavailable = true;
-                _handlerHost.Invalidate();
-                return;
-            }
-            _handlerHost.CreateControl();
-            var rc = HandlerRect();
-            Marshal.ThrowExceptionForHR(pendingHandler.SetWindow(_handlerHost.Handle, ref rc));
-            if (!IsCurrentPreview(generation)) return;
-            Marshal.ThrowExceptionForHR(pendingHandler.SetRect(ref rc));
-            if (!IsCurrentPreview(generation)) return;
-            ApplyHandlerVisuals(pendingHandler);
-            if (!IsCurrentPreview(generation)) return;
-            Marshal.ThrowExceptionForHR(pendingHandler.DoPreview());
-            if (!IsCurrentPreview(generation)) return;
-            BringManagedOverlaysToFront();
-            ThemeManager.ApplyNativeWindow(Handle);
-            // Some handlers create their child window in DoPreview and discard
-            // the colors supplied before that call. Apply them once more after
-            // the native preview window exists.
-            ApplyHandlerVisuals(pendingHandler);
-            if (!IsCurrentPreview(generation)) return;
-            _handler = pendingHandler;
-            pendingHandler = null;
-            _handlerHost.Invalidate();
+            active = await _handlerWorker!.ShowAsync(path, parent, bounds, background, foreground, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // A new selection or closing the pane superseded this preview.
         }
         catch (Exception ex)
         {
-            AppLog.Warn(ex, nameof(Preview), Path.GetFileName(filePath ?? ""));
-            if (IsCurrentPreview(generation))
-            {
-                _previewUnavailable = true;
-                _handlerHost.Invalidate();
-            }
+            AppLog.Warn(ex, nameof(Preview), Path.GetFileName(path));
         }
-        finally
+        void Complete()
         {
-            if (generation == _previewGeneration)
-                _handlerLoading = false;
-            ReleaseHandler(pendingHandler);
+            DisposeHandlerCancellation(cancellation);
+            if (!IsCurrentPreview(generation) || token.IsCancellationRequested) return;
+            _handlerLoading = false;
+            _handlerActive = active;
+            _previewUnavailable = !active;
+            if (active)
+            {
+                UpdateHandlerRect();
+                BringManagedOverlaysToFront();
+            }
+            _handlerHost.Invalidate();
+        }
+        if (IsDisposed || Disposing || !IsHandleCreated) { DisposeHandlerCancellation(cancellation); return; }
+        if (!InvokeRequired) { Complete(); return; }
+        try { BeginInvoke((MethodInvoker)Complete); }
+        catch (InvalidOperationException) { DisposeHandlerCancellation(cancellation); }
+    }
+
+    private void DisposeHandlerCancellation(CancellationTokenSource cancellation)
+    {
+        lock (_handlerCancellationGate)
+        {
+            if (ReferenceEquals(_handlerCancellation, cancellation)) _handlerCancellation = null;
+            cancellation.Dispose();
         }
     }
 
@@ -220,8 +228,8 @@ internal sealed class PreviewPane : Panel
         _textPreview.ForeColor = ThemeManager.Text;
         BringManagedOverlaysToFront();
         if (IsHandleCreated)
-            ThemeManager.ApplyNativeWindow(Handle);
-        if (_handler is not null && _currentPath is { } path)
+            ThemeManager.ApplyNativeWindow(Handle, includeChildren: false);
+        if ((_handlerActive || _handlerLoading) && _currentPath is { } path)
         {
             // A live handler may retain the palette it used when its child
             // window was first created. Recreate it after a theme change.
@@ -351,23 +359,6 @@ internal sealed class PreviewPane : Panel
         _textPreviewCancellation = null;
     }
 
-    private static void ApplyHandlerVisuals(NativeMethods.IPreviewHandler handler)
-    {
-        if (handler is not NativeMethods.IPreviewHandlerVisuals visuals)
-            return;
-
-        try
-        {
-            Marshal.ThrowExceptionForHR(visuals.SetBackgroundColor(ColorTranslator.ToWin32(ThemeManager.Window)));
-            Marshal.ThrowExceptionForHR(visuals.SetTextColor(ColorTranslator.ToWin32(ThemeManager.Text)));
-        }
-        catch (COMException ex)
-        {
-            AppLog.Debug(ex, nameof(ApplyHandlerVisuals),
-                "The preview handler did not accept host colours.");
-        }
-    }
-
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
@@ -379,22 +370,7 @@ internal sealed class PreviewPane : Panel
 
     private void UpdateHandlerRect()
     {
-        if (_handler is not { } handler)
-            return;
-        try
-        {
-            var rect = HandlerRect();
-            Marshal.ThrowExceptionForHR(handler.SetRect(ref rect));
-        }
-        catch (Exception ex)
-        {
-            AppLog.Warn(ex, nameof(UpdateHandlerRect), "Could not resize the preview.");
-            if (ReferenceEquals(_handler, handler))
-            {
-                _previewUnavailable = true;
-                ReleaseHandler();
-            }
-        }
+        if (_handlerActive) _handlerWorker?.Resize(HandlerRect());
     }
 
     protected override void OnVisibleChanged(EventArgs e)
@@ -419,10 +395,9 @@ internal sealed class PreviewPane : Panel
         if (disposing)
         {
             Preview(null);
+            _handlerWorker?.Dispose();
             _placeholderFont.Dispose();
             _textPreviewFont.Dispose();
-            // OPTIMIZATION #6: Cleanup pooled memory
-            _previewBufferPool?.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -430,10 +405,10 @@ internal sealed class PreviewPane : Panel
     private void OnHandlerHostPaint(object? sender, PaintEventArgs e)
     {
         ArgumentNullException.ThrowIfNull(e);
-        if (_handler != null || _textPreview.Visible) return;
+        if (_handlerActive || _textPreview.Visible) return;
 
         string msg = _previewUnavailable ? "Preview unavailable"
-            : string.IsNullOrEmpty(_currentPath) || !File.Exists(_currentPath)
+            : string.IsNullOrEmpty(_currentPath)
             ? "No preview available"
             : "Loading preview…";
 
@@ -470,31 +445,24 @@ internal sealed class PreviewPane : Panel
 
     private void ReleaseHandler()
     {
-        var handler = _handler;
-        _handler = null;
-        ReleaseHandler(handler);
+        _handlerActive = false;
+        _handlerLoading = false;
+        lock (_handlerCancellationGate)
+        {
+            var cancellation = _handlerCancellation;
+            _handlerCancellation = null;
+            cancellation?.Cancel();
+        }
+        if (_handlerWorker is { } worker) _ = ClearHandlerAsync(worker);
     }
 
-    private static void ReleaseHandler(NativeMethods.IPreviewHandler? handler)
+    private static async Task ClearHandlerAsync(PreviewHandlerWorker worker)
     {
-        if (handler is null) return;
-        try { Marshal.ThrowExceptionForHR(handler.Unload()); }
+        try { await worker.ClearAsync(); }
+        catch (ObjectDisposedException) { /* Closing the worker releases the handler. */ }
         catch (Exception ex)
         {
-            AppLog.Debug(ex, nameof(ReleaseHandler),
-                "The preview handler failed during unload.");
-        }
-        try
-        {
-            if (handler is IDisposable disposable)
-                disposable.Dispose();
-            else if (Marshal.IsComObject(handler))
-                Marshal.ReleaseComObject(handler);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug(ex, nameof(ReleaseHandler),
-                "Could not release the preview-handler COM object.");
+            AppLog.Debug(ex, nameof(PreviewPane), "Could not clear the preview.");
         }
     }
 }

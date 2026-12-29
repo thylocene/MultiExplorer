@@ -128,9 +128,10 @@ public sealed class TabMoveTests
     [Fact]
     public async Task ControlW_ClosesOnlyTheActiveTabAndKeepsTheLastTab()
     {
-        await RunOnStaAsync(() =>
+        await PanelInitialLoadingTests.RunOnStaAsync(async owner =>
         {
             using var pane = new PanelView();
+            owner.Controls.Add(pane);
             pane.Launch([Environment.SystemDirectory, Environment.SystemDirectory,
                 Environment.SystemDirectory], activeTabIndex: 1);
             ExplorerHost first = pane.GetTabHost(0)!;
@@ -138,11 +139,14 @@ public sealed class TabMoveTests
             ExplorerHost last = pane.GetTabHost(2)!;
             CommandBar.Cmd close = MainForm.GetApplicationShortcut(0x0100, (IntPtr)Keys.W, Keys.Control)!.Value;
             IssueTabCommand(pane, close);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!closing.IsDisposed) await Task.Delay(20, timeout.Token);
             Assert.True(closing.IsDisposed);
             Assert.Equal(2, pane.GetAllPaths().Count);
             Assert.Same(last, pane.GetTabHost(pane.ActiveTabIndex));
             IssueTabCommand(pane, close);
             IssueTabCommand(pane, close);
+            while (pane.GetAllPaths().Count != 1) await Task.Delay(20, timeout.Token);
             Assert.Single(pane.GetAllPaths());
             Assert.Same(first, pane.GetTabHost(0));
             Assert.False(first.IsDisposed);

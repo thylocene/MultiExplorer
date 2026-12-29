@@ -37,7 +37,7 @@ internal static class StartMenuPinningInterop
 
             tileAbi = MarshalInspectable<SecondaryTile>.FromManaged(tile);
             Guid secondaryTilePrivateId = SecondaryTilePrivateId;
-            result = Marshal.QueryInterface(tileAbi, ref secondaryTilePrivateId,
+            result = Marshal.QueryInterface(tileAbi, in secondaryTilePrivateId,
                 out secondaryTilePrivate);
             if (result < 0 || secondaryTilePrivate == IntPtr.Zero) return false;
 
@@ -229,7 +229,7 @@ internal static class StartMenuPinningInterop
             if (result < 0 || activationFactory == IntPtr.Zero) return false;
 
             Guid factoryId = PinnableSurfaceFactoryId;
-            result = Marshal.QueryInterface(activationFactory, ref factoryId,
+            result = Marshal.QueryInterface(activationFactory, in factoryId,
                 out factory);
             if (result < 0 || factory == IntPtr.Zero) return false;
 

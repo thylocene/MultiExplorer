@@ -1,7 +1,8 @@
-using System.Text;
+﻿using System.Text;
 
 namespace MultiExplorer.Tests;
 
+[Collection(nameof(ThemePaletteCollection))]
 public sealed class CreateShortcutTests
 {
     [Fact]
@@ -141,7 +142,8 @@ public sealed class CreateShortcutTests
                 folders.Other, new ShortcutCreationService(), folders.Desktop);
 
             Assert.Equal(AutoScaleMode.Dpi, form.AutoScaleMode);
-            Assert.Equal(new SizeF(96f, 96f), form.AutoScaleDimensions);
+            // WinForms updates the design baseline to the monitor DPI during construction.
+            Assert.Equal(new SizeF(form.DeviceDpi, form.DeviceDpi), form.AutoScaleDimensions);
             TextBox targetBox = Find<TextBox>(form, "shortcutTarget");
             TextBox nameBox = Find<TextBox>(form, "shortcutName");
             TextBox destinationBox = Find<TextBox>(form, "shortcutDestination");
@@ -215,7 +217,7 @@ public sealed class CreateShortcutTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         thread.Join();
-        if (failure is not null) throw failure;
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     private sealed class TemporaryFolders : IDisposable

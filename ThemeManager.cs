@@ -17,22 +17,68 @@ namespace MultiExplorer;
 internal static partial class ThemeManager
 {
     private const int ButtonCornerRadius = 6;
+    private static readonly ThemeRegistration ManagedThemes = new(ApplyManagedControl,
+        ApplyRegisteredNativeTheme, ApplyCustomTheme);
     private const string NativeThemeMarkerProperty =
         "MultiExplorer.NativeTheme.4FD929EE-85DD-44C8-BC73-3A6864450CC8";
 
     internal static void ApplyTo(Control root)
     {
+        ArgumentNullException.ThrowIfNull(root);
+        RefreshSystemPalette();
         // Colour values are cached as GDI objects by the owner-drawn views.
         // The first pass of a theme change releases them; paints after the
         // switch rebuild the cache for the new palette.
         GdiResourceCache.Clear();
-        ApplyManagedControl(root);
-        foreach (Control child in root.Controls)
-            ApplyTo(child);
-
-        if (root.IsHandleCreated)
-            ApplyNativeWindow(root.Handle, includeChildren: false);
+        ManagedThemes.ApplyTo(root);
         root.Invalidate(true);
+    }
+
+    private static bool ApplyCustomTheme(Control root)
+    {
+        if (root is OperationDialogForm dialog)
+        {
+            dialog.ApplyTheme();
+            return true;
+        }
+        if (root is BuiltInFileViewerForm viewer)
+        {
+            viewer.ApplyTheme();
+            return true;
+        }
+        return false;
+    }
+
+    internal static void ApplyViewerControls(Control viewer)
+    {
+        ArgumentNullException.ThrowIfNull(viewer);
+        ManagedThemes.ApplyTo(viewer, applyCustomRoot: false);
+        viewer.Invalidate(true);
+    }
+
+    private static void ApplyRegisteredNativeTheme(Control control, bool ownerChanged)
+    {
+        // A dialog may have changed the native theme while the application's
+        // same-theme marker remained attached to this HWND.
+        ApplyNativeWindowCore(control.Handle, force: ownerChanged);
+        ApplyComboBoxDropDownTheme(control.Handle);
+    }
+
+    internal static void PaintManagedWindowTree(Control root)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        if (!root.Visible || !root.IsHandleCreated) return;
+
+        // Paint each managed HWND on its owning UI thread. A recursive native
+        // redraw here would synchronously enter the separate browser STAs.
+        // Include non-client areas so list-view scrollbars are ready as well.
+        NativeMethods.RedrawWindow(root.Handle, IntPtr.Zero, IntPtr.Zero,
+            NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_ERASE
+            | NativeMethods.RDW_FRAME | NativeMethods.RDW_NOCHILDREN
+            | NativeMethods.RDW_UPDATENOW);
+        // Paint overlays last, especially the cover over the light Shell band.
+        for (int index = root.Controls.Count - 1; index >= 0; index--)
+            PaintManagedWindowTree(root.Controls[index]);
     }
 
     private static void ApplyManagedControl(Control control)
@@ -48,9 +94,38 @@ internal static partial class ThemeManager
                 textBox.BackColor = Window;
                 textBox.ForeColor = Text;
                 return;
+            case ThemedProgressBar progress:
+                progress.ApplyTheme();
+                return;
+            case LinkLabel link:
+                link.BackColor = Background;
+                link.LinkColor = AccentText;
+                link.ActiveLinkColor = AccentText;
+                link.VisitedLinkColor = AccentText;
+                link.DisabledLinkColor = DisabledText;
+                return;
+            case ListBox listBox:
+                listBox.BackColor = Window;
+                return;
             case ListView list:
                 list.BackColor = Window;
                 list.ForeColor = Text;
+                return;
+            case DataGridView grid:
+                grid.BackgroundColor = Window;
+                grid.GridColor = Border;
+                grid.EnableHeadersVisualStyles = false;
+                grid.DefaultCellStyle.BackColor = Window;
+                grid.DefaultCellStyle.ForeColor = Text;
+                grid.DefaultCellStyle.SelectionBackColor = ActiveSelection;
+                grid.DefaultCellStyle.SelectionForeColor = ActiveSelectionText;
+                grid.ColumnHeadersDefaultCellStyle.BackColor = Surface;
+                grid.ColumnHeadersDefaultCellStyle.ForeColor = Text;
+                grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Surface;
+                grid.RowHeadersDefaultCellStyle.BackColor = Surface;
+                grid.RowHeadersDefaultCellStyle.ForeColor = Text;
+                return;
+            case ScrollBar scrollBar when scrollBar.Parent is DataGridView:
                 return;
             case ComboBox combo:
                 combo.BackColor = Window;
@@ -64,7 +139,6 @@ internal static partial class ThemeManager
                 button.FlatAppearance.BorderSize = 0;
                 button.FlatAppearance.MouseOverBackColor = Hover;
                 button.FlatAppearance.MouseDownBackColor = Pressed;
-                button.Invalidate();
                 return;
             default:
                 control.BackColor = Background;
@@ -93,13 +167,18 @@ internal static partial class ThemeManager
 
     internal static void ApplyToolStrip(ToolStrip strip)
     {
-        strip.BackColor = strip is CommandBar ? NavigationSurface : Surface;
+        strip.BackColor = strip is CommandBar ? CommandBarBackground : Surface;
         strip.ForeColor = Text;
         if (strip is ToolStripDropDown rootDropDown)
             rootDropDown.DropShadowEnabled = false;
         strip.RenderMode = ToolStripRenderMode.ManagerRenderMode;
         strip.Renderer = new ThemeRenderer();
         ApplyToolStripItems(strip.Items);
+        // OverflowButton is not part of Items. Its popup inherits the renderer,
+        // but keeps the system BackColor unless it is explicitly themed; button
+        // backgrounds then paint light tiles behind the dark-theme glyphs.
+        if (strip is not ToolStripDropDown && strip.CanOverflow)
+            ApplyToolStrip(strip.OverflowButton.DropDown);
     }
 
     private static void ApplyToolStripItems(ToolStripItemCollection items)
@@ -123,16 +202,65 @@ internal static partial class ThemeManager
     {
         if (hwnd == IntPtr.Zero) return;
         ApplyNativeWindowCore(hwnd);
+        ApplyComboBoxDropDownTheme(hwnd);
         if (includeChildren)
             NativeMethods.EnumChildWindows(hwnd, (child, _) =>
             {
                 ApplyNativeWindowCore(child);
+                ApplyComboBoxDropDownTheme(child);
                 return true;
             }, IntPtr.Zero);
     }
 
-    private static void ApplyNativeWindowCore(IntPtr hwnd)
+    private static void ApplyComboBoxDropDownTheme(IntPtr hwnd)
     {
+        if (Control.FromHandle(hwnd) is not ComboBox
+            || NativeMethods.GetWindowThreadProcessId(hwnd, out _)
+                != NativeMethods.GetCurrentThreadId()) return;
+
+        // A combo's popup is an owned window, outside its child-window tree.
+        // Theme it separately: DarkMode_CFD fixes the closed field but leaves
+        // the popup's non-client scrollbar light. Its list uses Explorer instead.
+        var info = new ComboBoxInfo { Size = Marshal.SizeOf<ComboBoxInfo>() };
+        if (GetComboBoxInfo(hwnd, ref info) && info.List != IntPtr.Zero)
+            ApplyNativeWindowCore(info.List);
+    }
+
+    internal static void RepairNativeNavigationTheme(IntPtr root)
+    {
+        if (root == IntPtr.Zero) return;
+        uint background = ToColorRef(NavigationPane);
+        uint foreground = ToColorRef(Text);
+
+        void RepairTree(IntPtr window)
+        {
+            if (!WindowClass(window).Equals("SysTreeView32", StringComparison.OrdinalIgnoreCase)
+                || IsShellViewWindow(window)) return;
+            // Windows can reset these colours after resume without destroying
+            // the HWND or our already-themed marker. Only retheme a changed tree.
+            if (NativeMethods.SendMessageI(window, 0x111F, IntPtr.Zero, IntPtr.Zero) == (IntPtr)background
+                && NativeMethods.SendMessageI(window, 0x1120, IntPtr.Zero, IntPtr.Zero) == (IntPtr)foreground)
+                return;
+            ApplyNativeWindowCore(window, force: true);
+        }
+
+        RepairTree(root);
+        NativeMethods.EnumChildWindows(root, (child, _) =>
+        {
+            RepairTree(child);
+            return true;
+        }, IntPtr.Zero);
+    }
+
+    private static void ApplyNativeWindowCore(IntPtr hwnd, bool force = false)
+    {
+        // Explorer and preview handlers own child windows on separate STAs.
+        // SetWindowTheme and the colour messages below are synchronous: a pass
+        // over the main form must never wait for a cold or busy Shell thread.
+        // Each worker applies its own native subtree on its owning thread.
+        if (NativeMethods.GetWindowThreadProcessId(hwnd, out _)
+            != NativeMethods.GetCurrentThreadId()) return;
+
         // SHELLDLL_DefView owns the file/folder item renderer. Retheming either
         // that window or one of its DirectUI descendants after view creation can
         // leave selection present in IFolderView while removing its painted
@@ -156,12 +284,16 @@ internal static partial class ThemeManager
                 || windowClass.Equals("MultiExplorerBrowserHost", StringComparison.OrdinalIgnoreCase)
                 || IsExplorerBrowserFrameWindow(hwnd));
         bool useDarkTheme = IsDark && !legacyExplorerFrame;
+        if (windowClass.Equals("SysTreeView32", StringComparison.OrdinalIgnoreCase))
+            NativeTreeScrollBar.Attach(hwnd);
+        if (Control.FromHandle(hwnd) is TextBoxBase or ListBox or ScrollableControl { AutoScroll: true })
+            NativeTextScrollBars.Attach(hwnd);
         // ExplorerBrowser keeps its navigation tree alive across folder changes.
         // Re-sending WM_THEMECHANGED and forcing a recursive redraw on every
         // navigation makes that tree flash through the default white canvas.
         // A window property is automatically discarded when the HWND is destroyed,
         // so newly-created/reused Shell children still receive the current theme.
-        if (!MarkNativeThemeIfChanged(hwnd, useDarkTheme))
+        if (!MarkNativeThemeIfChanged(hwnd, useDarkTheme) && !force)
             return;
 
         NativeDarkMode.AllowForWindow(hwnd, useDarkTheme);
@@ -171,7 +303,15 @@ internal static partial class ThemeManager
         if (NativeMethods.DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int)) != 0)
             NativeMethods.DwmSetWindowAttribute(hwnd, 19, ref dark, sizeof(int));
 
-        string theme = useDarkTheme ? "DarkMode_Explorer" : "Explorer";
+        // Explorer leaves the closed field of a DropDownList white. The common
+        // file-dialog theme gives both its selection field and list a dark canvas.
+        string theme = useDarkTheme switch
+        {
+            false => "Explorer",
+            true when Control.FromHandle(hwnd) is ComboBox
+                { DropDownStyle: ComboBoxStyle.DropDownList } => "DarkMode_CFD",
+            _ => "DarkMode_Explorer",
+        };
         NativeMethods.SetWindowTheme(hwnd, theme, null);
 
         uint background = ToColorRef(Window);
@@ -184,12 +324,14 @@ internal static partial class ThemeManager
         }
         else if (windowClass.Equals("SysTreeView32", StringComparison.OrdinalIgnoreCase))
         {
-            NativeMethods.SendMessageI(hwnd, 0x111D, IntPtr.Zero, (IntPtr)background); // TVM_SETBKCOLOR
+            NativeMethods.SendMessageI(hwnd, 0x111D, IntPtr.Zero, (IntPtr)ToColorRef(NavigationPane)); // TVM_SETBKCOLOR
             NativeMethods.SendMessageI(hwnd, 0x111E, IntPtr.Zero, (IntPtr)foreground); // TVM_SETTEXTCOLOR
         }
 
         NativeMethods.SendMessageI(hwnd, 0x031A, IntPtr.Zero, IntPtr.Zero); // WM_THEMECHANGED
-        NativeMethods.RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, 0x0085); // invalidate + frame + children
+        NativeMethods.RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero,
+            NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_ERASE
+            | NativeMethods.RDW_FRAME | NativeMethods.RDW_ALLCHILDREN);
     }
 
     internal static bool MarkNativeThemeIfChanged(IntPtr hwnd, bool dark)
@@ -209,6 +351,19 @@ internal static partial class ThemeManager
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetPropW")]
     private static extern IntPtr GetProp(IntPtr window, string propertyName);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ComboBoxInfo
+    {
+        internal int Size;
+        internal NativeMethods.RECT Item, Button;
+        internal uint ButtonState;
+        internal IntPtr Combo, Edit, List;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetComboBoxInfo(IntPtr window, ref ComboBoxInfo info);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SetPropW")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -262,25 +417,65 @@ internal static partial class ThemeManager
         protected override void OnRenderDropDownButtonBackground(ToolStripItemRenderEventArgs e) =>
             DrawThemedButtonBackground(e);
 
-        private void DrawThemedButtonBackground(ToolStripItemRenderEventArgs e)
+        protected override void OnRenderOverflowButtonBackground(ToolStripItemRenderEventArgs e)
         {
+            if (e.ToolStrip is not CommandBar)
+            {
+                base.OnRenderOverflowButtonBackground(e);
+                return;
+            }
+
+            // The stock overflow renderer paints a raised, full-height strip.
+            // Match the command buttons instead, with a centred plain chevron.
+            int dpi = e.ToolStrip.DeviceDpi;
+            int height = Math.Min(e.Item.Height, 38 * dpi / 96);
+            DrawThemedButtonBackground(e, new Rectangle(1, (e.Item.Height - height) / 2,
+                Math.Max(1, e.Item.Width - 2), height));
+            float halfWidth = 4f * dpi / 96;
+            float halfHeight = 2f * dpi / 96;
+            float centerX = e.Item.Width / 2f;
+            float centerY = e.Item.Height / 2f;
+            using var pen = new Pen(e.Item.Enabled ? Text : MutedText, 1.5f * dpi / 96)
+            {
+                StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round,
+            };
+            SmoothingMode previousMode = e.Graphics.SmoothingMode;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            e.Graphics.DrawLines(pen,
+            [
+                new PointF(centerX - halfWidth, centerY - halfHeight),
+                new PointF(centerX, centerY + halfHeight),
+                new PointF(centerX + halfWidth, centerY - halfHeight),
+            ]);
+            e.Graphics.SmoothingMode = previousMode;
+        }
+
+        private void DrawThemedButtonBackground(ToolStripItemRenderEventArgs e,
+            Rectangle? buttonBounds = null)
+        {
+            bool applicationMenu = e.ToolStrip is CommandBar && e.Item.Name == "btnApplicationMenu";
             bool isChecked = e.Item is ToolStripButton button && button.Checked;
             bool drawBorder = e.Item.Enabled && (e.Item.Selected || e.Item.Pressed || isChecked);
-            Color fill = e.Item.Enabled && e.Item.Pressed ? Pressed
-                : drawBorder ? Hover
-                : e.ToolStrip?.BackColor ?? Surface;
+            if (e.ToolStrip is CommandBar && !drawBorder && !applicationMenu)
+                return;
+            Color fill = applicationMenu
+                ? e.Item.Enabled && e.Item.Pressed ? ApplicationMenuPressed
+                    : drawBorder ? ApplicationMenuHover : ApplicationMenuBackground
+                : e.Item.Enabled && e.Item.Pressed ? Pressed
+                    : drawBorder ? Hover : e.ToolStrip?.BackColor ?? Surface;
             int radius = Math.Max(2,
                 ButtonCornerRadius * (e.ToolStrip?.DeviceDpi ?? 96) / 96);
-            var bounds = new Rectangle(1, 1,
+            var bounds = buttonBounds ?? new Rectangle(1, 1,
                 Math.Max(1, e.Item.Width - 2), Math.Max(1, e.Item.Height - 2));
             using GraphicsPath path = CreateRoundedPath(bounds, radius);
             SmoothingMode previousMode = e.Graphics.SmoothingMode;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using (var brush = new SolidBrush(fill))
                 e.Graphics.FillPath(brush, path);
-            if (drawBorder)
+            if ((applicationMenu || drawBorder) && (e.ToolStrip is not CommandBar || SystemInformation.HighContrast))
             {
-                using var pen = new Pen(Border);
+                using var pen = new Pen(ButtonBorder,
+                    Math.Max(1f, (e.ToolStrip?.DeviceDpi ?? 96) / 96f));
                 e.Graphics.DrawPath(pen, path);
             }
             e.Graphics.SmoothingMode = previousMode;
@@ -288,6 +483,11 @@ internal static partial class ThemeManager
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
+            if (!e.Item.Enabled && IsDark && !SystemInformation.HighContrast)
+            {
+                TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, DisabledText, e.TextFormat);
+                return;
+            }
             bool highlightedMenuItem = e.Item.Enabled && e.Item.Selected
                 && e.ToolStrip is ToolStripDropDown;
             e.TextColor = highlightedMenuItem
@@ -320,7 +520,7 @@ internal static partial class ThemeManager
                 return;
             }
 
-            using var brush = new SolidBrush(NavigationSurface);
+            using var brush = new SolidBrush(e.ToolStrip.BackColor);
             e.Graphics.FillRectangle(brush, e.AffectedBounds);
         }
 
@@ -367,7 +567,13 @@ internal static partial class ThemeManager
         {
             if (e.ToolStrip is not ToolStripDropDown)
             {
-                base.OnRenderToolStripBorder(e);
+                if (e.ToolStrip is CommandBar)
+                {
+                    using var separator = new Pen(Border);
+                    e.Graphics.DrawLine(separator, 0, e.ToolStrip.Height - 1,
+                        e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+                }
+                else base.OnRenderToolStripBorder(e);
                 return;
             }
 
@@ -427,11 +633,11 @@ internal static partial class ThemeManager
         public override Color MenuItemPressedGradientBegin => Pressed;
         public override Color MenuItemPressedGradientMiddle => Pressed;
         public override Color MenuItemPressedGradientEnd => Pressed;
-        public override Color ButtonSelectedBorder => Border;
+        public override Color ButtonSelectedBorder => ButtonBorder;
         public override Color ButtonSelectedGradientBegin => Hover;
         public override Color ButtonSelectedGradientMiddle => Hover;
         public override Color ButtonSelectedGradientEnd => Hover;
-        public override Color ButtonPressedBorder => Border;
+        public override Color ButtonPressedBorder => ButtonBorder;
         public override Color ButtonPressedGradientBegin => Pressed;
         public override Color ButtonPressedGradientMiddle => Pressed;
         public override Color ButtonPressedGradientEnd => Pressed;

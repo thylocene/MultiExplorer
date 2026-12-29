@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0-windows10.0.18362.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.18362.0</TargetFramework>
     <WindowsSdkPackageVersion>10.0.22621.42</WindowsSdkPackageVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UseWindowsForms>true</UseWindowsForms>
@@ -11,6 +11,9 @@
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
     <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <GenerateProgramFile>false</GenerateProgramFile>
+    <StartupObject>MultiExplorer.Tests.ViewerTestHost</StartupObject>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,6 +25,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Update="Fixtures\Archives\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
@@ -61,6 +65,17 @@
     <Copy SourceFiles="@(_OperationHostFiles)"
           DestinationFolder="$(TargetDir)"
           SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <_ViewerHostFiles Include="$(_ApplicationOutputDirectory)BuiltInViewer\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ViewerHostFiles)"
+          DestinationFiles="@(_ViewerHostFiles->'$(TargetDir)BuiltInViewer\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
   </Target>
 
+  <Target Name="CopyPrivateViewerTestHost" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetDir)$(AssemblyName).exe" DestinationFiles="$(TargetDir)MultiExplorer.ViewerHost.exe" SkipUnchangedFiles="true" />
+  </Target>
+  <Import Project="..\MultiExplorer.OfficeRenderer\EnglishRuntime.targets" />
+  <Import Project="..\MultiExplorer.ViewerHost\ViewerPayload.targets" />
 </Project>

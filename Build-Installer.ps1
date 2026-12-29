@@ -11,6 +11,8 @@
     3. Signs the MSI with a self-signed code-signing certificate stored in
        Cert:\CurrentUser\My.  The certificate is created the first time and
        reused on subsequent runs.
+    4. Supplies a separately verified Office-source ZIP beside the versioned MSI.
+       Distribute both from the same download location or on offline media.
 
 .PARAMETER Version
     Product version embedded in both the application and MSI. Defaults to the
@@ -31,6 +33,10 @@
     suppressed by the installer project. Use only when the build environment
     cannot access Windows Installer extraction APIs.
 
+.PARAMETER Offline
+    Use previously restored packages without contacting NuGet or a signing
+    timestamp server. Requires the existing code-signing certificate.
+
 .PARAMETER Force
     When used with -SkipPublish, bypasses the staleness check and proceeds
     even if source files are newer than the published exe.
@@ -40,6 +46,7 @@
     .\Build-Installer.ps1 -Version 1.4.7
     .\Build-Installer.ps1 -SkipPublish -SkipSigning
     .\Build-Installer.ps1 -SkipPublish -Force
+    .\Build-Installer.ps1 -Offline
 #>
 param(
     [string]$Version,
@@ -47,18 +54,19 @@ param(
     [switch]$SkipPublish,
     [switch]$SkipSigning,
     [switch]$SkipMsiValidation,
+    [switch]$Offline,
     [switch]$Force        # bypass the staleness check when -SkipPublish is set
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
+$offlineBuildArguments = if ($Offline) { @('--no-restore', '-p:NuGetAudit=false') } else { @() }
 
 $Root             = $PSScriptRoot
 $MainCsproj       = Join-Path $Root "MultiExplorer.csproj"
 $BuildProps       = Join-Path $Root "Directory.Build.props"
 $InstallerProject = Join-Path $Root "MultiExplorer.Installer\MultiExplorer.Installer.wixproj"
-$IdentityBuildScript = Join-Path $Root "MultiExplorer.Identity\Build-IdentityPackage.ps1"
 $MsiPath          = Join-Path $Root "MultiExplorer.Installer\bin\Release\en-US\MultiExplorer-Setup.msi"
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -86,27 +94,28 @@ if ($fileVersionDay -gt 65535) {
     throw "The generated binary file-version day exceeds the Windows limit."
 }
 $BinaryFileVersion = "$fileVersionDay.$fileVersionTick.$($parsedVersion.Major).$($parsedVersion.Minor)"
-# AppX stages packages by their four-part identity version. Reusing Version.0 for
-# rebuilt same-version installers leaves old manifests and visual assets cached.
-# Keep the displayed product version unchanged while giving the sparse identity a
-# monotonically increasing internal version.
-$IdentityPackageVersion = "$($parsedVersion.Major).$($parsedVersion.Minor).$fileVersionDay.$fileVersionTick"
 
 $VersionedMsiPath = Join-Path (Split-Path -Parent $MsiPath) "MultiExplorer-Setup-$Version.msi"
+$OfficeSourcesPath = Join-Path (Split-Path -Parent $MsiPath) "MultiExplorer-Office-Sources-$Version.zip"
 
 function Publish-VersionedInstaller {
     Copy-Item -LiteralPath $MsiPath -Destination $VersionedMsiPath -Force
     Write-Host "   Versioned copy: $VersionedMsiPath" -ForegroundColor Green
+    Write-Host "   Office sources: $OfficeSourcesPath (offer beside the MSI)" -ForegroundColor Green
 }
 
 Write-Host "`n>> Package metadata" -ForegroundColor Cyan
 Write-Host "   Version    : $Version"
 Write-Host "   Build date : $BuildDate"
 Write-Host "   File version: $BinaryFileVersion"
-Write-Host "   Identity version: $IdentityPackageVersion"
 
 # ── 1. Publish the application ────────────────────────────────────────────────
-$PublishDir = Join-Path $Root "bin\Release\net8.0-windows10.0.18362.0\win-x64\publish"
+[xml]$MainProject = Get-Content -LiteralPath $MainCsproj
+$TargetFramework = [string]($MainProject.Project.PropertyGroup | Where-Object { $_.TargetFramework } | Select-Object -First 1).TargetFramework
+if ([string]::IsNullOrWhiteSpace($TargetFramework)) {
+    throw "Could not determine TargetFramework from $MainCsproj"
+}
+$PublishDir = Join-Path $Root "bin\Release\$TargetFramework\win-x64\publish"
 $PublishExe = Join-Path $PublishDir "MultiExplorer.exe"
 
 if (-not $SkipPublish) {
@@ -115,7 +124,7 @@ if (-not $SkipPublish) {
     # Start from an empty, validated publish directory so WiX cannot harvest stale
     # files left by an older packaging layout or a diagnostic run.
     $publishFull = [IO.Path]::GetFullPath($PublishDir)
-    $expectedParent = [IO.Path]::GetFullPath((Join-Path $Root "bin\Release\net8.0-windows10.0.18362.0\win-x64"))
+    $expectedParent = [IO.Path]::GetFullPath((Join-Path $Root "bin\Release\$TargetFramework\win-x64"))
     if ([IO.Path]::GetDirectoryName($publishFull) -ne $expectedParent) {
         throw "Refusing to clean unexpected publish directory: $publishFull"
     }
@@ -123,7 +132,7 @@ if (-not $SkipPublish) {
         Remove-Item -LiteralPath $publishFull -Recurse -Force
     }
 
-    dotnet publish $MainCsproj -c Release "-p:Version=$Version" "-p:FileVersion=$BinaryFileVersion"
+    dotnet publish $MainCsproj -c Release "-p:Version=$Version" "-p:FileVersion=$BinaryFileVersion" @offlineBuildArguments
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed (exit $LASTEXITCODE)." }
 
     if (-not (Test-Path $PublishExe)) {
@@ -188,6 +197,32 @@ $requiredPublishedFiles = @(
     "MultiExplorer.OperationHost.deps.json"
     "MultiExplorer.OperationHost.runtimeconfig.json"
     "System.Private.CoreLib.dll"
+    "ThirdParty\7-Zip\x64\7za.exe"
+    "ThirdParty\7-Zip\License.txt"
+    "ThirdParty\7-Zip\readme.txt"
+    "ThirdParty\7-Zip\DOC\copying.txt"
+    "ThirdParty\7-Zip\7z2604-src.7z"
+    "ThirdParty\7-Zip\Provenance.txt"
+    "MultiExplorer.Help.html"
+    "ThirdPartyNotices.txt"
+    "release_notes.txt"
+    "BuiltInViewer\MultiExplorer.ViewerHost.exe"
+    "BuiltInViewer\MultiExplorer.ViewerHost.exe.config"
+    "BuiltInViewer\QuickLook.Common.dll"
+    "BuiltInViewer\LICENSE-GPL.txt"
+    "BuiltInViewer\SUPPORTED_FORMATS.md"
+    "BuiltInViewer\Source\MultiExplorer.ViewerHost\RendererApplication.cs"
+    "BuiltInViewer\Source\ViewerHostMessage.cs"
+    "BuiltInViewer\QuickLook.Plugin\QuickLook.Plugin.PDFViewer\QuickLook.Plugin.PDFViewer.dll"
+    "BuiltInViewer\QuickLook.Plugin\QuickLook.Plugin.MarkdownViewer\QuickLook.Plugin.MarkdownViewer.dll"
+    "BuiltInViewer\QuickLook.Plugin\QuickLook.Plugin.TextViewer\QuickLook.Plugin.TextViewer.dll"
+    "BuiltInViewer\OfficeRenderer\office_preview.py"
+    "BuiltInViewer\OfficeRenderer\program\soffice.com"
+    "BuiltInViewer\OfficeRenderer\program\pyuno.pyd"
+    "BuiltInViewer\OfficeRenderer\license.txt"
+    "BuiltInViewer\OfficeRenderer\LICENSE.html"
+    "BuiltInViewer\OfficeRenderer\Provenance.txt"
+    "BuiltInViewer\OfficeRenderer\SOURCE.txt"
 )
 $missingPublishedFiles = @($requiredPublishedFiles | Where-Object {
     -not (Test-Path -LiteralPath (Join-Path $PublishDir $_) -PathType Leaf)
@@ -243,18 +278,14 @@ if ($mismatchedFrameworkAssemblies.Count -gt 0) {
 }
 Write-Host "   Framework payload matches runtime $expectedRuntimeVersion packs" -ForegroundColor Green
 
-# Build the small sparse package that gives the installed Win32 application an
-# identity. Windows requires that identity for Pin to Start secondary tiles.
-$IdentityPackagePath = Join-Path $PublishDir "MultiExplorer.Identity.msix"
-Write-Host "`n>> Building Start-menu identity package..." -ForegroundColor Cyan
-& $IdentityBuildScript -Version $IdentityPackageVersion -OutputPath $IdentityPackagePath
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $IdentityPackagePath)) {
-    throw "The MultiExplorer identity package could not be built."
-}
-
 # ── 2. Build the MSI ──────────────────────────────────────────────────────────
 Write-Host "`n>> Building installer (WiX 4)..." -ForegroundColor Cyan
-Write-Host "   (First run downloads WixToolset.Sdk from NuGet — may take a moment)"
+if ($Offline) {
+    Write-Host "   Using cached packages; package restore and online timestamping are disabled."
+}
+else {
+    Write-Host "   (First run downloads WixToolset.Sdk from NuGet — may take a moment)"
+}
 # --no-incremental forces WiX to repackage the MSI from the freshly-published exe
 # rather than reusing a cached MSI from a prior build.
 $installerBuildArgs = @(
@@ -263,16 +294,16 @@ $installerBuildArgs = @(
     "-c", "Release",
     "--no-incremental",
     "-p:Version=$Version",
-    "-p:IdentityPackageVersion=$IdentityPackageVersion",
     "-p:BuildDate=$BuildDate",
     "-p:SkipAppPublish=true"
-)
+) + $offlineBuildArguments
 & dotnet @installerBuildArgs
 if ($LASTEXITCODE -ne 0) { throw "WiX build failed (exit $LASTEXITCODE)." }
 
 if (-not (Test-Path $MsiPath)) {
     throw "Expected MSI not found: $MsiPath"
 }
+& (Join-Path $Root 'MultiExplorer.Installer\Build-OfficeSources.ps1') -OutputPath $OfficeSourcesPath -VerifyOnly
 Write-Host "   Built: $MsiPath" -ForegroundColor Green
 
 if ($SkipMsiValidation) {
@@ -283,9 +314,9 @@ else {
     # directory alone cannot detect an incrementally reused cabinet containing an
     # older executable.
     Write-Host "`n>> Validating installer payload..." -ForegroundColor Cyan
-    $validationDir = Join-Path $Root "MultiExplorer.Installer\obj\PayloadValidation"
+    $validationDir = Join-Path ([IO.Path]::GetTempPath()) ("MultiExplorer.MsiValidation." + [Guid]::NewGuid().ToString("N"))
     $validationFull = [IO.Path]::GetFullPath($validationDir)
-    $expectedValidationParent = [IO.Path]::GetFullPath((Join-Path $Root "MultiExplorer.Installer\obj"))
+    $expectedValidationParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
     if ([IO.Path]::GetDirectoryName($validationFull) -ne $expectedValidationParent) {
         throw "Refusing to clean unexpected validation directory: $validationFull"
     }
@@ -380,6 +411,9 @@ $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert -ErrorAction Silentl
         Select-Object -First 1
 
 if (-not $cert) {
+    if ($Offline) {
+        throw "Offline signing requires an existing MultiExplorer code-signing certificate."
+    }
     Write-Host "   Creating self-signed certificate (valid 5 years)..."
     $cert = New-SelfSignedCertificate `
         -Type          CodeSigning `
@@ -396,18 +430,19 @@ else {
 # ── 4. Locate signtool.exe ────────────────────────────────────────────────────
 Write-Host "`n>> Signing MSI..." -ForegroundColor Cyan
 
-$signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" `
-                -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
-            Where-Object { $_.DirectoryName -like "*x64*" } |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
-
-if (-not $signtool) {
-    # Fall back to Program Files (arm64/x86 layouts vary on some machines)
-    $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" `
-                    -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
-                Sort-Object FullName -Descending |
-                Select-Object -First 1
+$signtool = $null
+foreach ($programFilesRoot in @(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Select-Object -Unique) {
+    if ([string]::IsNullOrWhiteSpace($programFilesRoot)) { continue }
+    $sdkBin = Join-Path $programFilesRoot 'Windows Kits\10\bin'
+    if (-not (Test-Path -LiteralPath $sdkBin -PathType Container)) { continue }
+    foreach ($sdk in Get-ChildItem -LiteralPath $sdkBin -Directory | Sort-Object Name -Descending) {
+        $toolPath = Join-Path $sdk.FullName 'x64\signtool.exe'
+        if (Test-Path -LiteralPath $toolPath -PathType Leaf) {
+            $signtool = Get-Item -LiteralPath $toolPath
+            break
+        }
+    }
+    if ($signtool) { break }
 }
 
 if (-not $signtool) {
@@ -421,16 +456,18 @@ to enable code signing.  The unsigned MSI is still usable:
     exit 0
 }
 
-# Sign with SHA-256 and a RFC 3161 timestamp so the signature stays valid after
-# the self-signed cert expires.
-& $signtool.FullName sign `
-    /sha1 $cert.Thumbprint `
-    /fd   SHA256 `
-    /d    "MultiExplorer" `
-    /t    "http://timestamp.sectigo.com" `
-    $MsiPath
+# Sign with SHA-256. Online builds also request an Authenticode timestamp;
+# offline builds must never contact a timestamp server.
+$signingArguments = @('sign', '/sha1', $cert.Thumbprint, '/fd', 'SHA256', '/d', 'MultiExplorer')
+if (-not $Offline) {
+    $signingArguments += @('/t', 'http://timestamp.sectigo.com')
+}
+else {
+    Write-Host "   Offline signing: no timestamp server will be contacted."
+}
+& $signtool.FullName @signingArguments $MsiPath
 
-if ($LASTEXITCODE -ne 0) {
+if ($LASTEXITCODE -ne 0 -and -not $Offline) {
     # Timestamp server may be unreachable; retry without timestamp.
     Write-Warning "Timestamping failed — retrying without timestamp server..."
     & $signtool.FullName sign `
@@ -438,8 +475,8 @@ if ($LASTEXITCODE -ne 0) {
         /fd   SHA256 `
         /d    "MultiExplorer" `
         $MsiPath
-    if ($LASTEXITCODE -ne 0) { throw "Signing failed (exit $LASTEXITCODE)." }
 }
+if ($LASTEXITCODE -ne 0) { throw "Signing failed (exit $LASTEXITCODE)." }
 
 Write-Host "   Signed successfully." -ForegroundColor Green
 Publish-VersionedInstaller

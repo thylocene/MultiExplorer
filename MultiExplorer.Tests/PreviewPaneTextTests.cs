@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 
 namespace MultiExplorer.Tests;
 
@@ -23,7 +23,7 @@ public sealed class PreviewPaneTextTests
             Assert.Equal(ThemeManager.Window.ToArgb(),
                 bitmap.GetPixel(text.ClientSize.Width / 2,
                     text.ClientSize.Height / 2).ToArgb());
-            Assert.Null(Field(preview, "_handler"));
+            Assert.Null(Field(preview, "_handlerWorker"));
         });
 
     [Theory]

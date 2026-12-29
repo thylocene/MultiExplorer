@@ -128,6 +128,70 @@ public sealed class ShellFileDropTargetTests
     }
 
     [Fact]
+    public void Drop_IntoTheFolderThatHoldsTheItem_StartsNoMove()
+    {
+        Exception? failure = null;
+        var finished = new ManualResetEventSlim(false);
+        string folder = Path.Combine(Path.GetTempPath(), $"MultiExplorer-drop-in-place-{Guid.NewGuid():N}");
+        string other = Path.Combine(folder, "other");
+        Directory.CreateDirectory(other);
+        string file = Path.Combine(folder, "picture.png");
+        File.WriteAllText(file, "x");
+        var thread = new Thread(() =>
+        {
+            NativeMethods.OleInitialize(IntPtr.Zero);
+            try
+            {
+                var started = new List<(string Destination, bool Move)>();
+                string destination = folder;
+                var target = new ShellFileDropTarget(_ => destination,
+                    (_, to, move) => { started.Add((to, move)); return true; });
+                var data = new System.Windows.Forms.DataObject();
+                data.SetData(System.Windows.Forms.DataFormats.FileDrop, new[] { file });
+                var comData = (System.Runtime.InteropServices.ComTypes.IDataObject)data;
+
+                // The sequence recorded in app.log: a right-click wobble starts
+                // a drag that drops in place with no button or modifier held.
+                uint effect = NativeMethods.DROPEFFECT_COPY | NativeMethods.DROPEFFECT_MOVE | 4u /* DROPEFFECT_LINK */;
+                Assert.Equal(0, target.DragEnter(comData, 0, default, ref effect));
+                effect = NativeMethods.DROPEFFECT_COPY | NativeMethods.DROPEFFECT_MOVE | 4u /* DROPEFFECT_LINK */;
+                Assert.Equal(0, target.Drop(comData, 0, default, ref effect));
+                Assert.Empty(started);
+                Assert.Equal(NativeMethods.DROPEFFECT_NONE, effect);
+
+                // Dropping the same item on a different folder still moves it.
+                destination = other;
+                effect = NativeMethods.DROPEFFECT_COPY | NativeMethods.DROPEFFECT_MOVE;
+                Assert.Equal(0, target.DragEnter(comData, 0, default, ref effect));
+                Assert.Equal(0, target.Drop(comData, 0, default, ref effect));
+                Assert.Equal([(other, true)], started);
+
+                // An explicit Ctrl copy into the same folder is still allowed.
+                destination = folder;
+                effect = NativeMethods.DROPEFFECT_COPY | NativeMethods.DROPEFFECT_MOVE;
+                Assert.Equal(0, target.DragEnter(comData, NativeMethods.MK_CONTROL, default, ref effect));
+                Assert.Equal(0, target.Drop(comData, NativeMethods.MK_CONTROL, default, ref effect));
+                Assert.Equal((folder, false), started[^1]);
+            }
+            catch (Exception ex) { failure = ex; }
+            finally
+            {
+                NativeMethods.OleUninitialize();
+                finished.Set();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        try
+        {
+            Assert.True(finished.Wait(TimeSpan.FromSeconds(5)), "OLE Drop did not return promptly.");
+            thread.Join();
+            if (failure != null) throw failure;
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
     public void Drop_ExtractsMultipleCfHDropPathsAndSchedulesOperation()
     {
         Exception? failure = null;

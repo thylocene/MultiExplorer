@@ -149,7 +149,7 @@ internal static class NativeFolderStartPinService
     {
         IntPtr asyncInfo = IntPtr.Zero;
         Guid interfaceId = AsyncInfoId;
-        int queryResult = Marshal.QueryInterface(operation, ref interfaceId,
+        int queryResult = Marshal.QueryInterface(operation, in interfaceId,
             out asyncInfo);
         LogFailure(nameof(WaitForResultAsync), queryResult);
         if (queryResult < 0 || asyncInfo == IntPtr.Zero) return false;
@@ -432,7 +432,7 @@ internal static class NativeFolderStartPinService
 
                     Guid managerId = StartManagerId;
                     result = Marshal.QueryInterface(extensionObject,
-                        ref managerId, out manager);
+                        in managerId, out manager);
                     LogFailure(nameof(TryUseStartManagerExtension), result);
                     return result >= 0 && manager != IntPtr.Zero
                         && operation(manager);

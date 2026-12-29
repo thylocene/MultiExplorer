@@ -1,0 +1,259 @@
+{
+  "assessmentRevision": "52dd357d-a952-4876-b9e7-eea2f5cb4180",
+  "settings": {
+    "components": {
+      "code": true,
+      "binaries": false
+    },
+    "targetId": "net10.0",
+    "targetDisplayName": ".NETCoreApp,Version=v10.0"
+  },
+  "analysisStartTime": "2026-12-28T10:03:23.9402126Z",
+  "analysisEndTime": "2026-12-28T10:03:24.7576606Z",
+  "privacyModeHelpUrl": "https://go.microsoft.com/fwlink/?linkid=2270980",
+  "stats": {
+    "summary": {
+      "projects": 4,
+      "issues": 2,
+      "incidents": 3,
+      "effort": 3
+    },
+    "charts": {
+      "severity": {
+        "Mandatory": 3,
+        "Optional": 0,
+        "Potential": 0,
+        "Information": 0
+      },
+      "category": {
+        "NuGet": 2,
+        "Project": 1
+      }
+    }
+  },
+  "projects": [
+    {
+      "path": "MultiExplorer.csproj",
+      "startingProject": true,
+      "issues": 0,
+      "storyPoints": 0,
+      "properties": {
+        "appName": "MultiExplorer",
+        "projectKind": "WinForms",
+        "frameworks": [
+          "net10.0-windows10.0.18362.0"
+        ],
+        "languages": [
+          "C#"
+        ],
+        "tools": [
+          "MSBuild"
+        ],
+        "isSdkStyle": true,
+        "isTestProject": false,
+        "numberOfFiles": 277,
+        "numberOfCodeFiles": 269,
+        "linesTotal": 73180,
+        "linesOfCode": 69426,
+        "totalApiScanned": 0,
+        "minLinesOfCodeToChange": 0,
+        "maxLinesOfCodeToChange": 0
+      },
+      "ruleInstances": [],
+      "features": []
+    },
+    {
+      "path": "MultiExplorer.OperationHost\\MultiExplorer.OperationHost.csproj",
+      "startingProject": true,
+      "issues": 0,
+      "storyPoints": 0,
+      "properties": {
+        "appName": "MultiExplorer.OperationHost",
+        "projectKind": "WinForms",
+        "frameworks": [
+          "net10.0-windows"
+        ],
+        "languages": [
+          "C#"
+        ],
+        "tools": [
+          "MSBuild"
+        ],
+        "isSdkStyle": true,
+        "isTestProject": false,
+        "numberOfFiles": 59,
+        "numberOfCodeFiles": 57,
+        "linesTotal": 12043,
+        "linesOfCode": 10702,
+        "totalApiScanned": 0,
+        "minLinesOfCodeToChange": 0,
+        "maxLinesOfCodeToChange": 0
+      },
+      "ruleInstances": [],
+      "features": []
+    },
+    {
+      "path": "MultiExplorer.Tests\\MultiExplorer.Tests.csproj",
+      "startingProject": true,
+      "issues": 0,
+      "storyPoints": 0,
+      "properties": {
+        "appName": "MultiExplorer.Tests",
+        "projectKind": "DotNetCoreApp",
+        "frameworks": [
+          "net10.0-windows10.0.18362.0"
+        ],
+        "languages": [
+          "C#"
+        ],
+        "tools": [
+          "MSBuild"
+        ],
+        "isSdkStyle": true,
+        "isTestProject": true,
+        "numberOfFiles": 234,
+        "numberOfCodeFiles": 232,
+        "linesTotal": 55992,
+        "linesOfCode": 54217,
+        "totalApiScanned": 0,
+        "minLinesOfCodeToChange": 0,
+        "maxLinesOfCodeToChange": 0
+      },
+      "ruleInstances": [],
+      "features": []
+    },
+    {
+      "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj",
+      "startingProject": true,
+      "issues": 2,
+      "storyPoints": 3,
+      "properties": {
+        "appName": "MultiExplorer.ViewerHost",
+        "projectKind": "Wpf",
+        "frameworks": [
+          "net462"
+        ],
+        "languages": [
+          "C#"
+        ],
+        "tools": [
+          "MSBuild"
+        ],
+        "isSdkStyle": true,
+        "isTestProject": false,
+        "numberOfFiles": 8,
+        "numberOfCodeFiles": 8,
+        "linesTotal": 1385,
+        "linesOfCode": 1385,
+        "totalApiScanned": 0,
+        "minLinesOfCodeToChange": 0,
+        "maxLinesOfCodeToChange": 0
+      },
+      "ruleInstances": [
+        {
+          "incidentId": "24d5c006-c9de-4e31-a33c-0a3280a8100d",
+          "ruleId": "NuGet.0001",
+          "projectPath": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj",
+          "state": "Active",
+          "location": {
+            "snippetModel": {
+              "unrestricted": "Microsoft.NETFramework.ReferenceAssemblies, 1.0.3\n\nRecommendation:\n\nNo supported version found",
+              "protected": "Microsoft.NETFramework.ReferenceAssemblies, 1.0.3\n\nRecommendation:\n\nNo supported version found"
+            },
+            "kind": "File",
+            "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj",
+            "snippet": "Microsoft.NETFramework.ReferenceAssemblies, 1.0.3\n\nRecommendation:\n\nNo supported version found",
+            "protectedSnippet": "Microsoft.NETFramework.ReferenceAssemblies, 1.0.3\n\nRecommendation:\n\nNo supported version found",
+            "label": "Microsoft.NETFramework.ReferenceAssemblies 1.0.3",
+            "properties": {
+              "PackageId": "Microsoft.NETFramework.ReferenceAssemblies",
+              "PackageVersion": "1.0.3",
+              "PackageNewVersion": null,
+              "PackageReplacements": null
+            }
+          }
+        },
+        {
+          "incidentId": "f5437993-f6e0-4335-9759-d6ecfc877c77",
+          "ruleId": "NuGet.0001",
+          "projectPath": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj",
+          "state": "Active",
+          "location": {
+            "snippetModel": {
+              "unrestricted": "Microsoft.NETFramework.ReferenceAssemblies.net462, 1.0.3\n\nRecommendation:\n\nNo supported version found",
+              "protected": "Microsoft.NETFramework.ReferenceAssemblies.net462, 1.0.3\n\nRecommendation:\n\nNo supported version found"
+            },
+            "kind": "File",
+            "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj",
+            "snippet": "Microsoft.NETFramework.ReferenceAssemblies.net462, 1.0.3\n\nRecommendation:\n\nNo supported version found",
+            "protectedSnippet": "Microsoft.NETFramework.ReferenceAssemblies.net462, 1.0.3\n\nRecommendation:\n\nNo supported version found",
+            "label": "Microsoft.NETFramework.ReferenceAssemblies.net462 1.0.3",
+            "properties": {
+              "PackageId": "Microsoft.NETFramework.ReferenceAssemblies.net462",
+              "PackageVersion": "1.0.3",
+              "PackageNewVersion": null,
+              "PackageReplacements": null
+            }
+          }
+        },
+        {
+          "incidentId": "d9907771-7483-42de-8281-58e6b0f8f8c4",
+          "ruleId": "Project.0002",
+          "projectPath": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj",
+          "state": "Active",
+          "location": {
+            "snippetModel": {
+              "unrestricted": "Current target framework: net462\nRecommended target framework: net10.0-windows",
+              "protected": "Current target framework: net462\nRecommended target framework: net10.0-windows"
+            },
+            "kind": "File",
+            "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj",
+            "snippet": "Current target framework: net462\nRecommended target framework: net10.0-windows",
+            "protectedSnippet": "Current target framework: net462\nRecommended target framework: net10.0-windows",
+            "properties": {
+              "CurrentTargetFramework": "net462",
+              "RecommendedTargetFramework": "net10.0-windows"
+            }
+          }
+        }
+      ],
+      "features": []
+    }
+  ],
+  "rules": {
+    "NuGet.0001": {
+      "id": "NuGet.0001",
+      "isFeature": false,
+      "description": "NuGet package is incompatible with selected target framework.\n\nPackage needs to be upgraded to a version supporting selected project target framework. If there no new package versions supporting new target framework, different package needs to be used and all code needs to be upgraded to new API.",
+      "label": "NuGet package is incompatible",
+      "severity": "Mandatory",
+      "effort": 1,
+      "links": [
+        {
+          "url": "https://go.microsoft.com/fwlink/?linkid=2262529",
+          "isCustom": false
+        }
+      ]
+    },
+    "Project.0002": {
+      "id": "Project.0002",
+      "isFeature": false,
+      "description": "Project\u0027s target framework(s) needs to be changed to the new target framework that you selected for this upgrade.\n\nDuring upgrade target framework will be adjusted to corresponding platform when applicable. In some cases project would result in multiple target frameworks after the upgrade if it was using features that now have their own platforms in modern .NET frameworks (windows, iOS, Android etc).",
+      "label": "Project\u0027s target framework(s) needs to be changed",
+      "severity": "Mandatory",
+      "effort": 1,
+      "links": [
+        {
+          "title": "Overview of porting from .NET Framework to .NET",
+          "url": "https://go.microsoft.com/fwlink/?linkid=2265227",
+          "isCustom": false
+        },
+        {
+          "title": ".NET project SDKs",
+          "url": "https://go.microsoft.com/fwlink/?linkid=2265226",
+          "isCustom": false
+        }
+      ]
+    }
+  }
+}

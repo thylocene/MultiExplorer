@@ -12,22 +12,16 @@ if (-not (Test-Path -LiteralPath $publishRoot -PathType Container)) {
     throw "Published application directory does not exist: $publishRoot"
 }
 
-$requiredIdentityVisuals = @(
-    "resources.pri"
-    "Assets\Square44x44Logo.png"
-    "Assets\Square44x44Logo.targetsize-32_altform-unplated.png"
-)
-$missingIdentityVisuals = @($requiredIdentityVisuals | Where-Object {
-    -not (Test-Path -LiteralPath (Join-Path $publishRoot $_) -PathType Leaf)
-})
-if ($missingIdentityVisuals.Count -gt 0) {
-    throw "Published application is missing sparse-package taskbar assets: " +
-        ($missingIdentityVisuals -join ", ")
-}
+# Reject a stale pre-reduction publish even when a caller forces -SkipPublish.
+& (Join-Path $PSScriptRoot '..\MultiExplorer.ViewerHost\Optimize-ViewerRuntime.ps1') `
+    -RuntimeDirectory (Join-Path $publishRoot 'BuiltInViewer') -VerifyOnly
 
 $directoryIds = @{
     ""       = "INSTALLFOLDER"
     "Assets" = "IDENTITYASSETSFOLDER"
+    "ThirdParty\7-Zip" = "SEVENZIPFOLDER"
+    "ThirdParty\7-Zip\DOC" = "SEVENZIPDOCFOLDER"
+    "ThirdParty\7-Zip\x64" = "SEVENZIPX64FOLDER"
 }
 
 function Get-StableId([string]$prefix, [string]$value) {
@@ -97,6 +91,7 @@ $groups = $files | Group-Object {
 }
 
 $cultureDirectories = [Collections.Generic.List[object]]::new()
+$viewerDirectories = [Collections.Generic.List[object]]::new()
 $excludedCultureDirectories = [Collections.Generic.HashSet[string]]::new(
     [StringComparer]::OrdinalIgnoreCase)
 $unknown = [Collections.Generic.List[object]]::new()
@@ -104,6 +99,24 @@ $unknown = [Collections.Generic.List[object]]::new()
 foreach ($group in $groups) {
     $directory = [string]$group.Name
     if ($directoryIds.ContainsKey($directory)) {
+        continue
+    }
+
+    # Preserve the private renderer layout, including nested engines, fonts,
+    # licences and corresponding source. Other unknown roots remain an error.
+    if ($directory -eq 'BuiltInViewer' -or $directory.StartsWith('BuiltInViewer\', [StringComparison]::OrdinalIgnoreCase)) {
+        $parent = ''
+        foreach ($name in $directory.Split([char]'\')) {
+            $relative = if ($parent) { $parent + '\' + $name } else { $name }
+            if (-not $directoryIds.ContainsKey($relative)) {
+                $id = Get-StableId 'PublishedDirectory' $relative
+                $viewerDirectories.Add([pscustomobject]@{
+                    Id = $id; Name = $name; ParentId = $directoryIds[$parent]; Relative = $relative
+                })
+                $directoryIds[$relative] = $id
+            }
+            $parent = $relative
+        }
         continue
     }
 
@@ -159,6 +172,12 @@ $sb = [Text.StringBuilder]::new()
 [void]$sb.AppendLine('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">')
 [void]$sb.AppendLine('  <Fragment>')
 
+foreach ($viewerDirectory in $viewerDirectories | Sort-Object Relative) {
+    [void]$sb.AppendLine("    <DirectoryRef Id=`"$($viewerDirectory.ParentId)`">")
+    [void]$sb.AppendLine("      <Directory Id=`"$($viewerDirectory.Id)`" Name=`"$(Escape-Xml $viewerDirectory.Name)`" />")
+    [void]$sb.AppendLine('    </DirectoryRef>')
+}
+
 if ($cultureDirectories.Count -gt 0) {
     [void]$sb.AppendLine('    <DirectoryRef Id="INSTALLFOLDER">')
     foreach ($cultureDirectory in $cultureDirectories | Sort-Object Name) {
@@ -183,10 +202,40 @@ foreach ($group in $includedGroups | Sort-Object Name) {
         [void]$sb.AppendLine("        <File Id=`"$fileId`" Source=`"$(Escape-Xml $source)`" />")
     }
 
+    # Shared directory components survive major upgrades. Explicitly remove
+    # known obsolete payload files that older packages left in those folders.
+    # Scope patterns to application-owned engine folders and retain every file
+    # supplied by this publish, including Debug symbols in a non-Release build.
+    $obsoleteViewerNames = @()
+    if ($directory -eq 'BuiltInViewer') {
+        $obsoleteViewerNames = @('QuickLook.Native32.dll', 'QuickLook.pdb',
+            'QuickLook.Common.pdb', 'MultiExplorer.ViewerHost.pdb') | Where-Object {
+                -not (Test-Path -LiteralPath (Join-Path (Join-Path $publishRoot $directory) $_))
+            }
+    }
+    elseif ($directory -match '^BuiltInViewer\\QuickLook\.Plugin\\[^\\]+$') {
+        $obsoleteViewerNames = @('*.pdb', '*-x86.dll', '*-arm64.dll')
+    }
+    elseif ($directory -eq 'BuiltInViewer\OfficeRenderer\program') {
+        $obsoleteViewerNames = @('*.dmp')
+    }
+    foreach ($obsoleteName in $obsoleteViewerNames) {
+        $removeId = Get-StableId 'RemoveObsoleteViewerFile' ($directory + '\' + $obsoleteName)
+        [void]$sb.AppendLine("        <RemoveFile Id=`"$removeId`" Name=`"$(Escape-Xml $obsoleteName)`" On=`"install`" />")
+    }
+
     if ($directory -eq "") {
         foreach ($obsoleteFile in $obsoleteRootFiles) {
             $removeFileId = Get-StableId "RemoveObsoleteFile" $obsoleteFile
             [void]$sb.AppendLine("        <RemoveFile Id=`"$removeFileId`" Name=`"$(Escape-Xml $obsoleteFile)`" On=`"install`" />")
+        }
+        $directoriesWithFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($includedGroup in $includedGroups) { [void]$directoriesWithFiles.Add([string]$includedGroup.Name) }
+        foreach ($viewerDirectory in $viewerDirectories) {
+            if (-not $directoriesWithFiles.Contains($viewerDirectory.Relative)) {
+                $removeId = Get-StableId 'RemovePublishedDir' $viewerDirectory.Relative
+                [void]$sb.AppendLine("        <RemoveFolder Id=`"$removeId`" Directory=`"$($viewerDirectory.Id)`" On=`"uninstall`" />")
+            }
         }
     }
 
@@ -208,4 +257,4 @@ $outputDirectory = [IO.Path]::GetDirectoryName($outputFull)
 [IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
 [IO.File]::WriteAllText($outputFull, $sb.ToString(), [Text.UTF8Encoding]::new($false))
 $includedFileCount = @($includedGroups | ForEach-Object { $_.Group }).Count
-Write-Host "Generated WiX manifest for $includedFileCount English runtime files: $outputFull"
+Write-Host "Generated WiX manifest for $includedFileCount application and viewer files: $outputFull"

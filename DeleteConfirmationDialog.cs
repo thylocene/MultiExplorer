@@ -16,7 +16,10 @@ internal sealed class DeleteConfirmationDialog : Form
             throw new ArgumentOutOfRangeException(nameof(operation));
         }
 
-        Text = operation == FileOperationKind.DeletePermanently
+        // Network locations have no Recycle Bin: Windows deletes from them
+        // immediately, so an ordinary delete must not promise a restore.
+        bool recycleBinAvailable = CanRestoreFromRecycleBin(paths);
+        Text = operation == FileOperationKind.DeletePermanently || !recycleBinAvailable
             ? "Confirm permanent deletion"
             : "Confirm deletion";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -43,7 +46,7 @@ internal sealed class DeleteConfirmationDialog : Form
         var question = new Label
         {
             Name = "deleteQuestion",
-            Text = CreateQuestion(operation, paths.Count),
+            Text = CreateQuestion(operation, paths.Count, recycleBinAvailable),
             AutoSize = true,
             MaximumSize = new Size(520, 0),
             Font = new Font(Font, FontStyle.Bold),
@@ -54,7 +57,7 @@ internal sealed class DeleteConfirmationDialog : Form
         var details = new Label
         {
             Name = "deleteDetails",
-            Text = CreateDetails(operation, paths),
+            Text = CreateDetails(operation, paths, recycleBinAvailable),
             AutoSize = true,
             MaximumSize = new Size(520, 0),
             Margin = new Padding(0, 0, 0, 16),
@@ -85,6 +88,7 @@ internal sealed class DeleteConfirmationDialog : Form
             Text = operation == FileOperationKind.DeletePermanently
                 ? "Delete permanently"
                 : "Delete",
+            UseDangerBackground = true,
             DialogResult = DialogResult.OK,
             AutoSize = false,
             Size = operation == FileOperationKind.DeletePermanently
@@ -110,23 +114,52 @@ internal sealed class DeleteConfirmationDialog : Form
         Shown += (_, _) => ThemeManager.ApplyNativeWindow(Handle);
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        OperationConfirmationWindow.Register(Handle);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        OperationConfirmationWindow.Unregister(Handle);
+        base.OnHandleDestroyed(e);
+    }
+
     internal static string CreateQuestion(
         FileOperationKind operation,
-        int itemCount)
+        int itemCount,
+        bool recycleBinAvailable = true)
     {
         string target = itemCount == 1 ? "this item" : $"these {itemCount:N0} items";
-        return operation == FileOperationKind.DeletePermanently
+        return operation == FileOperationKind.DeletePermanently || !recycleBinAvailable
             ? $"Permanently delete {target}?"
             : $"Move {target} to the Recycle Bin?";
     }
 
+    /// <summary>
+    /// Reports whether every selected item has a Recycle Bin. Mapped drives are
+    /// classified by their local drive type, without contacting the share.
+    /// </summary>
+    internal static bool CanRestoreFromRecycleBin(IReadOnlyList<string> paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        return !paths
+            .Select(static path => Path.GetPathRoot(path) ?? string.Empty)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Any(FileOperationFailurePresentation.IsNetworkPath);
+    }
+
     private static string CreateDetails(
         FileOperationKind operation,
-        IReadOnlyList<string> paths)
+        IReadOnlyList<string> paths,
+        bool recycleBinAvailable = true)
     {
-        string warning = operation == FileOperationKind.DeletePermanently
-            ? "This action cannot be undone."
-            : "You can restore the item from the Recycle Bin.";
+        string warning = !recycleBinAvailable
+            ? "Items on a network location are deleted immediately and cannot be restored from the Recycle Bin."
+            : operation == FileOperationKind.DeletePermanently
+                ? "This action cannot be undone."
+                : "You can restore the item from the Recycle Bin.";
         if (paths.Count != 1)
             return warning;
 

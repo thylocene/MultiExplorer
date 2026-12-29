@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -15,7 +16,14 @@ internal sealed class TabDropRequestedEventArgs(
     internal bool Copy { get; } = copy;
 }
 
-public sealed class TabBar : UserControl
+internal sealed class FolderTabDropRequestedEventArgs(
+    IReadOnlyList<string> paths, int targetIndex) : EventArgs
+{
+    internal IReadOnlyList<string> Paths { get; } = paths;
+    internal int TargetIndex { get; } = targetIndex;
+}
+
+public sealed partial class TabBar : UserControl, ISmoothWheelTarget
 {
     private const string TabDragFormat = "MultiExplorer.TabDrag";
     private const int DragKeyStateControl = 0x0008;
@@ -44,7 +52,7 @@ public sealed class TabBar : UserControl
     private int Radius => LogicalToDeviceUnits(7);
 
     private readonly Font         _font;
-    private readonly ToolTip      _tabTip = new ToolTip { AutomaticDelay = 400, ShowAlways = true };
+    private readonly ToolTip      _tabTip = new ThemedToolTip { AutomaticDelay = 400, ShowAlways = true };
     private readonly List<string> _labels   = new();
     private readonly List<string> _tooltips = new();
     private int  _active      = 0;
@@ -52,6 +60,7 @@ public sealed class TabBar : UserControl
     private int  _hovClose    = -1;
     private int  _lastTipTab  = -2; // -2 = not yet initialised
     private bool _hovAdd      = false;
+    private bool _hasPaneFocus;
     private int _dragCandidate = -1;
     private Point _dragStart;
     private Point _dragDropPosition;
@@ -78,9 +87,14 @@ public sealed class TabBar : UserControl
     public event EventHandler<int>? TabCloseRequested;
     public event EventHandler?      AddTabRequested;
     internal event EventHandler<TabDropRequestedEventArgs>? TabDropRequested;
+    internal event EventHandler<FolderTabDropRequestedEventArgs>? FolderDropRequested;
     internal event Action<int, PanelView, bool>? TabDroppedOnPaneRequested;
     internal event Action<int, Point>? TabDroppedOutsideRequested;
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool OpenExplorerWhenTabDroppedOutside { get; set; }
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal int MaximumTabs
     {
         get => _maximumTabs;
@@ -136,7 +150,7 @@ public sealed class TabBar : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _font.Dispose(); _tabTip.Dispose(); }
+        if (disposing) { _wheelAnimation?.Dispose(); _font.Dispose(); _tabTip.Dispose(); }
         base.Dispose(disposing);
     }
 
@@ -168,6 +182,7 @@ public sealed class TabBar : UserControl
 
     public void SetTabs(IReadOnlyList<string> labels, IReadOnlyList<string> tooltips, int active)
     {
+        _wheelAnimation?.Stop();
         ArgumentNullException.ThrowIfNull(labels);
         ArgumentNullException.ThrowIfNull(tooltips);
         _labels.Clear();
@@ -185,6 +200,7 @@ public sealed class TabBar : UserControl
 
     public void SetActiveTab(int index)
     {
+        _wheelAnimation?.Stop();
         if (_active == index) return;
         _active = index;
         _keyboardIndex = Math.Clamp(index, 0, LastKeyboardIndex);
@@ -249,6 +265,18 @@ public sealed class TabBar : UserControl
         Invalidate();
     }
 
+    internal void SetPaneFocus(bool hasFocus)
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke((MethodInvoker)(() => SetPaneFocus(hasFocus)));
+            return;
+        }
+        if (_hasPaneFocus == hasFocus) return;
+        _hasPaneFocus = hasFocus;
+        Invalidate();
+    }
+
     public void UpdateLabel(int index, string label, string tooltip)
     {
         bool changed = false;
@@ -284,8 +312,8 @@ public sealed class TabBar : UserControl
             MeasureTff | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter
             | TextFormatFlags.PreserveGraphicsClipping;
 
-        // Leave 1 px at the bottom for the separator line; tabs fill the rest.
-        int tabH = Math.Max(1, ClientSize.Height - 1);
+        int tabTop = LogicalToDeviceUnits(4);
+        int tabH = Math.Max(1, ClientSize.Height - tabTop - 1);
         int margin = LogicalToDeviceUnits(6);
         int gap = LogicalToDeviceUnits(2);
         int[] widths = new int[_labels.Count];
@@ -300,7 +328,7 @@ public sealed class TabBar : UserControl
         bool overflow = margin + _totalTabWidth + gap + AddW + margin > ClientSize.Width;
         int viewportWidth = Math.Max(1, ClientSize.Width - margin * 2 - AddW - gap
             - (overflow ? (ScrollW + gap) * 2 : 0));
-        _tabViewport = new Rectangle(margin, 0, viewportWidth, tabH);
+        _tabViewport = new Rectangle(margin, tabTop, viewportWidth, tabH);
         int maximumOffset = Math.Max(0, _totalTabWidth - viewportWidth);
         if (_revealTabIndex >= 0 && _revealTabIndex < widths.Length)
         {
@@ -313,8 +341,8 @@ public sealed class TabBar : UserControl
         }
         _revealTabIndex = -1;
         _scrollOffset = overflow ? Math.Clamp(_scrollOffset, 0, maximumOffset) : 0;
-        int addY = (tabH - AddW) / 2;
-        int scrollY = (tabH - ScrollH) / 2;
+        int addY = tabTop + (tabH - AddW) / 2;
+        int scrollY = tabTop + (tabH - ScrollH) / 2;
         _scrollLeft.SetBounds(_tabViewport.Right + gap, scrollY, ScrollW, ScrollH);
         _scrollRight.SetBounds(_scrollLeft.Right + gap, scrollY, ScrollW, ScrollH);
         _scrollLeft.Visible = _scrollRight.Visible = overflow;
@@ -333,7 +361,7 @@ public sealed class TabBar : UserControl
             int tabW = widths[i];
             int textW = tabW - PadH * 2 - CloseG - CloseW;
 
-            var tabR   = new Rectangle(x, 0, tabW, tabH);
+            var tabR   = new Rectangle(x, tabTop, tabW, tabH);
             var closeR = new Rectangle(
                 tabR.Right - PadH - CloseW + 1,
                 tabR.Y + (tabH - CloseW) / 2,
@@ -349,29 +377,25 @@ public sealed class TabBar : UserControl
             using (var path = TopRoundedRect(tabR, Radius))
             using (var br   = new SolidBrush(isActive
                        ? ThemeManager.ActiveTabBackground
-                       : isHovered ? ThemeManager.Hover : ThemeManager.Surface))
+                       : isHovered ? ThemeManager.Hover : BackColor))
                 g.FillPath(br, path);
 
-            // Accent bar across top of active tab
-            if (isActive)
+            // Only the pane owning input receives a blue selected-tab underline.
+            if (isActive && _hasPaneFocus)
             {
-                var accentR = new Rectangle(tabR.X + Radius, tabR.Y + 1,
-                    tabR.Width - Radius * 2, LogicalToDeviceUnits(3));
-                using var br = new SolidBrush(ThemeManager.Accent);
+                int thickness = LogicalToDeviceUnits(2);
+                var accentR = new Rectangle(tabR.X + Radius, tabR.Bottom - thickness,
+                    Math.Max(1, tabR.Width - Radius * 2), thickness);
+                using var br = new SolidBrush(ThemeManager.ActivePaneIndicator);
                 g.FillRectangle(br, accentR);
             }
 
-            // Border: left side, top arc, right side (no bottom on active tab)
-            using var pen = new Pen(ThemeManager.Border);
-            if (isActive)
+            // Light tabs need an edge against the shared white pane surface.
+            if (!ThemeManager.IsDark || SystemInformation.HighContrast)
             {
+                using var pen = new Pen(ThemeManager.Border, LogicalToDeviceUnits(1));
                 using var borderPath = TopRoundedRectBorder(tabR, Radius);
                 g.DrawPath(pen, borderPath);
-            }
-            else
-            {
-                using var path = TopRoundedRect(tabR, Radius);
-                g.DrawPath(pen, path);
             }
 
             // Vertically centre the label on the close glyph.
@@ -431,7 +455,9 @@ public sealed class TabBar : UserControl
             g.Restore(focusClip);
         }
 
-        // Bottom separator line
+        // Pixel-aligned rules keep the active underline crisp at every DPI.
+        g.SmoothingMode = SmoothingMode.None;
+        g.PixelOffsetMode = PixelOffsetMode.None;
         using var bp = new Pen(ThemeManager.Border);
         g.DrawLine(bp, 0, ClientSize.Height - 1, ClientSize.Width, ClientSize.Height - 1);
 
@@ -472,6 +498,7 @@ public sealed class TabBar : UserControl
 
     private void ScrollTabs(int direction)
     {
+        _wheelAnimation?.Stop();
         if (_totalTabWidth <= _tabViewport.Width) return;
         int offset = _scrollOffset;
         if (direction > 0)
@@ -646,8 +673,32 @@ public sealed class TabBar : UserControl
     {
         base.OnDragDrop(drgevent);
         SetDropIndex(-1);
-        if (drgevent.Data?.GetDataPresent(TabDragFormat) != true
-            || !TryGetDraggedTab(out TabBar? source, out int sourceIndex))
+        if (drgevent.Data?.GetDataPresent(TabDragFormat) != true)
+        {
+            // Opening tabs must never tell Explorer to remove the dragged files,
+            // including when Shift is held. Folder checks happen off the UI thread.
+            drgevent.Effect = FolderDropEffect(drgevent);
+            if (drgevent.Effect == DragDropEffects.None) return;
+            try
+            {
+                if (drgevent.Data?.GetData(DataFormats.FileDrop, false) is not string[] { Length: > 0 } paths)
+                {
+                    drgevent.Effect = DragDropEffects.None;
+                    return;
+                }
+                int insertionIndex = InsertionIndexAt(
+                    PointToClient(new Point(drgevent.X, drgevent.Y)).X);
+                FolderDropRequested?.Invoke(this, new FolderTabDropRequestedEventArgs(
+                    [.. paths], insertionIndex));
+            }
+            catch (Exception ex)
+            {
+                drgevent.Effect = DragDropEffects.None;
+                AppLog.Warn(ex, "Folder tabs", "Could not read the dropped folders.");
+            }
+            return;
+        }
+        if (!TryGetDraggedTab(out TabBar? source, out int sourceIndex))
         {
             drgevent.Effect = DragDropEffects.None;
             return;
@@ -846,17 +897,28 @@ public sealed class TabBar : UserControl
 
     private void UpdateDragTarget(DragEventArgs e)
     {
-        if (e.Data?.GetDataPresent(TabDragFormat) != true
-            || !TryGetDraggedTab(out TabBar? source, out _))
+        bool tabDrag = e.Data?.GetDataPresent(TabDragFormat) == true;
+        bool samePane = false;
+        bool copy = false;
+        DragDropEffects effect;
+        if (tabDrag)
         {
-            e.Effect = DragDropEffects.None;
-            SetDropIndex(-1);
-            return;
+            if (!TryGetDraggedTab(out TabBar? source, out _))
+            {
+                e.Effect = DragDropEffects.None;
+                SetDropIndex(-1);
+                return;
+            }
+            samePane = ReferenceEquals(source, this);
+            copy = (e.KeyState & DragKeyStateControl) != 0;
+            effect = (!samePane || copy) && !CanAddTab
+                ? DragDropEffects.None : EffectForPaneDrop(copy);
         }
-
-        bool samePane = ReferenceEquals(source, this);
-        bool copy = (e.KeyState & DragKeyStateControl) != 0;
-        if ((!samePane || copy) && !CanAddTab)
+        else
+        {
+            effect = FolderDropEffect(e);
+        }
+        if (effect == DragDropEffects.None)
         {
             e.Effect = DragDropEffects.None;
             SetDropIndex(-1);
@@ -874,7 +936,7 @@ public sealed class TabBar : UserControl
                 ScrollTabs(direction);
             }
         }
-        e.Effect = EffectForPaneDrop(copy);
+        e.Effect = effect;
         SetDropIndex(samePane && copy
             ? _labels.Count
             : InsertionIndexAt(point.X));
@@ -885,6 +947,17 @@ public sealed class TabBar : UserControl
         source = s_dragSource;
         sourceIndex = s_dragSourceIndex;
         return source != null && sourceIndex >= 0;
+    }
+
+    private DragDropEffects FolderDropEffect(DragEventArgs e)
+    {
+        if (!CanAddTab || FolderDropRequested is null
+            || e.Data?.GetDataPresent(DataFormats.FileDrop, false) != true)
+            return DragDropEffects.None;
+        if ((e.AllowedEffect & DragDropEffects.Link) != 0)
+            return DragDropEffects.Link;
+        return (e.AllowedEffect & DragDropEffects.Copy) != 0
+            ? DragDropEffects.Copy : DragDropEffects.None;
     }
 
     private int InsertionIndexAt(int x)

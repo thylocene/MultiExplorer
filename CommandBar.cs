@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -8,7 +9,7 @@ using System.Windows.Forms;
 
 namespace MultiExplorer;
 
-public sealed class CommandBar : KeyboardToolStrip
+public sealed partial class CommandBar : KeyboardToolStrip
 {
     internal const string CopyPathsShortcutText = "Ctrl+Shift+C";
 
@@ -26,6 +27,7 @@ public sealed class CommandBar : KeyboardToolStrip
         GoToParent, Refresh, MirrorToOther, ComparePanes,
         Exit,
         FocusLeftPane, FocusRightPane, FileSearch, TaskManager, CloseTab, Undo, Redo, WindowsSettings,
+        EqualizePanes, ToggleNavigationPanes, KeyboardShortcuts,
     }
 
     public event EventHandler<Cmd>?  CommandIssued;
@@ -34,7 +36,6 @@ public sealed class CommandBar : KeyboardToolStrip
     public event EventHandler?       ViewDropDownOpening;
 
     // Toolbar button glyphs (Segoe MDL2 Assets / Segoe Fluent Icons)
-    private const char GlyphNewFolder = (char)0xE948;
     private const char GlyphCut       = (char)0xE8C6;
     private const char GlyphCopy      = (char)0xE8C8;
     private const char GlyphCopyPaths = (char)0xE71B;
@@ -71,7 +72,6 @@ public sealed class CommandBar : KeyboardToolStrip
     private const char GlyphCheckbox  = (char)0xE73A;
     private const char GlyphFileExt   = (char)0xE8AC;
     private const char GlyphHidden    = (char)0xED1A;
-    private const char GlyphQuickLook = (char)0xE71E;
 
     // Avoid enumerating every installed font during cold start. Windows 11 ships
     // Segoe Fluent Icons, while supported Windows 10 versions ship Segoe MDL2
@@ -129,10 +129,6 @@ public sealed class CommandBar : KeyboardToolStrip
         Padding          = new Padding(4, 0, 4, 0);
         ImageScalingSize = new Size(_iconPx, _iconPx);
         ShowItemToolTips = true;
-
-        // New folder: icon + text
-        IconTextBtn(GlyphNewFolder, "New folder", Cmd.NewFolder, margin: new Padding(4, 0, 6, 0));
-        Items.Add(new ToolStripSeparator());
 
         // Clipboard: icon only
         IconBtn(GlyphCut,   "Cut (Ctrl+X)",   Cmd.Cut);
@@ -228,17 +224,15 @@ public sealed class CommandBar : KeyboardToolStrip
         IconBtn(GlyphTaskManager, "Task Manager", Cmd.TaskManager);
         IconBtn(GlyphWindowsSettings, "Windows Settings", Cmd.WindowsSettings);
 
-        _more = new ToolStripButton("…  ▾")
+        _more = new ToolStripButton()
         {
             AccessibleName    = "More commands",
             ToolTipText       = "More commands",
             AutoToolTip       = false,
             DisplayStyle      = ToolStripItemDisplayStyle.Text,
-            // ToolStrip's built-in right alignment is stable across the two
-            // independently sized panes.  A spring item can briefly consume
-            // the available width during initial layout and send this button
-            // to the native overflow chevron, where it then remains.
-            Alignment         = ToolStripItemAlignment.Right,
+            // Keep More with the command group as the pane widens, while
+            // reserving its place when other commands need to overflow.
+            Alignment         = ToolStripItemAlignment.Left,
             Overflow          = ToolStripItemOverflow.Never,
             Font              = _moreButtonFont,
             AutoSize          = false,
@@ -266,8 +260,10 @@ public sealed class CommandBar : KeyboardToolStrip
             Font = Font,
             CheckOnClick = false,
         };
+        InitializeComponent();
         Items.Add(_more);
         _more.Click += (_, _) => ShowMoreMenu();
+        ConfigureOverflowButton();
         SetThemeSelection(ThemeManager.Current);
     }
 
@@ -275,6 +271,18 @@ public sealed class CommandBar : KeyboardToolStrip
     {
         _miLightTheme.Checked = theme == ApplicationTheme.Light;
         _miDarkTheme.Checked  = theme == ApplicationTheme.Dark;
+    }
+
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool ShowApplicationMenu
+    {
+        get => _more.Available;
+        set
+        {
+            _more.Available = value;
+            sepMoreMenu.Available = value;
+        }
     }
 
     public void SetStartWithWindowsChecked(bool enabled) =>
@@ -336,6 +344,14 @@ public sealed class CommandBar : KeyboardToolStrip
         ApplyDpi();
     }
 
+    private void ConfigureOverflowButton()
+    {
+        int inset = LogicalToDeviceUnits(8);
+        OverflowButton.Padding = new Padding(inset, 0, inset, 0);
+        OverflowButton.AccessibleName = "Hidden commands";
+        OverflowButton.ToolTipText = "Hidden commands";
+    }
+
     private void ApplyDpi()
     {
         _iconPx = LogicalToDeviceUnits(24);
@@ -344,8 +360,10 @@ public sealed class CommandBar : KeyboardToolStrip
         ImageScalingSize = new Size(_iconPx, _iconPx);
         _viewMenu.ImageScalingSize = new Size(_iconPx, _iconPx);
         _showMenu.ImageScalingSize = new Size(_iconPx, _iconPx);
-        _more.Width  = LogicalToDeviceUnits(66);
+        _more.Width = Math.Max(LogicalToDeviceUnits(66),
+            TextRenderer.MeasureText(_more.Text, _more.Font).Width + LogicalToDeviceUnits(24));
         _more.Height = LogicalToDeviceUnits(38);
+        ConfigureOverflowButton();
 
         RecreateGlyphs();
     }
@@ -452,39 +470,6 @@ public sealed class CommandBar : KeyboardToolStrip
         Items.Add(b);
     }
 
-    private void IconTextBtn(char glyph, string text, Cmd cmd, Padding? margin = null)
-    {
-        var b = new ToolStripButton(text)
-        {
-            Image             = MakeGlyph(glyph),
-            DisplayStyle      = ToolStripItemDisplayStyle.ImageAndText,
-            TextImageRelation = TextImageRelation.ImageBeforeText,
-            ToolTipText       = text,
-            AutoToolTip       = false,
-            Margin            = margin ?? new Padding(3, 0, 3, 0),
-        };
-        b.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
-        _commands.Add(b, cmd);
-        _glyphItems.Add((b, glyph));
-        Items.Add(b);
-    }
-
-    private void DropItem(
-        ToolStripDropDownItem parent,
-        string text,
-        Cmd cmd,
-        string? shortcutKeyDisplayString = null)
-    {
-        var item = new ToolStripMenuItem(text)
-        {
-            Font = Font,
-            ShortcutKeyDisplayString = shortcutKeyDisplayString,
-        };
-        item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
-        _commands.Add(item, cmd);
-        parent.DropDownItems.Add(item);
-    }
-
     private void DropItemWithIcon(ToolStripDropDownItem parent, char glyph, string text,
         Cmd cmd, string? shortcutKeyDisplayString = null)
     {
@@ -511,19 +496,6 @@ public sealed class CommandBar : KeyboardToolStrip
         item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
         _commands.Add(item, cmd);
         _glyphItems.Add((item, glyph));
-        parent.DropDownItems.Add(item);
-        return item;
-    }
-
-    private ToolStripMenuItem DropCheckItem(ToolStripDropDownItem parent, string text, Cmd cmd)
-    {
-        var item = new ToolStripMenuItem(text)
-        {
-            Font         = Font,
-            CheckOnClick = false,
-        };
-        item.Click += (_, _) => CommandIssued?.Invoke(this, cmd);
-        _commands.Add(item, cmd);
         parent.DropDownItems.Add(item);
         return item;
     }

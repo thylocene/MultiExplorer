@@ -7,7 +7,7 @@ namespace MultiExplorer;
 /// band. Besides keeping colours consistent, this ensures Preview and Help are
 /// connected to MultiExplorer instead of non-functional legacy Shell commands.
 /// </summary>
-internal sealed class ExplorerCommandBand : KeyboardToolStrip
+internal sealed partial class ExplorerCommandBand : KeyboardToolStrip
 {
     private const char GlyphOpen = (char)0xE8E5;
     private const char GlyphNewFolder = (char)0xE948;
@@ -75,13 +75,13 @@ internal sealed class ExplorerCommandBand : KeyboardToolStrip
         ToolStripButton help = CreateButton(
             GlyphHelp, string.Empty, "MultiExplorer help (F1)");
         help.DisplayStyle = ToolStripItemDisplayStyle.Image;
-        help.Alignment = ToolStripItemAlignment.Right;
+        help.Alignment = ToolStripItemAlignment.Left;
         help.Click += (_, _) => RaiseCommand(CommandBar.Cmd.Help);
 
         _previewPane = CreateButton(
             GlyphPreviewPane, string.Empty, "Toggle preview pane");
         _previewPane.DisplayStyle = ToolStripItemDisplayStyle.Image;
-        _previewPane.Alignment = ToolStripItemAlignment.Right;
+        _previewPane.Alignment = ToolStripItemAlignment.Left;
         _previewPane.Click += (_, _) => RaiseCommand(CommandBar.Cmd.TogglePreviewPane);
 
         Items.AddRange([
@@ -90,10 +90,11 @@ internal sealed class ExplorerCommandBand : KeyboardToolStrip
             open,
             new ToolStripSeparator(),
             newFolder,
-            help,
             _previewPane,
+            help,
         ]);
 
+        InitializeComponent();
         ApplyTheme();
     }
 
@@ -131,12 +132,14 @@ internal sealed class ExplorerCommandBand : KeyboardToolStrip
         Invalidate(true);
     }
 
-    internal void ApplyDpi(int dpi)
+    internal void ApplyDpi(int dpi, int? bandHeight = null)
     {
         int effectiveDpi = Math.Max(96, dpi);
         if (effectiveDpi != _glyphDpi)
             RecreateGlyphs(effectiveDpi);
-        Height = Math.Max(1, 39 * effectiveDpi / 96);
+        // Positioning supplies the native band height directly so a repeated
+        // layout never briefly shrinks the cover to the default toolbar height.
+        Height = Math.Max(1, bandHeight ?? 39 * effectiveDpi / 96);
         ImageScalingSize = new Size(
             Math.Max(16, 18 * effectiveDpi / 96),
             Math.Max(16, 18 * effectiveDpi / 96));

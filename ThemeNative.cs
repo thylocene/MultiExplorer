@@ -7,6 +7,7 @@ internal static partial class ThemeManager
     /// <summary>Call before the first HWND is created, then again for live changes.</summary>
     internal static void SetCurrent(ApplicationTheme theme)
     {
+        RefreshSystemPalette();
         Current = theme;
         NativeDarkMode.SetPreferredMode(IsDark);
     }
@@ -23,6 +24,17 @@ internal static partial class ThemeManager
                 DwmSetWindowAttribute(handle, 19, ref dark, sizeof(int));
         }
         SetDialogWindowTheme(handle, IsDark ? "DarkMode_Explorer" : "Explorer", null);
+        if (Control.FromHandle(handle) is TextBoxBase or ListBox or ScrollableControl { AutoScroll: true })
+            NativeTextScrollBars.Attach(handle);
+    }
+
+    internal static void ApplyLightViewerWindowTheme(IntPtr handle)
+    {
+        NativeDarkMode.AllowForWindow(handle, false);
+        int light = 0;
+        if (DwmSetWindowAttribute(handle, 20, ref light, sizeof(int)) != 0)
+            DwmSetWindowAttribute(handle, 19, ref light, sizeof(int));
+        SetDialogWindowTheme(handle, "Explorer", null);
     }
 
     static partial void ReportNativeThemeWarning(Exception exception, string message);

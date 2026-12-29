@@ -30,7 +30,7 @@ public sealed class ExplorerPaneVisibilityTests
                 ((IntPtr*)Marshal.ReadIntPtr(service))[3];
             Assert.Equal(0, queryService(service, &serviceId, &interfaceId, &visibility));
             Assert.NotEqual(IntPtr.Zero, visibility);
-            Assert.Equal(0, Marshal.QueryInterface(visibility, ref interfaceId,
+            Assert.Equal(0, Marshal.QueryInterface(visibility, in interfaceId,
                 out queriedVisibility));
 
             var getPaneState = (delegate* unmanaged[Stdcall]<IntPtr, Guid*, uint*, int>)
@@ -59,7 +59,7 @@ public sealed class ExplorerPaneVisibilityTests
         try
         {
             interfaceId = PaneVisibilityId;
-            Assert.Equal(0, Marshal.QueryInterface(unknown, ref interfaceId,
+            Assert.Equal(0, Marshal.QueryInterface(unknown, in interfaceId,
                 out IntPtr visibility));
             Marshal.Release(visibility);
         }

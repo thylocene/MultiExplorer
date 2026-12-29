@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Text.Json;
 
 namespace MultiExplorer.Tests;
@@ -6,6 +6,97 @@ namespace MultiExplorer.Tests;
 [Collection(nameof(ThemePaletteCollection))]
 public sealed class FileSearchDialogTests
 {
+    private static readonly string CaptureDirectory = Environment.GetEnvironmentVariable("MULTIEXPLORER_SEARCH_CAPTURE")
+        ?? Path.Combine(Path.GetTempPath(), "MultiExplorer.SearchDialogPreview." + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task SemicolonRoots_SurviveInitialFolderBrowseRepeatedSearchAndHistory()
+    {
+        DirectoryInfo root = Directory.CreateTempSubdirectory("MultiExplorer.SearchQuotedRoots.");
+        try
+        {
+            string first = root.CreateSubdirectory("Finance;Archive").FullName;
+            string second = root.CreateSubdirectory("Logs").FullName;
+            await File.WriteAllTextAsync(Path.Combine(first, "first.txt"), "first");
+            await File.WriteAllTextAsync(Path.Combine(second, "second.txt"), "second");
+            await RunOnUiAsync(async () =>
+            {
+                var settings = new AppSettings();
+                string formatted = SearchFolders.Format([first, second]);
+                using (var dialog = new FileSearchDialog(first, settings, new FileSearchService(),
+                    () => { }, (_, _, _, _) => { }))
+                {
+                    dialog.Show();
+                    Assert.Equal(SearchFolders.Format([first]), Find<ComboBox>(dialog, "searchLookIn").Text);
+                    dialog.AddSearchFolder(second);
+                    Assert.Equal(formatted, Find<ComboBox>(dialog, "searchLookIn").Text);
+                    for (int repeat = 0; repeat < 2; repeat++)
+                    {
+                        await dialog.StartOrToggleAsync();
+                        Assert.Equal(2, Find<DataGridView>(dialog, "searchFiles").RowCount);
+                        Assert.Equal(formatted, Find<ComboBox>(dialog, "searchLookIn").Text);
+                    }
+                    Assert.Equal(formatted, settings.SearchFolderHistory![0]);
+                    dialog.Close();
+                }
+                using var reopened = new FileSearchDialog(second, settings, new FileSearchService(),
+                    () => { }, (_, _, _, _) => { });
+                reopened.Show();
+                Find<ComboBox>(reopened, "searchLookIn").SelectedItem = settings.SearchFolderHistory![0];
+                await reopened.StartOrToggleAsync();
+                Assert.Equal(2, Find<DataGridView>(reopened, "searchFiles").RowCount);
+                reopened.Close();
+            });
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task SearchPreview_ReusesSharedOfficeCacheAndKeepsTheEngineAfterClosing()
+    {
+        DirectoryInfo root = Directory.CreateTempSubdirectory("MultiExplorer.SearchOfficeCache.");
+        try
+        {
+            string path = Path.Combine(root.FullName, "shared.docx");
+            await OfficePreviewFixtures.WriteAsync(path, "docx");
+            await using var renderer = new OfficeDocumentRenderer(Path.Combine(AppContext.BaseDirectory,
+                "BuiltInViewer", "OfficeRenderer"));
+            await using (OfficeDocumentPreview first = await renderer.RenderAsync(path)) { }
+            int? process = renderer.ProcessId;
+            Assert.NotNull(process);
+            await RunOnUiAsync(async () =>
+            {
+                using var dialog = new FileSearchDialog(root.FullName, new AppSettings { FileViewer = "BuiltIn" },
+                    new ControlledService { CompleteImmediately = true, Results = [new(path, 0, 0, [])] },
+                    () => { }, (_, _, _, _) => { }, officeRenderer: renderer);
+                dialog.Show();
+                await dialog.StartOrToggleAsync();
+                Find<DataGridView>(dialog, "searchFiles").Rows[0].Selected = true;
+                Task preview = (Task)typeof(FileSearchDialog).GetMethod("PreviewSelectedResultAsync",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(dialog, null)!;
+                await preview.WaitAsync(TimeSpan.FromSeconds(45));
+                Assert.Equal(1, renderer.ConversionCount);
+                Assert.Equal(1, renderer.CacheHitCount);
+                Assert.Equal(process, renderer.ProcessId);
+                var controller = (FilePreviewController)typeof(FileSearchDialog)
+                    .GetField("_filePreviewController", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!;
+                var viewers = (BuiltInFileViewerManager)typeof(FilePreviewController)
+                    .GetField("_builtInViewer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(controller)!;
+                var viewer = (BundledFileViewerSession)typeof(BuiltInFileViewerManager)
+                    .GetField("_primary", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(viewers)!;
+                Assert.Contains("PDFViewer", viewer.CurrentPreview!.Renderer);
+                dialog.Close();
+                await controller.DisposeAsync();
+            });
+            Assert.Equal(process, renderer.ProcessId);
+            await using OfficeDocumentPreview next = await renderer.RenderAsync(path);
+            Assert.Equal(1, renderer.ConversionCount);
+            Assert.Equal(2, renderer.CacheHitCount);
+            Assert.True(File.Exists(next.Path));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData("*.log", "work AND document")]
     [InlineData("", "")]
@@ -92,8 +183,28 @@ public sealed class FileSearchDialogTests
         });
     }
 
+    [Fact]
+    public async Task Space_PreviewsWithBuiltInSelectionWhileQuickLookIsDisabled()
+    {
+        await RunOnUiAsync(async () =>
+        {
+            var settings = new AppSettings { FileViewer = "BuiltIn", QuickLookEnabled = false };
+            string? previewed = null;
+            using var dialog = new FileSearchDialog(@"C:\Data", settings,
+                new ControlledService { CompleteImmediately = true }, () => { }, (_, _, _, _) => { },
+                previewFile: path => { previewed = path; return Task.FromResult<QuickLookFailure?>(null); });
+            dialog.Show();
+            await dialog.StartOrToggleAsync();
+            var grid = Find<DataGridView>(dialog, "searchFiles");
+            grid.Rows[0].Selected = true;
+            Assert.True(PressGridKey(grid, Keys.Space).SuppressKeyPress);
+            Assert.Equal(@"C:\Data\a.txt", previewed);
+            dialog.Close();
+        });
+    }
+
     [Theory]
-    [InlineData((int)QuickLookFailure.NotInstalled, "not installed")]
+    [InlineData((int)QuickLookFailure.NotInstalled, "could not be found")]
     [InlineData((int)QuickLookFailure.NotRunning, "Start QuickLook")]
     [InlineData((int)QuickLookFailure.Unavailable, "communicate with QuickLook")]
     public async Task Space_ExplainsQuickLookFailuresInTheSearchWindow(int failure, string message)
@@ -208,7 +319,7 @@ public sealed class FileSearchDialogTests
             {
                 using var dialog = CreateDialog(new AppSettings(), new ControlledService { CompleteImmediately = true });
                 Assert.Equal(AutoScaleMode.Dpi, dialog.AutoScaleMode);
-                Assert.Equal(new SizeF(96, 96), dialog.AutoScaleDimensions);
+                Assert.Equal(new SizeF(dialog.DeviceDpi, dialog.DeviceDpi), dialog.AutoScaleDimensions);
                 dialog.Show();
                 dialog.Scale(new SizeF(scale, scale));
                 dialog.PerformLayout();
@@ -242,7 +353,7 @@ public sealed class FileSearchDialogTests
                 await dialog.StartOrToggleAsync();
                 if (scale == 1f)
                 {
-                    string folder = System.IO.Path.GetFullPath(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tmp", "SearchDialogPreview"));
+                    string folder = CaptureDirectory;
                     Directory.CreateDirectory(folder);
                     using var bitmap = new Bitmap(dialog.Width, dialog.Height);
                     dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
@@ -262,7 +373,7 @@ public sealed class FileSearchDialogTests
                 }
                 if (scale == 1f)
                 {
-                    string folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tmp", "SearchDialogPreview"));
+                    string folder = CaptureDirectory;
                     using var bitmap = new Bitmap(dialog.Width, dialog.Height);
                     dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
                     bitmap.Save(Path.Combine(folder, dark ? "search-dates-dark.png" : "search-dates-light.png"));
@@ -389,7 +500,7 @@ public sealed class FileSearchDialogTests
             {
                 using var picker = new SearchDateTimeDialog("Modified — On or Before", new(new(2026, 5, 1, 10, 20, 30), true));
                 Assert.Equal(AutoScaleMode.Dpi, picker.AutoScaleMode);
-                Assert.Equal(new SizeF(96, 96), picker.AutoScaleDimensions);
+                Assert.Equal(new SizeF(picker.DeviceDpi, picker.DeviceDpi), picker.AutoScaleDimensions);
                 picker.Show();
                 picker.Scale(new SizeF(scale, scale));
                 picker.PerformLayout();
@@ -418,7 +529,7 @@ public sealed class FileSearchDialogTests
                 }
                 if (scale == 1f)
                 {
-                    string folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tmp", "SearchDialogPreview"));
+                    string folder = CaptureDirectory;
                     Directory.CreateDirectory(folder);
                     using var bitmap = new Bitmap(picker.Width, picker.Height);
                     picker.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
@@ -626,7 +737,7 @@ public sealed class FileSearchDialogTests
                     hits.ScrollToCaret();
                     if (scale == 1f)
                     {
-                        string folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tmp", "SearchDialogPreview"));
+                        string folder = CaptureDirectory;
                         Directory.CreateDirectory(folder);
                         using var bitmap = new Bitmap(dialog.Width, dialog.Height);
                         dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));

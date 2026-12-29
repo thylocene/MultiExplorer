@@ -202,12 +202,11 @@ internal sealed class ShortcutWizard : Form
         try
         {
             var shellLink = (NativeMethods.IShellLinkW)shellLinkObject;
-            ThrowOnFailure(shellLink.SetPath(targetPath), "set the shortcut target");
-            ThrowOnFailure(shellLink.SetDescription(name), "set the shortcut description");
+            ThrowOnFailure(shellLink.SetPath(targetPath));
+            ThrowOnFailure(shellLink.SetDescription(name));
             string? workingDirectory = Path.GetDirectoryName(targetPath);
             if (!string.IsNullOrWhiteSpace(workingDirectory))
-                ThrowOnFailure(shellLink.SetWorkingDirectory(workingDirectory),
-                    "set the shortcut working directory");
+                ThrowOnFailure(shellLink.SetWorkingDirectory(workingDirectory));
 
             var persistFile = (IPersistFile)shellLinkObject;
             persistFile.Save(shortcutPath, true);
@@ -230,7 +229,7 @@ internal sealed class ShortcutWizard : Form
         return candidate;
     }
 
-    private static void ThrowOnFailure(int hResult, string operation)
+    private static void ThrowOnFailure(int hResult)
     {
         if (hResult < 0)
             Marshal.ThrowExceptionForHR(hResult, new IntPtr(-1));

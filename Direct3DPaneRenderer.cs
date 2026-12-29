@@ -67,6 +67,7 @@ internal sealed record Direct3DScene(
 internal sealed class Direct3DPaneRenderer : IDisposable
 {
     private const float MutedIconOpacity = 0.42f; // matches the GDI cut-item tint
+    internal const int MaximumCachedTextLayouts = 2048;
 
     private readonly ID3D11Device _device;
     private readonly ID3D11DeviceContext _deviceContext;
@@ -81,9 +82,12 @@ internal sealed class Direct3DPaneRenderer : IDisposable
     private ID3D11Texture2D? _backBuffer;
     private ID3D11RenderTargetView? _renderTargetView;
     private ID2D1RenderTarget? _renderTarget;
+    private Color _surfaceBackColor;
 
     private readonly Dictionary<Color, ID2D1SolidColorBrush> _brushes = [];
     private readonly Dictionary<(string Family, float Size, FontStyle Style, TextAlignment Alignment), IDWriteTextFormat> _textFormats = [];
+    private readonly Dictionary<TextLayoutKey, LinkedListNode<CachedTextLayout>> _textLayouts = [];
+    private readonly LinkedList<CachedTextLayout> _textLayoutRecency = new();
     private readonly Dictionary<int, ID2D1Bitmap> _iconBitmaps = [];
     private int _lastIconGeneration = -1;
     private bool _disposed;
@@ -102,8 +106,16 @@ internal sealed class Direct3DPaneRenderer : IDisposable
         _writeFactory = writeFactory;
         _solidStroke = d2dFactory.CreateStrokeStyle(
             new StrokeStyleProperties { DashStyle = DashStyle.Solid });
-        _focusStroke = d2dFactory.CreateStrokeStyle(
-            new StrokeStyleProperties { DashStyle = DashStyle.Dot });
+        try
+        {
+            _focusStroke = d2dFactory.CreateStrokeStyle(
+                new StrokeStyleProperties { DashStyle = DashStyle.Dot });
+        }
+        catch
+        {
+            _solidStroke.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -114,6 +126,10 @@ internal sealed class Direct3DPaneRenderer : IDisposable
     {
         error = null;
         ID3D11Device? device = null;
+        ID3D11DeviceContext? context = null;
+        IDXGIFactory2? dxgiFactory = null;
+        ID2D1Factory? d2dFactory = null;
+        IDWriteFactory? writeFactory = null;
         try
         {
             try
@@ -127,18 +143,23 @@ internal sealed class Direct3DPaneRenderer : IDisposable
                     D3DDriverType.Warp, DeviceCreationFlags.BgraSupport, null!);
             }
 
-            IDXGIFactory2 dxgiFactory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
+            dxgiFactory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
             // Multi-threaded: the factory is created on a worker thread while the
             // render target is driven from the UI thread.
-            ID2D1Factory d2dFactory = D2D1.D2D1CreateFactory<ID2D1Factory>(
+            d2dFactory = D2D1.D2D1CreateFactory<ID2D1Factory>(
                 D2DFactoryType.MultiThreaded, DebugLevel.None);
-            IDWriteFactory writeFactory = DWrite.DWriteCreateFactory<IDWriteFactory>(
+            writeFactory = DWrite.DWriteCreateFactory<IDWriteFactory>(
                 DWriteFactoryType.Shared);
+            context = device.ImmediateContext;
             return new Direct3DPaneRenderer(
-                device, device.ImmediateContext, dxgiFactory, d2dFactory, writeFactory);
+                device, context, dxgiFactory, d2dFactory, writeFactory);
         }
         catch (Exception ex)
         {
+            writeFactory?.Dispose();
+            d2dFactory?.Dispose();
+            dxgiFactory?.Dispose();
+            context?.Dispose();
             device?.Dispose();
             error = ex.Message;
             return null;
@@ -164,7 +185,9 @@ internal sealed class Direct3DPaneRenderer : IDisposable
             false,
             Usage.Backbuffer | Usage.RenderTargetOutput,
             2,
-            Scaling.Stretch,
+            // Keep the previous frame at its original pixel scale while the
+            // HWND changes size and the next paint resizes the back buffer.
+            Scaling.None,
             SwapEffect.FlipSequential,
             AlphaMode.Ignore,
             SwapChainFlags.None)
@@ -173,8 +196,10 @@ internal sealed class Direct3DPaneRenderer : IDisposable
         };
 
         _swapChain = _dxgiFactory.CreateSwapChainForHwnd(_device, hwnd, description, null, null!);
+        _surfaceBackColor = ThemeManager.Window;
+        _swapChain.BackgroundColor = ToColor4(_surfaceBackColor);
         _ = _dxgiFactory.MakeWindowAssociation(hwnd, WindowAssociationFlags.IgnoreAltEnter);
-        CreateSurfaceResources(pixelWidth, pixelHeight, dpi);
+        CreateSurfaceResources(pixelWidth, pixelHeight);
     }
 
     /// <summary>Recreates the back buffer for a new surface size.</summary>
@@ -187,10 +212,10 @@ internal sealed class Direct3DPaneRenderer : IDisposable
         _swapChain.ResizeBuffers(
             0, (uint)Math.Max(1, pixelWidth), (uint)Math.Max(1, pixelHeight),
             Format.Unknown, SwapChainFlags.None).CheckError();
-        CreateSurfaceResources(pixelWidth, pixelHeight, dpi);
+        CreateSurfaceResources(pixelWidth, pixelHeight);
     }
 
-    private void CreateSurfaceResources(int pixelWidth, int pixelHeight, float dpi)
+    private void CreateSurfaceResources(int pixelWidth, int pixelHeight)
     {
         if (_swapChain is null) return;
 
@@ -234,18 +259,51 @@ internal sealed class Direct3DPaneRenderer : IDisposable
         _iconBitmaps.Clear();
     }
 
-    /// <summary>Paints one frame and presents it with vsync.</summary>
-    internal void Render(Direct3DScene scene)
+    /// <summary>Paints one frame and queues the latest image for composition.</summary>
+    internal void Render(Direct3DScene scene, Direct3DScene? previousScene = null, float reveal = 1)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(scene);
         if (_renderTarget is null || _swapChain is null)
             throw new InvalidOperationException("The renderer surface is not attached.");
 
+        if (_surfaceBackColor != scene.BackColor)
+        {
+            // With Scaling.None, newly exposed space uses this colour until
+            // the next frame covers it. Keep it consistent with theme changes.
+            _swapChain.BackgroundColor = ToColor4(scene.BackColor);
+            _surfaceBackColor = scene.BackColor;
+        }
+
         float surfaceWidth = _renderTarget.PixelSize.Width;
         _renderTarget.BeginDraw();
         _renderTarget.Clear(ToColor4(scene.BackColor));
 
+        if (previousScene is not null && reveal < 1)
+        {
+            DrawRows(previousScene, surfaceWidth);
+            _renderTarget.PushLayer(new LayerParameters
+            {
+                ContentBounds = new Vortice.RawRectF(0, 0, surfaceWidth, _renderTarget.PixelSize.Height),
+                MaskTransform = Matrix3x2.Identity,
+                Opacity = Math.Clamp(reveal, 0, 1),
+            }, null!);
+            try
+            {
+                _renderTarget.FillRectangle(new Rect(0, 0, surfaceWidth, _renderTarget.PixelSize.Height), GetBrush(scene.BackColor));
+                DrawRows(scene, surfaceWidth);
+            }
+            finally { _renderTarget.PopLayer(); }
+        }
+        else DrawRows(scene, surfaceWidth);
+
+        _renderTarget.EndDraw().CheckError();
+        _swapChain.Present(0, PresentFlags.None).CheckError();
+    }
+
+    private void DrawRows(Direct3DScene scene, float surfaceWidth)
+    {
+        if (_renderTarget is null) return;
         foreach (Direct3DRowScene row in scene.Rows)
         {
             _renderTarget.FillRectangle(
@@ -274,10 +332,9 @@ internal sealed class Direct3DPaneRenderer : IDisposable
             foreach (Direct3DCellScene cell in row.Cells)
             {
                 if (string.IsNullOrEmpty(cell.Text)) continue;
-                _renderTarget.DrawText(
-                    cell.Text,
-                    GetTextFormat(scene, cell.Alignment),
-                    new Rect(cell.TextX, row.Top, cell.TextWidth, row.Height),
+                _renderTarget.DrawTextLayout(
+                    new Vector2(cell.TextX, row.Top),
+                    GetTextLayout(scene, cell, row.Height),
                     GetBrush(cell.Foreground));
             }
 
@@ -292,8 +349,6 @@ internal sealed class Direct3DPaneRenderer : IDisposable
             }
         }
 
-        _renderTarget.EndDraw().CheckError();
-        _swapChain.Present(1, PresentFlags.None).CheckError();
     }
 
     private void DrawCheckbox(Direct3DScene scene, Direct3DRowScene row)
@@ -361,6 +416,36 @@ internal sealed class Direct3DPaneRenderer : IDisposable
             _ => TextAlignment.Leading,
         };
 
+    private readonly record struct TextLayoutKey(
+        string Text, IDWriteTextFormat Format, float Width, float Height);
+
+    private sealed record CachedTextLayout(TextLayoutKey Key, IDWriteTextLayout Layout);
+
+    private IDWriteTextLayout GetTextLayout(Direct3DScene scene, Direct3DCellScene cell, float height)
+    {
+        // DrawText repeats DirectWrite's analysis/layout on every repaint.
+        // Selection, hover and scrolling only change position/colour, so reuse
+        // those layouts. Width, row height, font and DPI remain part of the key.
+        var key = new TextLayoutKey(cell.Text!, GetTextFormat(scene, cell.Alignment), cell.TextWidth, height);
+        if (_textLayouts.TryGetValue(key, out LinkedListNode<CachedTextLayout>? cached))
+        {
+            _textLayoutRecency.Remove(cached);
+            _textLayoutRecency.AddFirst(cached);
+            return cached.Value.Layout;
+        }
+
+        IDWriteTextLayout layout = _writeFactory.CreateTextLayout(key.Text, key.Format, key.Width, key.Height);
+        if (_textLayouts.Count == MaximumCachedTextLayouts)
+        {
+            LinkedListNode<CachedTextLayout> oldest = _textLayoutRecency.Last!;
+            _textLayoutRecency.RemoveLast();
+            _textLayouts.Remove(oldest.Value.Key);
+            oldest.Value.Layout.Dispose();
+        }
+        _textLayouts.Add(key, _textLayoutRecency.AddFirst(new CachedTextLayout(key, layout)));
+        return layout;
+    }
+
     private ID2D1Bitmap? GetIconBitmap(Direct3DScene scene, int imageIndex)
     {
         if (_lastIconGeneration != scene.IconGeneration)
@@ -405,6 +490,9 @@ internal sealed class Direct3DPaneRenderer : IDisposable
         ReleaseSurfaceResources();
         _swapChain?.Dispose();
         _swapChain = null;
+        foreach (CachedTextLayout cached in _textLayoutRecency) cached.Layout.Dispose();
+        _textLayoutRecency.Clear();
+        _textLayouts.Clear();
         foreach (IDWriteTextFormat format in _textFormats.Values) format.Dispose();
         _textFormats.Clear();
         _focusStroke.Dispose();

@@ -1,4 +1,6 @@
 using System.Drawing;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace MultiExplorer;
@@ -25,9 +27,16 @@ internal sealed partial class ManagedDetailsListView
 
     private Direct3DOverlay? _direct3DOverlay;
     private bool _direct3DRequested;
+    private bool _direct3DStartupDeferred;
+    private bool _direct3DViewportRefreshPending;
     private int _direct3DInitGeneration;
     private int _iconCacheGeneration = 1;
     private bool _renameInProgress;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter,
+        int x, int y, int width, int height, uint flags);
 
     /// <summary>True while the Direct3D overlay owns row painting.</summary>
     internal bool Direct3DRenderingActive => _direct3DOverlay is { SurfaceActive: true };
@@ -45,9 +54,19 @@ internal sealed partial class ManagedDetailsListView
         TryStartDirect3D();
     }
 
+    internal void DeferDirect3DForStartup(bool deferred)
+    {
+        if (_direct3DStartupDeferred == deferred) return;
+        _direct3DStartupDeferred = deferred;
+        if (deferred)
+            TearDownDirect3DOverlay();
+        else
+            TryStartDirect3D();
+    }
+
     private void TryStartDirect3D()
     {
-        if (!_direct3DRequested || _direct3DOverlay is not null
+        if (!_direct3DRequested || _direct3DStartupDeferred || _direct3DOverlay is not null
             || !IsHandleCreated || Disposing)
         {
             return;
@@ -134,24 +153,47 @@ internal sealed partial class ManagedDetailsListView
 
     private void TearDownDirect3DOverlay()
     {
+        FinishNavigationPresentation();
+        ResetSmoothWheel();
         _direct3DInitGeneration++;
+        _direct3DViewportRefreshPending = false;
         Direct3DOverlay? overlay = _direct3DOverlay;
         _direct3DOverlay = null;
         overlay?.Dispose();
         if (IsHandleCreated) Invalidate(true);
     }
 
+    private void QueueDirect3DViewportRefresh()
+    {
+        if (_direct3DViewportRefreshPending || !IsHandleCreated || Disposing || IsDisposed
+            || _direct3DOverlay is not { SurfaceActive: true } overlay)
+            return;
+
+        _direct3DViewportRefreshPending = true;
+        // Native paging can reuse existing pixels and paint during selection
+        // notifications. Refresh the entire GPU surface after scrolling finishes,
+        // when row positions and the selected range have both settled.
+        BeginInvoke((MethodInvoker)(() =>
+        {
+            if (IsDisposed || Disposing || !IsHandleCreated
+                || !ReferenceEquals(_direct3DOverlay, overlay))
+                return;
+            _direct3DViewportRefreshPending = false;
+            SynchronizeDirect3DSurface();
+        }));
+    }
+
     /// <summary>
     /// Called after the list-view paints: keeps the overlay bounds in sync and
-    /// queues the swap-chain repaint. Also gates the surface off while the
-    /// inline editor is open or grouping is active.
+    /// queues the swap-chain repaint. The native name editor stays above the
+    /// surface; only grouped views use the GDI drawing path.
     /// </summary>
     private void SynchronizeDirect3DSurface()
     {
         Direct3DOverlay? overlay = _direct3DOverlay;
         if (overlay is null || !_direct3DRequested) return;
 
-        if (_renameInProgress || _groupColumn is not null || !IsHandleCreated)
+        if (_groupColumn is not null || !IsHandleCreated)
         {
             overlay.SetSurfaceVisible(false);
             return;
@@ -160,16 +202,23 @@ internal sealed partial class ManagedDetailsListView
         Rectangle bounds = GetDirect3DSurfaceBounds();
         overlay.UpdateSurface(bounds);
         overlay.SetSurfaceVisible(true);
+        IntPtr editor = NativeMethods.SendMessageI(Handle,
+            NativeMethods.LVM_GETEDITCONTROL, IntPtr.Zero, IntPtr.Zero);
+        if (editor != IntPtr.Zero && NativeMethods.GetWindow(Handle, 5 /* GW_CHILD */) != editor
+            && !SetWindowPos(editor, IntPtr.Zero /* HWND_TOP */, 0, 0, 0, 0,
+                0x0013 /* SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE */))
+            AppLog.Debug(new Win32Exception(Marshal.GetLastWin32Error()),
+                nameof(SynchronizeDirect3DSurface), "Could not keep the name editor above the Direct3D surface.");
         overlay.Invalidate();
     }
 
-    /// <summary>Rows area below the column header, minus the horizontal-scrollbar strip.</summary>
+    /// <summary>Client rows area below the column header.</summary>
     private Rectangle GetDirect3DSurfaceBounds()
     {
         Rectangle viewport = GetRowsViewport();
+        // Native scrollbars are outside the client area. Subtracting their
+        // height again leaves the bottom rows uncovered by the GPU surface.
         int bottom = ClientSize.Height;
-        if (ColumnsOverflowHorizontally())
-            bottom -= LogicalToDeviceUnits(SystemInformation.HorizontalScrollBarHeight);
         int top = Math.Clamp(viewport.Top, 0, Math.Max(0, bottom - 1));
         return Rectangle.FromLTRB(0, top, Math.Max(1, ClientSize.Width), Math.Max(top + 1, bottom));
     }
@@ -196,19 +245,13 @@ internal sealed partial class ManagedDetailsListView
         return new Rectangle(left, 0, column.Width, 0);
     }
 
-    private bool ColumnsOverflowHorizontally()
-    {
-        int total = 0;
-        foreach (ColumnHeader column in Columns) total += column.Width;
-        return total > ClientSize.Width;
-    }
-
     /// <summary>
     /// Snapshots the visible rows into an immutable render model. Returns null
     /// when the list state does not map cleanly onto rows (column drift).
     /// </summary>
     internal Direct3DScene? BuildDirect3DScene(Rectangle surfaceBounds)
     {
+        if (_navigationPresentation.IsLoadingFrame && _navigationPresentation.HeldScene is { } held) return held;
         if (!IsHandleCreated || Columns.Count == 0
             || Columns.Count != _visibleColumns.Count)
         {
@@ -229,7 +272,7 @@ internal sealed partial class ManagedDetailsListView
             if (rowHeight > 0)
             {
                 BuildVisibleRowScenes(
-                    surfaceBounds, topIndex, itemCount, rowRect.Top, rowHeight, rows);
+                    surfaceBounds, topIndex, itemCount, rowRect.Top - (float)_smoothPixelOffset, rowHeight, rows);
             }
         }
 
@@ -250,7 +293,7 @@ internal sealed partial class ManagedDetailsListView
         Rectangle surfaceBounds,
         int topIndex,
         int itemCount,
-        int firstRowTop,
+        float firstRowTop,
         float rowHeight,
         List<Direct3DRowScene> rows)
     {
@@ -259,18 +302,25 @@ internal sealed partial class ManagedDetailsListView
         int iconPadding = LogicalToDeviceUnits(IconPadding);
         int checkBoxInset = LogicalToDeviceUnits(4);
         int checkBoxSize = LogicalToDeviceUnits(LogicalCheckBoxSize);
-        var selected = new HashSet<int>();
-        foreach (int selectedIndex in SelectedIndices) selected.Add(selectedIndex);
         int focusedIndex = NativeMethods.SendMessageI(
             Handle, NativeMethods.LVM_GETNEXTITEM, new IntPtr(-1),
             new IntPtr(NativeMethods.LVNI_FOCUSED)).ToInt32();
         float originY = surfaceBounds.Top;
+        // Column order and horizontal scroll position are shared by every row.
+        // Query native column state once per frame instead of once per cell.
+        Rectangle[] columnBounds = new Rectangle[Columns.Count];
+        for (int columnIndex = 0; columnIndex < columnBounds.Length; columnIndex++)
+            columnBounds[columnIndex] = GetColumnBounds(columnIndex);
 
         for (int index = topIndex; index <= lastRow; index++)
         {
             if (index >= _displayEntries.Count) break;
             ManagedFileItem entry = _displayEntries[index];
-            bool isSelected = selected.Contains(index);
+            // Read only the rows being drawn. Enumerating SelectedIndices
+            // makes every repaint walk the entire selection after Ctrl+A.
+            bool isSelected = (NativeMethods.SendMessageI(
+                Handle, NativeMethods.LVM_GETITEMSTATE, (IntPtr)index,
+                (IntPtr)NativeMethods.LVIS_SELECTED).ToInt64() & NativeMethods.LVIS_SELECTED) != 0;
             Color background = isSelected
                 ? _hasInputFocus ? ThemeManager.ActiveSelection : ThemeManager.InactiveSelection
                 : index == _hoveredItemIndex
@@ -278,9 +328,9 @@ internal sealed partial class ManagedDetailsListView
                     : ThemeManager.Window;
             Color foreground = !isSelected
                 ? ThemeManager.FileItemText(entry.Attributes)
-                : _hasInputFocus ? Color.White : ThemeManager.InactiveSelectionText;
+                : _hasInputFocus ? ThemeManager.ActiveSelectionText : ThemeManager.InactiveSelectionText;
 
-            int contentLeft = GetColumnBounds(0).Left;
+            int contentLeft = columnBounds[0].Left;
             bool hasCheckbox = CheckBoxes;
             float checkboxX = contentLeft + checkBoxInset;
             if (hasCheckbox) contentLeft += checkBoxSize + checkBoxInset;
@@ -292,7 +342,7 @@ internal sealed partial class ManagedDetailsListView
             var cells = new List<Direct3DCellScene>(Columns.Count);
             for (int columnIndex = 0; columnIndex < Columns.Count; columnIndex++)
             {
-                Rectangle cellBounds = GetColumnBounds(columnIndex);
+                Rectangle cellBounds = columnBounds[columnIndex];
                 float textX;
                 float textWidth;
                 if (columnIndex == 0)
@@ -308,7 +358,8 @@ internal sealed partial class ManagedDetailsListView
                 }
 
                 cells.Add(new Direct3DCellScene(
-                    _displayEntries[index].GetDisplayValue(_visibleColumns[columnIndex]),
+                    index == _editingItemIndex && columnIndex == 0
+                        ? string.Empty : entry.GetDisplayValue(_visibleColumns[columnIndex]),
                     textX,
                     textWidth,
                     cellBounds.Right,
@@ -379,11 +430,11 @@ internal sealed partial class ManagedDetailsListView
             ArgumentNullException.ThrowIfNull(renderer);
             _ = Handle; // force child-window creation before the swap chain binds
             _renderer = renderer;
-            _renderedPixelSize = Size;
+            _renderedPixelSize = new Size(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height));
             renderer.AttachSurface(
                 Handle,
-                Math.Max(1, Size.Width),
-                Math.Max(1, Size.Height),
+                _renderedPixelSize.Width,
+                _renderedPixelSize.Height,
                 _owner.DeviceDpi);
         }
 
@@ -406,11 +457,22 @@ internal sealed partial class ManagedDetailsListView
         protected override void OnPaint(PaintEventArgs e)
         {
             if (_renderer is null || Disposing) return;
+            Size pixelSize = ClientSize;
+            if (pixelSize.Width < 1 || pixelSize.Height < 1) return;
             Direct3DScene? scene = _owner.BuildDirect3DScene(Bounds);
             if (scene is null) return;
             try
             {
-                _renderer.Render(scene);
+                // Resize once for the frame we will actually draw. Multiple
+                // native layout/column notifications can precede this paint;
+                // reallocating GPU buffers for each one stalls divider input.
+                if (_renderedPixelSize != pixelSize)
+                {
+                    _renderer.Resize(pixelSize.Width, pixelSize.Height, _owner.DeviceDpi);
+                    _renderedPixelSize = pixelSize;
+                }
+                _renderer.Render(scene, _owner._navigationPresentation.IsLoadingFrame ? null : _owner._navigationPresentation.HeldScene,
+                    _owner._navigationPresentation.Reveal);
             }
             catch (SharpGen.Runtime.SharpGenException ex)
             {
@@ -442,23 +504,9 @@ internal sealed partial class ManagedDetailsListView
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (_renderer is null || Size.Width < 1 || Size.Height < 1
-                || _renderedPixelSize == Size)
-            {
-                return;
-            }
-
-            try
-            {
-                _renderer.Resize(Size.Width, Size.Height, _owner.DeviceDpi);
-                _renderedPixelSize = Size;
-            }
-            catch (SharpGen.Runtime.SharpGenException ex)
-            {
-                AppLog.Warn(ex, nameof(Direct3DOverlay),
-                    "The Direct3D device was lost while resizing; reverting to GDI row rendering.");
-                _owner.HandleDirect3DFailure();
-            }
+            // The old frame is clipped/extended at 1:1 pixels by DXGI until
+            // OnPaint catches up, so deferring buffer work cannot stretch text.
+            Invalidate();
         }
 
         protected override void Dispose(bool disposing)

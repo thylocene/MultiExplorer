@@ -23,7 +23,9 @@ internal enum FileOperationStatus
     Paused,
 }
 
-internal enum FileOperationPhase { Transferring, Scanning, AwaitingDecision, Preparing }
+internal enum FileOperationPhase { Transferring, Scanning, AwaitingDecision, Preparing, Finalizing }
+
+internal sealed record FileOperationCopyItem(string Source, string Destination);
 
 internal sealed class FileOperationRequest
 {
@@ -31,13 +33,25 @@ internal sealed class FileOperationRequest
     public FileOperationKind Kind { get; set; }
     public string[] Sources { get; set; } = [];
     public string? Destination { get; set; }
+    public FileOperationCopyItem[] CopyItems { get; set; } = [];
+    public string? MergeSourceDirectory { get; set; }
+    public bool UseFastLocalCopy { get; set; }
+    public bool UseFastCopyForCompressedDestinations { get; set; } = true;
+    public bool UseFastLocalMove { get; set; }
     public OperationWindowPlacement? WindowPlacement { get; set; }
     public ApplicationTheme Theme { get; set; } = ApplicationTheme.Light;
+    public bool SmoothScrollingEnabled { get; set; } = true;
     public DateTime CreatedUtc { get; set; }
+
+    internal IEnumerable<FileOperationCopyItem> GetCopyItems() => CopyItems.Length > 0
+        ? CopyItems
+        : Sources.Select(source => new FileOperationCopyItem(source, Destination ?? string.Empty));
 }
 
 internal sealed class OperationWindowPlacement
 {
+    public long OwnerWindowHandle { get; set; }
+    public int OwnerProcessId { get; set; }
     public int AnchorLeft { get; set; }
     public int AnchorTop { get; set; }
     public int AnchorWidth { get; set; }
@@ -75,9 +89,6 @@ internal sealed class OperationWindowPlacement
 
 internal static class OperationWindowPromotionPolicy
 {
-    internal static bool RequiresPromotion(bool wasPromoted, bool isTopMost) =>
-        !wasPromoted || !isTopMost;
-
     internal static bool ShouldReassertProgressWindow(
         bool visible,
         bool hasVisibleOwnedPopup) =>
@@ -94,6 +105,14 @@ internal sealed class FileOperationState
     public long ScannedFolders { get; set; }
     public long Conflicts { get; set; }
     public CopyConflictChoice? ConflictChoice { get; set; }
+    public bool UsedFastCopy { get; set; }
+    public int FastCopyFiles { get; set; }
+    public int ShellCopyItems { get; set; }
+    public double CopyPreparationMilliseconds { get; set; }
+    public double CopyTransferMilliseconds { get; set; }
+    public double CopyFinalizationMilliseconds { get; set; }
+    public bool UsedFastMove { get; set; }
+    public bool UsedFastDelete { get; set; }
     public int TotalItems { get; set; }
     public int CompletedItems { get; set; }
     public int ProcessedItems { get; set; }
@@ -102,6 +121,8 @@ internal sealed class FileOperationState
     public ulong WorkCompleted { get; set; }
     public ulong TotalBytes { get; set; }
     public ulong BytesCompleted { get; set; }
+    public bool ByteProgressIsEstimated { get; set; } = true;
+    public long ProgressTimestampMilliseconds { get; set; }
     public string? SourceDisplayName { get; set; }
     public string? DestinationDisplayName { get; set; }
     public string? DestinationPath { get; set; }
@@ -129,8 +150,11 @@ internal static class FileOperationPresentation
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(request);
         state.SourceDisplayName = GetSourceLocationName(request.Sources);
-        state.DestinationPath = request.Destination;
-        state.DestinationDisplayName = string.IsNullOrWhiteSpace(request.Destination)
+        bool multipleDestinations = request.CopyItems.Select(static item => item.Destination)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any();
+        state.DestinationPath = multipleDestinations ? null : request.Destination;
+        state.DestinationDisplayName = multipleDestinations ? "multiple locations"
+            : string.IsNullOrWhiteSpace(request.Destination)
             ? null
             : GetPathDisplayName(request.Destination);
     }
@@ -221,7 +245,8 @@ internal static class ShellFileOperationOptions
         FileOperationKind kind,
         bool showNativeProgressDialog,
         bool replaceExistingFiles = false,
-        bool keepBoth = false)
+        bool keepBoth = false,
+        bool allowUndo = true)
     {
         uint flags = FofNoConfirmMkdir;
         if (!showNativeProgressDialog)
@@ -231,11 +256,11 @@ internal static class ShellFileOperationOptions
         // window and leave the operation waiting indefinitely.
         if (kind is FileOperationKind.Delete or FileOperationKind.DeletePermanently)
             flags |= FofNoConfirmation;
-        if (kind == FileOperationKind.Copy && replaceExistingFiles)
+        if (kind is FileOperationKind.Copy or FileOperationKind.Move && replaceExistingFiles)
             flags |= FofNoConfirmation;
-        if (kind == FileOperationKind.Copy && keepBoth)
+        if (kind is FileOperationKind.Copy or FileOperationKind.Move && keepBoth)
             flags |= FofRenameOnCollision | FofxPreserveFileExtensions | FofNoConfirmation;
-        if (kind != FileOperationKind.DeletePermanently)
+        if (allowUndo && kind != FileOperationKind.DeletePermanently)
             flags |= FofAllowUndo | FofxAddUndoRecord;
         if (kind == FileOperationKind.Delete)
             flags |= FofxRecycleOnDelete;
@@ -315,6 +340,7 @@ internal static class FileOperationFailurePresentation
                 .AppendLine(unchecked((uint)state.Result).ToString("X8"));
 
         if (IsNetworkPath(request.Destination)
+            || request.CopyItems.Any(static item => IsNetworkPath(item.Destination))
             || request.Sources.Any(IsNetworkPath))
         {
             message.AppendLine()
@@ -413,38 +439,10 @@ internal static class OperationProgressMath
         return state.TotalWork - state.WorkCompleted;
     }
 
-    internal static double[] SmoothSamples(
-        IReadOnlyList<double> samples,
-        int radius)
-    {
-        ArgumentNullException.ThrowIfNull(samples);
-        ArgumentOutOfRangeException.ThrowIfNegative(radius);
-
-        var smoothed = new double[samples.Count];
-        for (int index = 0; index < samples.Count; index++)
-        {
-            int firstSample = Math.Max(0, index - radius);
-            int lastSample = Math.Min(samples.Count - 1, index + radius);
-            double weightedTotal = 0;
-            int totalWeight = 0;
-            for (int sampleIndex = firstSample;
-                 sampleIndex <= lastSample;
-                 sampleIndex++)
-            {
-                int weight = radius + 1 - Math.Abs(sampleIndex - index);
-                weightedTotal += samples[sampleIndex] * weight;
-                totalWeight += weight;
-            }
-
-            smoothed[index] = totalWeight == 0
-                ? samples[index]
-                : weightedTotal / totalWeight;
-        }
-
-        return smoothed;
-    }
-
     internal static int CalculatePercentage(FileOperationState state)
+        => (int)Math.Round(CalculatePrecisePercentage(state));
+
+    internal static double CalculatePrecisePercentage(FileOperationState state)
     {
         ArgumentNullException.ThrowIfNull(state);
         if (state.Status == FileOperationStatus.Completed)
@@ -457,7 +455,7 @@ internal static class OperationProgressMath
             : state.ItemCountIsComplete && state.TotalItems > 0
                 ? (double)state.CompletedItems / state.TotalItems
                 : 0;
-        return (int)Math.Clamp(Math.Round(ratio * 100), 0, 99);
+        return Math.Clamp(ratio * 100, 0, 99);
     }
 
     internal static ulong EstimateCompletedBytes(
@@ -481,6 +479,7 @@ internal static class OperationProgressMath
         if (totalWork == 0)
             return;
 
+        state.ByteProgressIsEstimated = true;
         workCompleted = Math.Min(workCompleted, totalWork);
         double nextRatio = (double)workCompleted / totalWork;
         double currentRatio = state.TotalWork > 0
@@ -538,12 +537,7 @@ internal sealed class OperationRateAverage
         }
 
         _samples.Add(new RateSample(timestampMilliseconds, cumulativeWork));
-        long cutoff = timestampMilliseconds - _windowMilliseconds;
-        while (_samples.Count > 2
-               && _samples[0].TimestampMilliseconds < cutoff)
-            _samples.RemoveAt(0);
-
-        return CalculateRate();
+        return GetRate(timestampMilliseconds);
     }
 
     internal void Reset()
@@ -552,19 +546,46 @@ internal sealed class OperationRateAverage
         _hasProgress = false;
     }
 
-    private double? CalculateRate()
+    private double? CalculateRate() => _samples.Count == 0
+        ? null : GetRate(_samples[^1].TimestampMilliseconds);
+
+    internal double? GetRate(long timestampMilliseconds, long minimumElapsedMilliseconds = 0)
     {
-        if (!_hasProgress || _samples.Count < 2)
+        ArgumentOutOfRangeException.ThrowIfNegative(timestampMilliseconds);
+        ArgumentOutOfRangeException.ThrowIfNegative(minimumElapsedMilliseconds);
+        if (_samples.Count < 2)
+            return null;
+
+        RateSample last = _samples[^1];
+        timestampMilliseconds = Math.Max(timestampMilliseconds, last.TimestampMilliseconds);
+        long cutoff = timestampMilliseconds - _windowMilliseconds;
+        // Retain the observation before the window boundary so irregular
+        // reports do not shorten the window and exaggerate a recent burst.
+        while (_samples.Count > 2 && _samples[1].TimestampMilliseconds <= cutoff)
+            _samples.RemoveAt(0);
+        if (!_hasProgress)
             return null;
 
         RateSample first = _samples[0];
-        RateSample last = _samples[^1];
-        long elapsedMilliseconds = last.TimestampMilliseconds
-            - first.TimestampMilliseconds;
-        if (elapsedMilliseconds <= 0)
+        long start = Math.Max(first.TimestampMilliseconds, cutoff);
+        long elapsedMilliseconds = timestampMilliseconds - start;
+        if (elapsedMilliseconds <= 0 || elapsedMilliseconds < minimumElapsedMilliseconds)
             return null;
 
-        return Math.Max(0, last.CumulativeWork - first.CumulativeWork)
+        double startingWork = first.CumulativeWork;
+        if (start >= last.TimestampMilliseconds)
+            startingWork = last.CumulativeWork;
+        else if (start > first.TimestampMilliseconds)
+        {
+            RateSample next = _samples[1];
+            double fraction = (double)(start - first.TimestampMilliseconds)
+                / (next.TimestampMilliseconds - first.TimestampMilliseconds);
+            startingWork += (next.CumulativeWork - first.CumulativeWork) * fraction;
+        }
+
+        // Treat time since the last worker report as idle. Querying a stale
+        // snapshot must not hold the last nonzero speed indefinitely.
+        return Math.Max(0, last.CumulativeWork - startingWork)
             * 1000 / elapsedMilliseconds;
     }
 
@@ -584,6 +605,7 @@ internal static class FileOperationStore
         "MULTIEXPLORER_OPERATION_DIR";
     internal static readonly TimeSpan StartupAcknowledgementTimeout =
         TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan BrokerReuseTimeout = TimeSpan.FromSeconds(60);
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -597,7 +619,7 @@ internal static class FileOperationStore
                 DirectoryOverrideEnvironmentVariable);
             return string.IsNullOrWhiteSpace(overridden)
                 ? Path.Combine(ApplicationDataPath.MultiExplorerDirectory,
-                    "Operations")
+                    "Operations", "v3")
                 : Path.GetFullPath(overridden);
         }
     }
@@ -614,6 +636,10 @@ internal static class FileOperationStore
     internal static string PausePath(Guid id) =>
         Path.Combine(DirectoryPath, $"{id:N}.pause");
 
+    /// <summary>Durable request for a resident broker to exit as soon as it has no work.</summary>
+    internal static string BrokerReleasePath =>
+        Path.Combine(DirectoryPath, "broker.release");
+
     internal static string BrokerMutexName
     {
         get
@@ -629,8 +655,28 @@ internal static class FileOperationStore
     internal static void WriteRequest(FileOperationRequest request)
     {
         Directory.CreateDirectory(DirectoryPath);
+        // New work keeps the broker resident even when an earlier session asked
+        // it to exit. Withdraw that request before the broker can see this one.
+        CancelBrokerRelease();
         WriteJsonAtomically(RequestPath(request.Id), request);
+        OperationBrokerWakeup.TryNotify();
     }
+
+    /// <summary>
+    /// Asks a resident broker to end its reuse window and exit once the queue is
+    /// idle. Running operations keep it alive until they finish.
+    /// </summary>
+    internal static void RequestBrokerRelease()
+    {
+        Directory.CreateDirectory(DirectoryPath);
+        File.WriteAllText(BrokerReleasePath, string.Empty);
+        OperationBrokerWakeup.TryNotify();
+    }
+
+    /// <summary>Restores the reuse window while the application is running.</summary>
+    internal static void CancelBrokerRelease() => TryDeleteFile(BrokerReleasePath);
+
+    internal static bool IsBrokerReleaseRequested() => File.Exists(BrokerReleasePath);
 
     internal static FileOperationRequest ReadRequest(string path) =>
         JsonSerializer.Deserialize<FileOperationRequest>(File.ReadAllText(path), JsonOptions)
@@ -639,6 +685,7 @@ internal static class FileOperationStore
     internal static void WriteState(FileOperationState state)
     {
         ArgumentNullException.ThrowIfNull(state);
+        state.ProgressTimestampMilliseconds = Environment.TickCount64;
         Directory.CreateDirectory(DirectoryPath);
         string path = StatePath(state.Id);
         for (int attempt = 0; attempt < StateWriteAttempts; attempt++)

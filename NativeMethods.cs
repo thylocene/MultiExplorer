@@ -169,7 +169,7 @@ public static class NativeMethods
     /// Native PROPVARIANT layout. The property system owns any payload returned
     /// by IPropertyStore; callers must pass it to PropVariantClear when finished.
     /// </summary>
-    [StructLayout(LayoutKind.Explicit)]
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
     public struct PROPVARIANT
     {
         [FieldOffset(0)] public ushort vt;
@@ -580,8 +580,28 @@ public static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool IsClipboardFormatAvailable(uint format);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool OpenClipboard(IntPtr window);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CloseClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool EmptyClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern IntPtr SetClipboardData(uint format, IntPtr data);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool DeleteObject(IntPtr objectHandle);
+
     public const uint GMEM_MOVEABLE     = 0x0002;
     public const uint GMEM_ZEROINIT     = 0x0040;
+    public const uint CF_BITMAP = 2;
 
     public const uint WS_CHILD         = 0x40000000;
     public const uint WS_POPUP         = 0x80000000;
@@ -777,6 +797,7 @@ public static class NativeMethods
     // to mark it selected.
 
     public const uint LVM_SETITEMSTATE = 0x102B; // LVM_FIRST + 43 (LVM_SETITEMSTATEW)
+    public const uint LVM_GETITEMSTATE = 0x102C; // LVM_FIRST + 44
     public const uint LVIF_STATE = 0x0008;
     public const uint LVIS_SELECTED = 0x0002;
 
@@ -873,13 +894,18 @@ public static class NativeMethods
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
+    public const int DWMWA_CLOAK = 13;
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool RedrawWindow(IntPtr hwnd, IntPtr updateRect, IntPtr updateRegion, uint flags);
 
     public const uint RDW_INVALIDATE  = 0x0001;
+    public const uint RDW_ERASE       = 0x0004;
+    public const uint RDW_NOCHILDREN  = 0x0040;
     public const uint RDW_ALLCHILDREN = 0x0080;
     public const uint RDW_UPDATENOW   = 0x0100;
+    public const uint RDW_FRAME       = 0x0400;
 
     /// <summary>Sends LVM_HITTEST to a SysListView32 to find the item under a point.</summary>
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
@@ -900,6 +926,10 @@ public static class NativeMethods
     /// <summary>Returns the HWND that currently has keyboard focus in this thread.</summary>
     [DllImport("user32.dll")]
     public static extern IntPtr GetFocus();
+
+    /// <summary>Timestamp of the last message retrieved from this thread's queue.</summary>
+    [DllImport("user32.dll")]
+    public static extern int GetMessageTime();
 
     /// <summary>Copies the thread's 256-byte keyboard state table into lpKeyState.</summary>
     [DllImport("user32.dll")]
@@ -1311,6 +1341,9 @@ public static class NativeMethods
     [DllImport("shell32.dll", CharSet = CharSet.Auto)]
     public static extern bool SHGetPathFromIDList(IntPtr pidl, StringBuilder pszPath);
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern int SHGetNameFromIDList(IntPtr pidl, uint sigdn, out IntPtr name);
+
     /// <summary>Creates an IShellItem from a file-system path.</summary>
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     public static extern int SHCreateItemFromParsingName(
@@ -1413,6 +1446,9 @@ public static class NativeMethods
     public static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
+    internal static extern uint GetDpiForSystem();
+
+    [DllImport("user32.dll")]
     public static extern IntPtr SetCursor(IntPtr hCursor);
 
     [DllImport("user32.dll", EntryPoint = "LoadCursorW")]
@@ -1427,6 +1463,7 @@ public static class NativeMethods
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     public const int SW_MAXIMIZE = 3;
+    public const int SW_HIDE = 0;
     public const int SW_SHOW = 5;
     public const int SW_RESTORE = 9;
 

@@ -3,6 +3,71 @@ namespace MultiExplorer.Tests;
 public sealed class ExplorerCommandBandTests
 {
     [Fact]
+    public async Task More_FollowsVisibleCommandsAndMenusRemainClickableAfterResizing()
+    {
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var bar = new CommandBar();
+                bar.CreateControl();
+                ToolStripItem more = bar.Items.Cast<ToolStripItem>()
+                    .Single(item => item.AccessibleName == "More commands");
+                int? fullWidthMoreLeft = null;
+                foreach (int logicalWidth in new[] { 600, 1400, 1600, 800, 600 })
+                {
+                    bar.Width = logicalWidth * bar.DeviceDpi / 96;
+                    bar.PerformLayout();
+                    Assert.Equal(ToolStripItemPlacement.Main, more.Placement);
+                    Assert.Same(more, bar.GetItemAt(Centre(more.Bounds)));
+                    Assert.All(bar.Items.Cast<ToolStripItem>().Where(item =>
+                        item != more && item.Placement == ToolStripItemPlacement.Main),
+                        item => Assert.True(item.Bounds.Right <= more.Bounds.Left));
+                    ToolStripItem previous = bar.Items.Cast<ToolStripItem>()
+                        .Where(item => item != more && item.Placement == ToolStripItemPlacement.Main)
+                        .MaxBy(item => item.Bounds.Right)!;
+                    Assert.InRange(more.Bounds.Left - previous.Bounds.Right,
+                        0, bar.LogicalToDeviceUnits(12));
+
+                    if (logicalWidth >= 1400)
+                    {
+                        Assert.False(bar.OverflowButton.Available);
+                        fullWidthMoreLeft ??= more.Bounds.Left;
+                        Assert.Equal(fullWidthMoreLeft.Value, more.Bounds.Left);
+                        continue;
+                    }
+
+                    if (logicalWidth == 600) Assert.True(bar.OverflowButton.Available);
+                    if (!bar.OverflowButton.Available) continue;
+                    Assert.True(more.Bounds.Right <= bar.OverflowButton.Bounds.Left);
+                    Assert.Same(bar.OverflowButton,
+                        bar.GetItemAt(Centre(bar.OverflowButton.Bounds)));
+                    Assert.All(bar.Items.Cast<ToolStripItem>().Where(item =>
+                        item != more && item.Placement == ToolStripItemPlacement.Main),
+                        item => Assert.False(item.Bounds.IntersectsWith(bar.OverflowButton.Bounds)));
+                }
+
+                // Overflow retains the actual command items and their handlers.
+                ToolStripButton hidden = bar.Items.OfType<ToolStripButton>().First(item =>
+                    item.Placement == ToolStripItemPlacement.Overflow && item.Enabled);
+                CommandBar.Cmd? issued = null;
+                bar.CommandIssued += (_, command) => issued = command;
+                hidden.PerformClick();
+                Assert.NotNull(issued);
+                finished.TrySetResult();
+            }
+            catch (Exception ex) { finished.TrySetException(ex); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private static Point Centre(Rectangle bounds) =>
+        new(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+
+    [Fact]
     public void RefreshButton_RemainsVisibleAtMinimumPaneWidth()
     {
         Exception? failure = null;
@@ -191,51 +256,6 @@ public sealed class ExplorerCommandBandTests
                 Assert.True(host.Width > 0);
                 Assert.True(host.Right <= previewRegion.Left,
                     $"Host {host.Bounds} overlapped Preview region {previewRegion.Bounds}.");
-            }
-            catch (Exception ex)
-            {
-                failure = ex;
-            }
-        });
-
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-        if (failure is not null) throw failure;
-    }
-
-    [Fact]
-    public void PreviewSplitter_RendersASubtleDividerAndGrip()
-    {
-        Exception? failure = null;
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                using var splitter = new PreviewSplitterBar
-                {
-                    Size = new Size(PreviewSplitterBar.BarWidth, 120),
-                };
-                splitter.CreateControl();
-
-                using var rendered = new Bitmap(splitter.Width, splitter.Height);
-                splitter.DrawToBitmap(rendered, splitter.ClientRectangle);
-
-                Assert.Equal(
-                    ThemeManager.Surface.ToArgb(),
-                    rendered.GetPixel(0, 10).ToArgb());
-                Assert.NotEqual(
-                    ThemeManager.Window.ToArgb(),
-                    rendered.GetPixel(0, 10).ToArgb());
-                Assert.Equal(
-                    ThemeManager.Border.ToArgb(),
-                    rendered.GetPixel(splitter.Width / 2, 10).ToArgb());
-
-                bool hasResizeGlyph = Enumerable.Range(0, splitter.Width)
-                    .SelectMany(x => Enumerable.Range(splitter.Height / 2 - 6, 13)
-                        .Select(y => rendered.GetPixel(x, y).ToArgb()))
-                    .Contains(ThemeManager.MutedText.ToArgb());
-                Assert.True(hasResizeGlyph);
             }
             catch (Exception ex)
             {

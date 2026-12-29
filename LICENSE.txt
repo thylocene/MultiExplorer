@@ -1,5 +1,9 @@
 MultiExplorer
 
+Third-party components retain their own licences. See ThirdPartyNotices.txt
+for their licences and notices, including the GPL-3.0-or-later QuickLook renderer
+and viewer host, and the MPL-2.0 LibreOffice engine distributed in BuiltInViewer.
+
 Original Author: David Piscopo (dpiscoposter@gmail.com)
 
 Public Domain Dedication (CC0 1.0)

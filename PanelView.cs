@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using System.ComponentModel;
 using System.Collections.Specialized;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -37,7 +38,7 @@ internal sealed record OppositePaneTransferRequest(
 /// and one ExplorerHost per open tab.  Only the active tab's host is visible.
 /// Optional Details Pane (bottom) and Preview Pane (right) are toggled from the View menu.
 /// </summary>
-public sealed class PanelView : UserControl
+public sealed partial class PanelView : UserControl
 {
     internal const string HelpFileName = "MultiExplorer.Help.html";
     private const string HelpResourceName = "MultiExplorer.EmbeddedHelp.html";
@@ -47,6 +48,9 @@ public sealed class PanelView : UserControl
     internal const uint MoveToOtherPaneMenuCommandId = 0xE104;
 
     private static readonly SemaphoreSlim HelpFileGate = new(1, 1);
+    private readonly FilePreviewController _filePreviewController;
+    private readonly ViewerShutdownCoordinator? _viewerShutdown;
+    private FilePreviewController? _helpViewerController;
 
     private enum ViewMenuGlyph
     {
@@ -62,14 +66,16 @@ public sealed class PanelView : UserControl
 
     // The shell paints active and inactive selections in similar blue shades.
     // Use the shared divider edge as a focused-pane indicator instead of a full frame.
-    private const int FocusBorderThickness = 5;
+    private const int FocusBorderThickness = 2;
     internal const int PreviewSplitterWidth = PreviewSplitterBar.BarWidth;
     private const int MinimumPreviewPaneWidth = 160;
     private const int MinimumFileViewWidth = 240;
     internal const string QuickLookProjectUrl = "https://github.com/ql-win/quicklook";
     internal const string QuickLookAcknowledgementText =
         "QuickLook is a separate third-party application that provides an " +
-        "instant-preview experience to Windows. See " + QuickLookProjectUrl;
+        "instant-preview experience to Windows. The built-in viewer bundles its " +
+        "GPL-3.0-or-later engine and plug-ins in a separate renderer process. " +
+        "Licence and matching source are included in BuiltInViewer. See " + QuickLookProjectUrl;
 
     private readonly TabBar     _tabBar;
     private readonly PathBar    _pathBar;
@@ -82,6 +88,9 @@ public sealed class PanelView : UserControl
     // Content sub-layout: panes + host container (DockStyle.Fill fills remaining space)
     private readonly Panel        _hostContainer;
     private readonly ExplorerCommandBand _explorerCommandBand;
+    private ExplorerHost? _explorerCommandBandHost;
+    private int _explorerCommandBandHeight;
+    private int _explorerCommandBandDpi = 96;
     private readonly DetailsPanel _detailsPanel;
     private readonly Panel        _previewRegion;
     private readonly PreviewPane  _previewPanel;
@@ -96,19 +105,47 @@ public sealed class PanelView : UserControl
     private bool _managedDetailsOverlaySuppressed;
     private bool _fitColumnContents;
     private string _managedDetailsPath = string.Empty;
+    private ExplorerHost? _managedSelectionOwner;
+    private Rectangle _lastManagedFileViewBounds;
+    private ExplorerHost? _lastManagedFileViewHost;
+    private Size _lastManagedHostSize;
+    private bool _lastManagedNavigationVisible;
     private IReadOnlyList<ManagedDetailsListView.ColumnDefinition>
         _localManagedColumns = [];
     private IReadOnlyList<string> _localManagedColumnOrder = [];
     private bool _applyingDetailsColumnOrder;
     private bool _usingNetworkManagedColumns;
     private int _networkManagedColumnsGeneration;
+    private ExplorerHost? _networkManagedHost;
+    private string? _networkManagedPath;
     private bool _initialBrowserNavigationReady;
     private bool _initialBrowserReadyRaised;
+    private bool _initialBrowserLaunchDeferred;
+    private bool _initialFileListPresented;
     private readonly Panel _initialLoadingOverlay;
     private readonly Label _initialLoadingMessage;
     private readonly ProgressBar _initialLoadingProgress;
     private string? _pendingInitialNavigation;
     internal bool IsInitialLoading { get; private set; }
+    internal string InitialLoadingStatus => ActiveHost is { } host
+        ? $"path='{host.GetCurrentPathForPolling()}'; "
+            + $"browserDeferred={_initialBrowserLaunchDeferred}; "
+            + $"navigationReady={_initialBrowserNavigationReady}; "
+            + $"contentReady={_initialBrowserReadyRaised}; "
+            + $"managedDetailsCompleted={_managedDetailsListView.HasCompletedLoad(host.GetCurrentPathForPolling())}; "
+            + $"network={host.NetworkStatus}"
+        : "no active host";
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal ExplorerContentLayout StartupContentLayout { get; set; } = new();
+
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool ShowApplicationMenu
+    {
+        get => _commandBar.ShowApplicationMenu;
+        set => _commandBar.ShowApplicationMenu = value;
+    }
 
     /// <summary>Raised when the user clicks the Mirror button; payload is the current folder path.</summary>
     public event EventHandler<string>? MirrorToOtherRequested;
@@ -140,6 +177,7 @@ public sealed class PanelView : UserControl
     /// <summary>Raised when the user opens the unified Settings form.</summary>
     public event EventHandler? SettingsRequested;
     public event EventHandler? FileSearchRequested;
+    internal event EventHandler? KeyboardShortcutsRequested;
     internal event EventHandler<ShellHistoryAction>? HistoryRequested;
     private ShellHistoryState _historyState = ShellHistoryState.Unavailable;
 
@@ -168,25 +206,20 @@ public sealed class PanelView : UserControl
     internal event EventHandler? InitialBrowserReady;
 
     /// <summary>
-    /// Raised once the initial native browser and its first navigation-tree
-    /// restoration are ready. The managed Details list may still be preparing.
+    /// Raised once the initial native browser has completed navigation. Tree
+    /// restoration and the managed Details list may still be preparing.
     /// </summary>
     internal event EventHandler? InitialNavigationReady;
     internal event EventHandler? InitialNativeNavigationCompleted;
+    internal event EventHandler? InitialFileListPresented;
 
     // ── Filter bar ────────────────────────────────────────────────────────────
-    private readonly Panel    _filterBar;
-    private readonly Label    _filterPrefix;
-    private readonly TextBox  _filterTextBox;
-    private readonly RoundedButton _clearBtn;
     private readonly FilterListView _filterListView;
     private readonly DragDropFeedbackWindow _filterDragFeedbackWindow = new();
     private readonly ImageList _filterIcons = new() { ColorDepth = ColorDepth.Depth32Bit };
     private readonly Dictionary<string, int> _filterIconIndexes =
         new(StringComparer.OrdinalIgnoreCase);
     private TextBox? _filterRenameEditor;
-    private string? _filterRenamePath;
-    private bool _filterRenameIsDirectory;
     private int _hoveredFilterItemIndex = -1;
     private IReadOnlyList<FilterItemData> _filterItems = [];
     private int _filterSortColumn;
@@ -203,6 +236,7 @@ public sealed class PanelView : UserControl
     private string _filterText = "";
     private readonly System.Windows.Forms.Timer _filterDebounce;
     private CancellationTokenSource? _filterCancellation;
+    private CancellationTokenSource? _folderDropCancellation = new();
 
     private readonly List<ExplorerHost> _hosts = new();
     private readonly Dictionary<ExplorerHost, DirectoryItemCount> _itemCounts = new();
@@ -213,14 +247,28 @@ public sealed class PanelView : UserControl
     private int _selectedSizeGeneration;
     private bool _selectedSizeNetworkDisabled;
     private bool _selectionUiRefreshPending;
+    private ExplorerHost? _selectionPathsHost;
+    private ListView? _selectionPathsView;
+    private string[]? _selectionPaths;
     private int    _active         = -1;
     private string _lastActivePath = "";
+    
+    // Tab bar caching to eliminate allocations during polling (Issue #1)
+    private readonly List<string> _tabPathsBuffer = new();
+    private readonly List<string> _tabLabelsBuffer = new();
+    private List<string>? _lastSetTabPaths;
+    private List<string>? _lastSetTabLabels;
+    private readonly IFileRenameService _fileRenameService;
+    private readonly CancellationTokenSource _renameLifetime = new();
+    private (string FolderPath, string ItemPath)? _pendingParentNavigationSelection;
     private bool _hasFocusIndicator;
     private PaneDividerEdge _focusBorderEdge = PaneDividerEdge.Right;
 
     /// <summary>Raised when input enters this explorer instance.</summary>
     internal event EventHandler? FocusReceived;
     internal event EventHandler<bool>? PaneFocusRequested;
+    internal event EventHandler? EqualizePanesRequested;
+    internal event EventHandler? NavigationPanesToggleRequested;
     internal event EventHandler<OpenInFileExplorerRequestedEventArgs>?
         OpenInFileExplorerRequested;
 
@@ -230,11 +278,25 @@ public sealed class PanelView : UserControl
     /// </summary>
     internal event EventHandler? RefreshActivityObserved;
 
-    public PanelView()
+    public PanelView() : this(null) { }
+
+    internal PanelView(ArchiveCreationPreferences? archivePreferences, IArchiveCreationService? archiveCreationService = null,
+        IFileRenameService? renameService = null, FilePreviewController? filePreviewController = null,
+        IOfficeDocumentRenderer? officeRenderer = null, ViewerShutdownCoordinator? viewerShutdown = null,
+        IBuiltInFileViewer? helpViewer = null, ArchiveOperationManager? archiveOperations = null)
     {
+        _filePreviewController = filePreviewController ?? new FilePreviewController(officeRenderer: officeRenderer,
+            viewerShutdown: viewerShutdown, allowMultipleViewerWindows: () => ExplorerHost.AllowMultipleViewerWindows);
+        _viewerShutdown = viewerShutdown;
+        _helpViewerController = helpViewer is null ? null
+            : new FilePreviewController(builtInViewer: helpViewer, viewerShutdown: viewerShutdown);
+        _fileRenameService = renameService ?? new FileRenameService(new RenameDialogInteraction(this),
+            static (_, _, _) => Task.FromResult(false));
+        _archivePreferences = archivePreferences;
+        _archiveCreationService = archiveCreationService ?? new ArchiveCreationService();
+        _archiveOperations = archiveOperations;
         TabStop = true;
         Padding = GetFocusBorderPadding();
-        BackColor = ThemeManager.Border;
         _tabBar     = new TabBar     { Dock = DockStyle.Top, TabIndex = 0 };
         _tabBar.SizeChanged += (_, _) => Invalidate();
         _pathBar    = new PathBar    { Dock = DockStyle.Top, TabIndex = 1 };
@@ -280,7 +342,7 @@ public sealed class PanelView : UserControl
             TextAlign = ContentAlignment.MiddleCenter,
             ForeColor = ThemeManager.MutedText,
         };
-        _initialLoadingProgress = new ProgressBar
+        _initialLoadingProgress = new ThemedProgressBar
         {
             Dock = DockStyle.Bottom,
             Height = 4,
@@ -291,60 +353,8 @@ public sealed class PanelView : UserControl
         _initialLoadingOverlay.Controls.Add(_initialLoadingProgress);
         Controls.Add(_initialLoadingOverlay);
 
-        // ── Filter bar (Bottom-docked strip inside _content) ──────────────────
-        // Must be added to _content BEFORE _detailsPanel so it docks ABOVE it.
-        _filterBar = new Panel
-        {
-            TabIndex  = 1,
-            Dock      = DockStyle.Bottom,
-            Height    = 28,   // placeholder; recalculated in ScaleFilterControls
-            Visible   = false,
-            BackColor = ThemeManager.Filter,
-        };
-
-        _filterPrefix = new Label
-        {
-            Text      = "Contains:",
-            AutoSize  = false,
-            Width     = 82,   // recalculated in ScaleFilterControls
-            Dock      = DockStyle.Left,
-            TextAlign = ContentAlignment.MiddleLeft,
-            Padding   = new Padding(6, 0, 0, 0),
-            ForeColor = ThemeManager.MutedText,
-        };
-
-        _filterTextBox = new TextBox
-        {
-            AccessibleName = "Filter files",
-            TabIndex    = 0,
-            Dock        = DockStyle.Fill,
-            BorderStyle = BorderStyle.None,
-            BackColor   = ThemeManager.Filter,
-            ForeColor   = ThemeManager.Text,
-        };
-        _filterTextBox.TextChanged += OnFilterTextBoxChanged;
-        _filterTextBox.KeyDown     += OnFilterTextBoxKeyDown;
-
-        _clearBtn = new RoundedButton
-        {
-            Text      = "×",
-            Dock      = DockStyle.Right,
-            Width     = 28,   // recalculated in ScaleFilterControls
-            FlatStyle = FlatStyle.Flat,
-            Cursor    = Cursors.Hand,
-            TabStop   = true,
-            TabIndex  = 1,
-            AccessibleName = "Clear filter",
-        };
-        _clearBtn.FlatAppearance.BorderSize = 0;
-        _clearBtn.Click += (_, _) => ClearFilter();
-
-        _filterBar.Controls.Add(_filterTextBox); // Fill
-        _filterBar.Controls.Add(_clearBtn);     // Right (added before Fill so Fill sees remaining)
-        _filterBar.Controls.Add(_filterPrefix); // Left
-
-        // Debounce: wait 180 ms after the last keystroke before repopulating the list.
-        _filterDebounce = new System.Windows.Forms.Timer { Interval = 180 };
+        // Coalesce fast typing while keeping the first results responsive.
+        _filterDebounce = new System.Windows.Forms.Timer { Interval = 80 };
         _filterDebounce.Tick += OnFilterDebounce;
 
         // ── Filter overlay ListView (inside _hostContainer) ───────────────────
@@ -372,7 +382,11 @@ public sealed class PanelView : UserControl
         _filterListView.KeyPress    += OnFilterListKeyPress;
         _filterListView.KeyDown     += OnFilterListKeyDown;
         _filterListView.MouseDown   += OnFilterListMouseDown;
-        _filterListView.Enter += (_, _) => FocusReceived?.Invoke(this, EventArgs.Empty);
+        _filterListView.Enter += (_, _) =>
+        {
+            UseFileListCommandSelection();
+            FocusReceived?.Invoke(this, EventArgs.Empty);
+        };
         _filterListView.MouseMove   += OnFilterListMouseMove;
         _filterListView.MouseLeave  += OnFilterListMouseLeave;
         _filterListView.ItemDrag += OnFilterItemDrag;
@@ -395,6 +409,7 @@ public sealed class PanelView : UserControl
         {
             Visible = false, TabIndex = 2, AccessibleName = "Files",
         };
+        _managedDetailsListView.SetSortState("DateModified", ascending: false);
         _localManagedColumns = _managedDetailsListView.VisibleColumnDefinitions;
         _localManagedColumnOrder = _managedDetailsListView.ColumnDisplayOrder.ToArray();
         _managedDetailsListView.ItemActivatedPath += OnManagedDetailsItemActivated;
@@ -402,12 +417,24 @@ public sealed class PanelView : UserControl
         _managedDetailsListView.BackgroundContextMenuRequested +=
             OnManagedDetailsBackgroundContextMenuRequested;
         _managedDetailsListView.RenameRequested += OnManagedDetailsRenameRequested;
-        _managedDetailsListView.QuickLookRequested += OnManagedDetailsQuickLookRequested;
+        _managedDetailsListView.QuickLookRequested += OnFilePreviewRequested;
         _managedDetailsListView.FilterCharInput += OnFilterCharInput;
-        _managedDetailsListView.CommandRequested += (_, command) => ExecuteCommand(command);
-        _managedDetailsListView.Enter += (_, _) => FocusReceived?.Invoke(this, EventArgs.Empty);
-        _managedDetailsListView.MouseDown += (_, _) =>
+        _managedDetailsListView.CommandRequested += (_, command) =>
+        {
+            UseFileListCommandSelection();
+            ExecuteCommand(command);
+        };
+        _managedDetailsListView.Enter += (_, _) =>
+        {
+            UseFileListCommandSelection();
             FocusReceived?.Invoke(this, EventArgs.Empty);
+        };
+        _managedDetailsListView.MouseDown += (_, _) =>
+        {
+            UseFileListCommandSelection();
+            FocusReceived?.Invoke(this, EventArgs.Empty);
+        };
+        _managedDetailsListView.KeyDown += (_, _) => UseFileListCommandSelection();
         _managedDetailsListView.ItemSelectionChanged += OnManagedDetailsItemSelectionChanged;
         _managedDetailsListView.DirectoryLoadCompleted +=
             OnManagedDetailsDirectoryLoadCompleted;
@@ -416,6 +443,7 @@ public sealed class PanelView : UserControl
         _managedDetailsListView.ColumnOrderChanged += OnManagedDetailsColumnOrderChanged;
         _managedDetailsListView.ColumnWidthChanged += (_, _) =>
             SyncFilterColumnWidths();
+        InitializeComponent();
         SyncFilterColumns();
         _managedDetailsRefreshTimer = new System.Windows.Forms.Timer { Interval = 350 };
         // OPTIMIZATION #5: Adaptive details pane refresh rate
@@ -455,8 +483,8 @@ public sealed class PanelView : UserControl
         // Inner _content layout. WinForms processes docking in reverse control
         // order, so the fill control must be added first. This keeps the host
         // beside the preview pane instead of allowing the preview to cover it.
-        // ItemCountBar (outermost bottom) → DetailsPanel → FilterBar (inner bottom,
-        // hidden by default) → PreviewPane (right) → HostContainer (fill).
+        // Item count and details dock below, the filter above, with the preview
+        // to the right and the host filling the remaining content.
         // FilterBar lives in _content, not in _hostContainer, so ExplorerBrowser native HWNDs
         // inside _hostContainer can never paint over it regardless of z-order.
         _detailsPanel = new DetailsPanel { Dock = DockStyle.Bottom, Visible = false };
@@ -510,7 +538,7 @@ public sealed class PanelView : UserControl
         _explorerCommandBand.OpenRequested += (_, _) => OpenActiveSelection();
         _content.Controls.Add(_hostContainer);
         _content.Controls.Add(_previewRegion);
-        _content.Controls.Add(_filterBar);      // DockStyle.Bottom, hidden; sits above _detailsPanel
+        _content.Controls.Add(_filterBar);      // Top, hidden until filtering starts.
         _content.Controls.Add(_detailsPanel);
         _content.Controls.Add(_itemCountBar);
         _content.Resize += (_, _) => ConstrainPreviewPaneWidth();
@@ -554,8 +582,7 @@ public sealed class PanelView : UserControl
 
         _pathBar.Navigate += (_, path) =>
         {
-            ActiveHost?.NavigateTo(path);
-            FocusActiveFileView();
+            NavigateTo(path);
         };
         _pathBar.RecycleBinActionRequested += (_, action) =>
             RecycleBinActionRequested?.Invoke(this, action);
@@ -577,6 +604,7 @@ public sealed class PanelView : UserControl
 
     private void OnContentVisibilityChanged(object? sender, EventArgs e)
     {
+        InvalidateSelectionPaths();
         UpdateKeyboardTabStops();
         RefreshCommandAvailability();
     }
@@ -589,6 +617,7 @@ public sealed class PanelView : UserControl
             host.TabIndex = 1;
             host.TabNavigationOnly = _managedDetailsListView.Visible;
             host.TabStop = ReferenceEquals(host, ActiveHost)
+                && !IsBrowsingArchive
                 && !_filterListView.Visible && !_networkUnavailableOverlay.Visible
                 && !_initialLoadingOverlay.Visible
                 && (!host.TabNavigationOnly || host.IsNavPaneVisible);
@@ -613,12 +642,29 @@ public sealed class PanelView : UserControl
             return;
         }
 
+        if (e.Forward && e.FromNavigationTree)
+            UseFileListCommandSelection();
         form.SelectNextControl(host, e.Forward, tabStopOnly: true, nested: true, wrap: true);
+    }
+
+    internal void PrepareFileViewer()
+    {
+        if (IsDisposed || Disposing || ExplorerHost.FileViewer != FileViewerMode.BuiltIn) return;
+        if (InvokeRequired) { BeginInvoke(new Action(PrepareFileViewer)); return; }
+        _ = PrepareFileViewerAsync();
+    }
+
+    private async Task PrepareFileViewerAsync()
+    {
+        try { await _filePreviewController.PrepareAsync(); }
+        catch (Exception ex) { AppLog.Debug(ex, nameof(PanelView), "The file viewer will retry when a file is opened."); }
     }
 
     public void ApplyTheme()
     {
-        BackColor = _hasFocusIndicator ? ThemeManager.ActivePaneIndicator : ThemeManager.Border;
+        _filePreviewController.ApplyTheme();
+        foreach (ArchiveSession session in _archives.Values) session.View.ApplyTheme();
+        BackColor = ThemeManager.Window;
         ForeColor = ThemeManager.Text;
         _tabBar.ApplyTheme();
         _pathBar.ApplyTheme();
@@ -637,7 +683,7 @@ public sealed class PanelView : UserControl
         _filterPrefix.ForeColor = ThemeManager.MutedText;
         _filterTextBox.BackColor = ThemeManager.Filter;
         _filterTextBox.ForeColor = ThemeManager.Text;
-        _clearBtn.BackColor = ThemeManager.Filter;
+        _clearBtn.BackColor = ThemeManager.Surface;
         _clearBtn.ForeColor = ThemeManager.Text;
         _filterListView.BackColor = ThemeManager.Window;
         _filterListView.ForeColor = ThemeManager.Text;
@@ -650,6 +696,8 @@ public sealed class PanelView : UserControl
         _managedDetailsListView.ApplyTheme();
         _explorerCommandBand.ApplyTheme();
         ThemeManager.ApplyToolStrip(_itemCountBar);
+        _itemCountLabel.LinkColor = ThemeManager.Text;
+        _itemCountLabel.ActiveLinkColor = ThemeManager.Text;
         _commandBar.SetThemeSelection(ThemeManager.Current);
         _commandBar.ApplyTheme();
         PositionExplorerCommandBand();
@@ -704,47 +752,94 @@ public sealed class PanelView : UserControl
         if (_hasFocusIndicator == hasFocus) return;
 
         _hasFocusIndicator = hasFocus;
-        BackColor = hasFocus ? ThemeManager.ActivePaneIndicator : ThemeManager.Border;
+        _tabBar.SetPaneFocus(hasFocus);
+        _pathBar.SetPaneFocus(hasFocus);
         _managedDetailsListView.SetInputFocus(hasFocus);
+        ActiveArchive?.SetInputFocus(hasFocus);
         _filterListView.Invalidate();
         Invalidate();
     }
 
-    private Padding GetFocusBorderPadding() => _focusBorderEdge switch
+    private Padding GetFocusBorderPadding()
     {
-        PaneDividerEdge.Left => new Padding(FocusBorderThickness, 0, 0, 0),
-        PaneDividerEdge.Right => new Padding(0, 0, FocusBorderThickness, 0),
-        _ => throw new ArgumentOutOfRangeException(nameof(_focusBorderEdge)),
-    };
+        int thickness = LogicalToDeviceUnits(FocusBorderThickness);
+        return _focusBorderEdge switch
+        {
+            PaneDividerEdge.Left => new Padding(thickness, 0, 0, 0),
+            PaneDividerEdge.Right => new Padding(0, 0, thickness, 0),
+            _ => throw new ArgumentOutOfRangeException(nameof(_focusBorderEdge)),
+        };
+    }
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         base.OnPaintBackground(e);
         if (_tabBar is null) return;
 
+        // The pane canvas stays neutral: while child HWNDs resize, any newly
+        // exposed area must not flash the active indicator colour at the outer
+        // edge. Paint that colour only in the padding beside the divider.
+        int top = Math.Clamp(_tabBar.Bottom, 0, ClientSize.Height);
+        int width = Math.Min(ClientSize.Width, _focusBorderEdge == PaneDividerEdge.Left
+            ? Padding.Left : Padding.Right);
+        int left = _focusBorderEdge == PaneDividerEdge.Left ? 0 : ClientSize.Width - width;
+        using var indicator = new SolidBrush(_hasFocusIndicator
+            ? ThemeManager.ActivePaneIndicator : ThemeManager.Border);
+        e.Graphics.FillRectangle(indicator, left, top, width, ClientSize.Height - top);
+
         // The focus divider starts below the tabs. Use their actual bounds so
         // this background follows tab-row height changes at different DPIs.
         using var background = new SolidBrush(ThemeManager.NavigationSurface);
-        e.Graphics.FillRectangle(background, 0, 0, ClientSize.Width,
-            Math.Clamp(_tabBar.Bottom, 0, ClientSize.Height));
+        e.Graphics.FillRectangle(background, 0, 0, ClientSize.Width, top);
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            CancelNavigationFocusRestoration();
+            _filePreviewController.Dispose();
+            _helpViewerController?.Dispose();
+            if (!_renameLifetime.IsCancellationRequested) _renameLifetime.Cancel();
+            _renameLifetime.Dispose();
+            _folderDropCancellation?.Cancel();
+            _folderDropCancellation?.Dispose();
+            _folderDropCancellation = null;
+            InvalidateSelectionPaths();
+            _networkManagedHost = null;
+            _explorerCommandBandHost = null;
+            if (!_continueArchivesAfterDisposal)
+            {
+                _quickArchiveCancellation?.Cancel();
+                _quickArchiveProgress?.Complete("Compression cancelled.", closeImmediately: true);
+            }
+            _quickArchiveProgress = null;
+            foreach (ExplorerHost host in _archives.Keys.ToArray()) CloseArchive(host, refresh: false);
             _selectedSizeCancellation?.Cancel();
             _selectedSizeCancellation?.Dispose();
             _selectedSizeCancellation = null;
             _filterCancellation?.Cancel();
             _filterCancellation?.Dispose();
+            ForgetPreparedFilter();
+            _filterSortGeneration++;
             _filterDebounce.Dispose();
             CancelFilterRename();
+            txtFilterRename.Dispose();
             _filterIcons.Dispose();
             _filterDragFeedbackWindow.Dispose();
             _managedDetailsRefreshTimer.Dispose();
+            // Dispose lists while their HWNDs are still alive. Destroying the
+            // pane first leaves hidden lists processing teardown notifications
+            // before ListView has unhooked its rows and stopped background work.
+            _managedDetailsListView.Dispose();
+            _filterListView.Dispose();
         }
         base.Dispose(disposing);
+        if (disposing)
+        {
+            _filterInputFont?.Dispose();
+            _filterInputFont = null;
+        }
     }
 
     /// <summary>Recreates already-open native shell views for a live theme change.</summary>
@@ -755,6 +850,29 @@ public sealed class PanelView : UserControl
     }
 
     // ── Layout ───────────────────────────────────────────────────────────────
+
+    internal void RedrawLayoutChrome()
+    {
+        if (!Visible || !IsHandleCreated) return;
+
+        // Repaint the focus border and tab-row background without flushing
+        // pending paints in native browsers, managed lists or GPU surfaces.
+        NativeMethods.RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero,
+            NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_ERASE
+            | NativeMethods.RDW_NOCHILDREN | NativeMethods.RDW_UPDATENOW);
+        RedrawHeader(_tabBar);
+        RedrawHeader(_pathBar);
+        RedrawHeader(_commandBar);
+
+        static void RedrawHeader(Control header)
+        {
+            if (!header.Visible || !header.IsHandleCreated) return;
+            NativeMethods.RedrawWindow(header.Handle, IntPtr.Zero, IntPtr.Zero,
+                NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_ERASE
+                | NativeMethods.RDW_FRAME | NativeMethods.RDW_ALLCHILDREN
+                | NativeMethods.RDW_UPDATENOW);
+        }
+    }
 
     protected override void OnLayout(LayoutEventArgs e)
     {
@@ -775,7 +893,8 @@ public sealed class PanelView : UserControl
             Math.Max(1, displayBounds.Width),
             Math.Max(1, displayBounds.Bottom - barsBottom));
         if (_initialLoadingOverlay is not null)
-            _initialLoadingOverlay.Bounds = _content.Bounds;
+            PositionInitialLoadingOverlay();
+        PositionArchiveViews();
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
@@ -787,6 +906,7 @@ public sealed class PanelView : UserControl
     {
         get
         {
+            if (IsBrowsingArchive) return null;
             if (ActiveHost is not { } host
                 || host.NetworkStatus is NetworkPathStatus.Checking
                     or NetworkPathStatus.Unavailable)
@@ -807,6 +927,9 @@ public sealed class PanelView : UserControl
             _pendingInitialNavigation = path;
             return;
         }
+        if (ActiveArchive?.TryNavigateDisplayPath(path) == true) return;
+        if (TryOpenArchive(path)) return;
+        if (ActiveHost is { } archiveHost) CloseArchive(archiveHost, refresh: false);
         ActiveHost?.NavigateTo(path);
         FocusActiveFileView();
     }
@@ -828,18 +951,15 @@ public sealed class PanelView : UserControl
         _managedDetailsListView.SetSortFoldersWithFilesByName(enabled);
         if (_filterListView.Visible)
             ResortFilterItemsPreservingSelection();
-        if (ActiveHost is { } host
-            && ExplorerHost.IsNetworkPath(host.GetCurrentPath()))
-        {
-            _managedDetailsPath = string.Empty;
-            PositionManagedDetailsView();
-            RefreshManagedDetailsView(force: true);
-        }
     }
 
     /// <summary>Routes the DirectX row-rendering setting to the managed details view.</summary>
-    internal void SetDirect3DRendering(bool enabled) =>
+    internal void SetDirect3DRendering(bool enabled, bool deferForStartup = false)
+    {
+        if (deferForStartup)
+            _managedDetailsListView.DeferDirect3DForStartup(true);
         _managedDetailsListView.SetDirect3DRendering(enabled);
+    }
 
     public void SetPathHistory(IEnumerable<string>? paths) => _pathBar.SetHistory(paths);
 
@@ -919,6 +1039,7 @@ public sealed class PanelView : UserControl
         if (ActiveHost is not { } activeHost) return;
         if (WslCopyPolicy.IsWslDestination(activeHost.GetCurrentPath())) return;
 
+        _managedDetailsListView.ResetRenameRowOrder();
         if (activeHost.NetworkStatus == NetworkPathStatus.Unavailable)
             _networkRetryHost = activeHost;
         DirectorySnapshotCache.Invalidate(activeHost.GetCurrentPath());
@@ -944,6 +1065,9 @@ public sealed class PanelView : UserControl
         return results.All(static succeeded => succeeded);
     }
 
+    internal Task PaintAfterTrayRestoreAsync(CancellationToken cancellationToken) =>
+        Task.WhenAll(_hosts.Select(host => host.PaintAfterTrayRestoreAsync(cancellationToken)));
+
     internal async Task RestoreActiveNavigationPaneAsync(
         CancellationToken cancellationToken = default)
     {
@@ -961,6 +1085,8 @@ public sealed class PanelView : UserControl
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(initialPath);
         IsInitialLoading = true;
+        _initialFileListPresented = false;
+        _managedDetailsListView.DeferDirect3DForStartup(true);
         _pathBar.SetPath(initialPath);
         _tabBar.SetTabs([FolderLabel(initialPath)], [initialPath], 0);
         _tabBar.Enabled = false;
@@ -975,11 +1101,12 @@ public sealed class PanelView : UserControl
     internal void CompleteInitialLoading(bool requireActiveHost = false)
     {
         if (!IsInitialLoading) return;
-        if (requireActiveHost && ActiveHost is null) return;
+        if (requireActiveHost && (ActiveHost is null || _initialBrowserLaunchDeferred)) return;
         IsInitialLoading = false;
         _initialLoadingOverlay.Visible = false;
         _tabBar.Enabled = true;
         _pathBar.Enabled = true;
+        _managedDetailsListView.DeferDirect3DForStartup(false);
         RefreshCommandAvailability();
         if (_pendingInitialNavigation is { } path)
         {
@@ -989,9 +1116,11 @@ public sealed class PanelView : UserControl
     }
 
     /// <summary>Called after MainForm's first paint with usable panel dimensions.</summary>
-    public void Launch(List<string> paths, int activeTabIndex = 0)
+    public void Launch(List<string> paths, int activeTabIndex = 0,
+        bool deferNativeBrowser = false)
     {
         ArgumentNullException.ThrowIfNull(paths);
+        _initialBrowserLaunchDeferred = deferNativeBrowser;
         if (paths.Count == 0) paths = [@"C:\"];
         activeTabIndex = Math.Clamp(activeTabIndex, 0, paths.Count - 1);
         if (paths.Count > MaximumTabsPerPane)
@@ -1008,17 +1137,45 @@ public sealed class PanelView : UserControl
     }
 
     /// <summary>
+    /// Starts the native view after the other pane has initialized its Shell
+    /// image lists. Directory snapshots and managed rows can load before this.
+    /// </summary>
+    internal void LaunchPreparedBrowser()
+    {
+        if (!_initialBrowserLaunchDeferred || IsDisposed || Disposing) return;
+
+        _initialBrowserLaunchDeferred = false;
+        ActiveHost?.LaunchExplorer();
+    }
+
+    /// <summary>
     /// Runs the fallback refresh watchdog. Normal navigation, selection, layout,
     /// and filesystem updates arrive through events; this catches missed native
     /// notifications without synchronously entering the browser STA.
     /// </summary>
     public void PollPath()
     {
-        if (_active < 0) return;
+        if (_active < 0 || _initialBrowserLaunchDeferred) return;
         ExplorerHost host = _hosts[_active];
-        if (host.NetworkStatus is not (NetworkPathStatus.Checking
-            or NetworkPathStatus.Unavailable))
-            host.RequestSelectionSnapshotRefresh();
+        if (_archives.TryGetValue(host, out ArchiveSession? archive))
+        {
+            if (string.Equals(host.GetCurrentPathForPolling(), archive.HostFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                UpdateArchivePresentation();
+                return;
+            }
+            CloseArchive(host, refresh: false);
+        }
+        
+        // Issue #3: Only refresh selection on local paths; skip network entirely.
+        // Shell attribute queries on network paths can cause 1-5 second UI stalls.
+        // Network paths rely on navigation callbacks instead.
+        NetworkPathStatus netStatus = host.NetworkStatus;
+        if (netStatus == NetworkPathStatus.NotNetwork)
+        {
+            host.RequestSelectionSnapshotRefreshIfDue();
+        }
+        
         string p = host.GetCurrentPathForPolling();
         _pathBar.SetPath(p);
         _tabBar.UpdateLabel(_active, FolderLabel(p), p);
@@ -1027,6 +1184,10 @@ public sealed class PanelView : UserControl
 
         if (!string.IsNullOrEmpty(p) && p != _lastActivePath)
         {
+            _pendingParentNavigationSelection =
+                ManagedDetailsListView.GetParentNavigationChild(_lastActivePath, p) is { } child
+                    ? (p, child) : null;
+            _managedDetailsListView.NavigationPresentation.RetainForHostTransition(_lastActivePath, host, ManagedDetailsEnabled);
             _lastActivePath = p;
             _itemCounts.Remove(host);
             UpdateItemCountStatus(host, null);
@@ -1050,6 +1211,7 @@ public sealed class PanelView : UserControl
     {
         ArgumentNullException.ThrowIfNull(host);
         if (!ReferenceEquals(host, ActiveHost)) return;
+        if (IsBrowsingArchive) { RefreshCommandAvailability(); return; }
 
         if (_detailsPanel.Visible || _previewRegion.Visible)
         {
@@ -1064,6 +1226,7 @@ public sealed class PanelView : UserControl
 
     private void QueueManagedSelectionUiRefresh()
     {
+        InvalidateSelectionPaths();
         RefreshActivityObserved?.Invoke(this, EventArgs.Empty);
         if (_selectionUiRefreshPending || !IsHandleCreated || IsDisposed || Disposing)
             return;
@@ -1091,6 +1254,7 @@ public sealed class PanelView : UserControl
     private void OnManagedDetailsDirectoryLoadCompleted(
         object? sender, string path)
     {
+        InvalidateSelectionPaths();
         RefreshCommandAvailability();
         if (ActiveHost is { } currentHost
             && string.Equals(path, currentHost.GetCurrentPathForPolling(),
@@ -1142,16 +1306,20 @@ public sealed class PanelView : UserControl
 
     private void AttachHostEvents(ExplorerHost host)
     {
+        host.ArchiveBrowsingEnabled = _browseArchives;
+        host.ArchiveOpenRequested += OnArchiveOpenRequested;
+        host.ArchiveDropRequested += OnArchiveDropRequested;
         host.FilterCharInput      += OnFilterCharInput;
         host.FilterBackspaceTyped += OnFilterBackspaceTyped;
         host.FilterEscapePressed += OnHostFilterEscapePressed;
         host.ApplicationShortcutRequested += OnHostApplicationShortcutRequested;
+        host.NavigationPreparing += OnHostNavigationPreparing;
         host.ShellMouseDown += OnHostShellMouseDown;
         host.ShellFocused += OnHostShellFocused;
         host.TabNavigationRequested += OnHostTabNavigationRequested;
         host.NavigationContextMenuRequested += OnHostNavigationContextMenuRequested;
         host.FileContextMenuRequested += OnHostFileContextMenuRequested;
-        host.QuickLookUnavailable += OnHostQuickLookUnavailable;
+        host.FilePreviewRequested += OnFilePreviewRequested;
         host.ItemCountChanged += OnHostItemCountChanged;
         host.FolderViewStateChanged += OnHostFolderViewStateChanged;
         host.NavigationChanged += OnHostNavigationChanged;
@@ -1159,10 +1327,14 @@ public sealed class PanelView : UserControl
         host.NavigationPaneVisibilityChanged += OnHostNavigationPaneVisibilityChanged;
         host.SelectionChanged += OnHostSelectionChanged;
         host.InitialNavigationCompleted += OnHostInitialNavigationCompleted;
+        host.BrowserLayoutAvailable += OnHostBrowserLayoutAvailable;
     }
 
     private void DetachHostEvents(ExplorerHost host)
     {
+        CloseArchive(host, refresh: false);
+        host.ArchiveOpenRequested -= OnArchiveOpenRequested;
+        host.ArchiveDropRequested -= OnArchiveDropRequested;
         if (ReferenceEquals(host, _networkRetryHost))
             _networkRetryHost = null;
         host.SetItemCountMonitoringActive(false);
@@ -1170,12 +1342,13 @@ public sealed class PanelView : UserControl
         host.FilterBackspaceTyped -= OnFilterBackspaceTyped;
         host.FilterEscapePressed -= OnHostFilterEscapePressed;
         host.ApplicationShortcutRequested -= OnHostApplicationShortcutRequested;
+        host.NavigationPreparing -= OnHostNavigationPreparing;
         host.ShellMouseDown -= OnHostShellMouseDown;
         host.ShellFocused -= OnHostShellFocused;
         host.TabNavigationRequested -= OnHostTabNavigationRequested;
         host.NavigationContextMenuRequested -= OnHostNavigationContextMenuRequested;
         host.FileContextMenuRequested -= OnHostFileContextMenuRequested;
-        host.QuickLookUnavailable -= OnHostQuickLookUnavailable;
+        host.FilePreviewRequested -= OnFilePreviewRequested;
         host.ItemCountChanged -= OnHostItemCountChanged;
         host.FolderViewStateChanged -= OnHostFolderViewStateChanged;
         host.NavigationChanged -= OnHostNavigationChanged;
@@ -1184,12 +1357,28 @@ public sealed class PanelView : UserControl
         host.SelectionChanged -= OnHostSelectionChanged;
         _itemCounts.Remove(host);
         host.InitialNavigationCompleted -= OnHostInitialNavigationCompleted;
+        host.BrowserLayoutAvailable -= OnHostBrowserLayoutAvailable;
+    }
+
+    private void OnHostBrowserLayoutAvailable(object? sender, EventArgs e)
+    {
+        if (IsDisposed || Disposing || !ReferenceEquals(sender, ActiveHost)) return;
+        // Frame creation is earlier than navigation completion. Expose the
+        // native tree now, without advancing the serialized startup sequence.
+        PositionExplorerCommandBand();
+        PositionManagedDetailsView();
     }
 
     private void OnHostFilterEscapePressed(object? sender, EventArgs e) => ClearFilter();
 
     private void OnHostApplicationShortcutRequested(object? sender, CommandBar.Cmd command) =>
         ExecuteCommand(command);
+
+    private void OnHostNavigationPreparing(object? sender, string path)
+    {
+        if (ReferenceEquals(sender, ActiveHost) && !_managedDetailsOverlaySuppressed && !IsBrowsingArchive)
+            _managedDetailsListView.PrepareNavigation(path);
+    }
 
     private void OnHostShellMouseDown(object? sender, EventArgs e)
     {
@@ -1218,9 +1407,18 @@ public sealed class PanelView : UserControl
             _networkRetryHost = null;
         if (ReferenceEquals(host, ActiveHost))
         {
+            _managedDetailsListView.NavigationPresentation.BeginNetworkCover(host, _networkUnavailableOverlay.Visible, ManagedDetailsEnabled);
             UpdateNetworkUnavailableOverlay(host);
             if (host.NetworkStatus == NetworkPathStatus.Available)
                 RefreshManagedDetailsView(force: true);
+            else if (host.NetworkStatus == NetworkPathStatus.NotNetwork)
+            {
+                // Leaving a share for a local folder: keep the current rows on
+                // screen while the local rows load instead of cancelling them,
+                // which would expose the Shell's own list.
+                _managedDetailsListView.NavigationPresentation.RetainForHostTransition(_lastActivePath, host, ManagedDetailsEnabled);
+                RefreshManagedDetailsView(force: true);
+            }
             else
             {
                 _managedDetailsPath = string.Empty;
@@ -1249,13 +1447,20 @@ public sealed class PanelView : UserControl
         RefreshSelectionDependentUi(host);
     }
 
+    private void UseFileListCommandSelection()
+    {
+        ExplorerHost? host = ActiveHost;
+        bool changed = host?.GetNavigationCommandSelectionSnapshot() is not null;
+        host?.UseFileListCommandSelection();
+        if (changed) RefreshCommandAvailability();
+    }
+
     private void OnHostNavigationContextMenuRequested(
         object? sender, NavigationContextMenuEventArgs e)
     {
         bool active = sender is ExplorerHost navigationHost
             && ReferenceEquals(navigationHost, ActiveHost);
-        bool exists = Directory.Exists(e.Path);
-        if (!active || !exists || sender is not ExplorerHost host)
+        if (!active || !Path.IsPathFullyQualified(e.Path) || sender is not ExplorerHost host)
             return;
 
         ShowShellContextMenu([e.Path], host,
@@ -1276,9 +1481,6 @@ public sealed class PanelView : UserControl
             renameAction: host.Rename);
     }
 
-    private void OnHostQuickLookUnavailable(object? sender, QuickLookFailure failure) =>
-        ShowQuickLookUnavailable(failure);
-
     private void OnHostItemCountChanged(object? sender, DirectoryItemCount count)
     {
         if (sender is not ExplorerHost host) return;
@@ -1296,15 +1498,15 @@ public sealed class PanelView : UserControl
             return;
 
         _managedDetailsOverlaySuppressed = state.ViewMode != 4;
-        PositionManagedDetailsView();
         if (!_managedDetailsOverlaySuppressed)
             RefreshManagedDetailsView(force: true);
+        PositionManagedDetailsView();
     }
 
-    private async void OnHostInitialNavigationCompleted(object? sender, EventArgs e)
+    private void OnHostInitialNavigationCompleted(object? sender, EventArgs e)
     {
-        if (!ReferenceEquals(sender, ActiveHost)
-            || sender is not ExplorerHost host)
+        if (IsDisposed || Disposing || !ReferenceEquals(sender, ActiveHost)
+            || sender is not ExplorerHost host || host.IsDisposed || host.Disposing)
             return;
 
         InitialNativeNavigationCompleted?.Invoke(this, EventArgs.Empty);
@@ -1320,13 +1522,18 @@ public sealed class PanelView : UserControl
             // the normal poller cannot cancel the startup restoration.
             _lastActivePath = path;
             host.EnsureColumnHeaders();
-            await host.RestoreNavigationPaneForStartupAsync(path);
+            // The native view is usable now. Selecting/expanding a saved tree
+            // path can enter slow Shell extensions; it must not delay either
+            // this file list or initialization of the other pane's browser.
+            host.RestoreNavigationPane(path);
         }
 
         if (IsDisposed || Disposing || !ReferenceEquals(host, ActiveHost))
             return;
 
         _initialBrowserNavigationReady = true;
+        PositionExplorerCommandBand();
+        PositionManagedDetailsView();
         InitialNavigationReady?.Invoke(this, EventArgs.Empty);
         TryRaiseInitialBrowserReady(host);
     }
@@ -1353,14 +1560,60 @@ public sealed class PanelView : UserControl
     private void CloseTab(int index)
     {
         if (_hosts.Count <= 1 || index < 0 || index >= _hosts.Count) return;
-
         var host = _hosts[index];
+        if (_closingTabs.Count >= _hosts.Count - 1 || !_closingTabs.Add(host)) return;
+        Task teardown = host.PrepareForDisposalAsync();
+        if (teardown.IsCompletedSuccessfully)
+        {
+            FinishClosingTab(host);
+            _closingTabs.Remove(host);
+            return;
+        }
+        _ = CloseTabAsync(host, teardown);
+    }
+
+    private readonly HashSet<ExplorerHost> _closingTabs = [];
+
+    private async Task CloseTabAsync(ExplorerHost host, Task teardown)
+    {
+        try
+        {
+            await teardown.ConfigureAwait(false);
+            await RunFilterUiAsync(() => FinishClosingTab(host)).ConfigureAwait(false);
+        }
+        catch (Exception ex) { AppLog.Warn(ex, nameof(CloseTab), "Could not close the folder tab."); }
+        finally { await RunFilterUiAsync(() => _closingTabs.Remove(host)).ConfigureAwait(false); }
+    }
+
+    private void FinishClosingTab(ExplorerHost host)
+    {
+        _closingTabs.Remove(host);
+        int index = _hosts.IndexOf(host);
+        if (index < 0 || _hosts.Count <= 1) return;
+        if (ReferenceEquals(_selectionPathsHost, host)) InvalidateSelectionPaths();
+        if (ReferenceEquals(_networkManagedHost, host)) _networkManagedHost = null;
         _hosts.RemoveAt(index);
         _hostContainer.Controls.Remove(host);
         DetachHostEvents(host);
         host.Dispose();
-
         ActivateAfterTabRemoved(index);
+    }
+
+    internal Task PrepareForDisposalAsync(bool detachNativeWindows = false) =>
+        Task.WhenAll(_hosts.ToArray().Select(host => host.PrepareForDisposalAsync(detachNativeWindows)));
+
+    internal Task WaitForBrowserWindowsDetachedAsync() =>
+        Task.WhenAll(_hosts.ToArray().Select(static host => host.BrowserWindowDetached));
+
+    /// <summary>Destroys the browser hosts that an application-exit shutdown left alive.</summary>
+    internal void ReleaseDetachedBrowsers()
+    {
+        foreach (ExplorerHost host in _hosts.ToArray()) host.ReleaseDetachedBrowser();
+    }
+
+    internal void CancelDisposalPreparation()
+    {
+        foreach (ExplorerHost host in _hosts.ToArray()) host.CancelDisposalPreparation();
     }
 
     private void ActivateAfterTabRemoved(int index)
@@ -1392,6 +1645,78 @@ public sealed class PanelView : UserControl
         sourcePanel.HandleTabDrop(this, e.SourceIndex, e.TargetIndex, e.Copy);
     }
 
+    private async void OnFolderDropRequested(object? sender, FolderTabDropRequestedEventArgs e)
+    {
+        try
+        {
+            await OpenDroppedFoldersAsync(e.Paths, e.TargetIndex);
+        }
+        catch (OperationCanceledException)
+        {
+            AppLog.Debug("Folder tabs", "Folder drop cancelled while the pane closed.");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn(ex, "Folder tabs", "Could not open the dropped folders.");
+        }
+    }
+
+    internal async Task<int> OpenDroppedFoldersAsync(
+        IReadOnlyList<string> paths, int insertionIndex, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        if (IsDisposed || Disposing || IsInitialLoading
+            || _folderDropCancellation is not { } lifetime || !CheckTabCapacity())
+            return 0;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            lifetime.Token, cancellationToken);
+        CancellationToken token = cancellation.Token;
+        string[] candidates = [.. paths];
+        int available = MaximumTabsPerPane - _hosts.Count;
+        // FileDrop comes from an STA data object; only the copied paths cross
+        // threads. A slow network-folder probe must not hold up OLE or painting.
+        List<string> folders = await Task.Run(() =>
+        {
+            List<string> found = [];
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in candidates)
+            {
+                token.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) continue;
+                string normalized = Path.TrimEndingDirectorySeparator(path);
+                if (!seen.Add(normalized) || !Directory.Exists(normalized)) continue;
+                found.Add(normalized);
+                if (found.Count > available) break;
+            }
+            return found;
+        }, token).WaitAsync(token);
+        // Finish the OLE drop callback before creating native Explorer hosts,
+        // even if the background folder checks completed immediately.
+        await Task.Yield();
+        token.ThrowIfCancellationRequested();
+        if (IsDisposed || Disposing || IsInitialLoading) return 0;
+        if (folders.Count == 0)
+        {
+            AppLog.Warn(null, "Folder tabs", "No accessible folders were found in the drop.");
+            return 0;
+        }
+        int added = 0;
+        int nextIndex = Math.Clamp(insertionIndex, 0, _hosts.Count);
+        foreach (string folder in folders)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!CheckTabCapacity()) break;
+            AddTabAt(folder, nextIndex++);
+            added++;
+        }
+        if (added > 0)
+        {
+            FocusReceived?.Invoke(this, EventArgs.Empty);
+            FocusActiveFileView();
+        }
+        return added;
+    }
+
     internal void HandleTabDrop(PanelView target, int sourceIndex,
         int targetInsertionIndex, bool copy = false)
     {
@@ -1400,6 +1725,7 @@ public sealed class PanelView : UserControl
             || sourceIndex < 0 || sourceIndex >= _hosts.Count
             || target.IsDisposed || target.Disposing)
             return;
+        if (_closingTabs.Contains(_hosts[sourceIndex])) return;
 
         bool samePane = ReferenceEquals(this, target);
         int insertionIndex = Math.Clamp(targetInsertionIndex, 0, target._hosts.Count);
@@ -1422,8 +1748,11 @@ public sealed class PanelView : UserControl
         if (!target.CheckTabCapacity()) return;
         if (copy)
         {
+            string? archivePath = _archives.TryGetValue(_hosts[sourceIndex], out ArchiveSession? copiedArchive)
+                ? copiedArchive.View.ArchivePath : null;
             target.AddTabAt(_hosts[sourceIndex].GetCurrentPath(),
                 samePane ? target._hosts.Count : insertionIndex);
+            if (archivePath is not null) target.TryOpenArchive(archivePath);
             return;
         }
 
@@ -1433,6 +1762,7 @@ public sealed class PanelView : UserControl
             AddHostInternal(@"C:\");
 
         ExplorerHost host = _hosts[sourceIndex];
+        ArchiveSession? movedArchive = DetachArchive(host);
         _hosts.RemoveAt(sourceIndex);
         _hostContainer.Controls.Remove(host);
         DetachHostEvents(host);
@@ -1442,6 +1772,7 @@ public sealed class PanelView : UserControl
         target.AttachHostEvents(host);
         target._hostContainer.Controls.Add(host);
         target._hosts.Insert(insertionIndex, host);
+        if (movedArchive is not null) target.AttachArchive(host, movedArchive);
         if (target._active >= insertionIndex) target._active++;
         target.ActivateTab(insertionIndex);
         target.FocusActiveFileView();
@@ -1465,6 +1796,10 @@ public sealed class PanelView : UserControl
     {
         if (index < 0 || index >= _hosts.Count) return;
 
+        string? previousPath = _active >= 0 && _active < _hosts.Count && _active != index
+            ? _hosts[_active].GetCurrentPath() : null;
+        _pendingParentNavigationSelection = null;
+        _managedDetailsListView.CancelNavigationSelection();
         ClearFilter(); // clear outgoing tab's filter before switching
 
         if (_active >= 0 && _active < _hosts.Count && _active != index)
@@ -1477,6 +1812,7 @@ public sealed class PanelView : UserControl
         var host = _hosts[index];
         _managedDetailsOverlaySuppressed = host.CurrentViewMode != 4;
         _lastActivePath = host.GetCurrentPath();
+        _managedDetailsListView.NavigationPresentation.RetainForHostTransition(previousPath, host, ManagedDetailsEnabled);
         ResetSelectedSizeStatus(host);
         UpdateItemCountStatus(host,
             _itemCounts.TryGetValue(host, out DirectoryItemCount count) ? count : null);
@@ -1489,7 +1825,8 @@ public sealed class PanelView : UserControl
         // CreateControl skips children of a collapsed (hidden) pane. Its native
         // browser still needs a real parent HWND to finish serialized startup.
         if (!host.IsHandleCreated) _ = host.Handle;
-        host.LaunchExplorer();
+        if (!_initialBrowserLaunchDeferred)
+            host.LaunchExplorer();
         host.SetItemCountMonitoringActive(true);
 
         UpdateNetworkUnavailableOverlay(host);
@@ -1501,6 +1838,7 @@ public sealed class PanelView : UserControl
         PositionManagedDetailsView();
         RefreshManagedDetailsView(force: true);
         UpdateCommandBarToggles();
+        UpdateArchivePresentation();
     }
 
     private void UpdateNetworkUnavailableOverlay(ExplorerHost host)
@@ -1511,6 +1849,8 @@ public sealed class PanelView : UserControl
         NetworkPathStatus status = host.NetworkStatus;
         bool show = status is NetworkPathStatus.Checking
             or NetworkPathStatus.Unavailable;
+        // Keep the "Checking" cover (and its text) while the managed list loads.
+        if (!show && _managedDetailsListView.NavigationPresentation.KeepsNetworkCover(host)) return;
         _networkUnavailableOverlay.Visible = show;
         if (!show) return;
 
@@ -1535,9 +1875,48 @@ public sealed class PanelView : UserControl
 
     private void RefreshTabBar()
     {
-        var paths  = _hosts.Select(h => h.GetCurrentPath()).ToList();
-        var labels = paths.Select(FolderLabel).ToList();
-        _tabBar.SetTabs(labels, paths, _active);
+        // Reuse buffers to eliminate allocations on every polling cycle (Issue #1)
+        _tabPathsBuffer.Clear();
+        _tabLabelsBuffer.Clear();
+
+        for (int i = 0; i < _hosts.Count; i++)
+        {
+            var host = _hosts[i];
+            string newPath = host.GetCurrentPath();
+            _tabPathsBuffer.Add(newPath);
+
+            string newLabel = _archives.TryGetValue(host, out ArchiveSession? session)
+                ? Path.GetFileName(session.View.ArchivePath)
+                : FolderLabel(newPath);
+            _tabLabelsBuffer.Add(newLabel);
+        }
+
+        // Only call SetTabs if paths or labels have changed
+        bool changed = _lastSetTabPaths?.Count != _tabPathsBuffer.Count
+            || _lastSetTabLabels?.Count != _tabLabelsBuffer.Count;
+        
+        if (!changed && _lastSetTabPaths is not null)
+        {
+            for (int i = 0; i < _tabPathsBuffer.Count; i++)
+            {
+                if (!string.Equals(_lastSetTabPaths[i], _tabPathsBuffer[i], 
+                    StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(_lastSetTabLabels![i], _tabLabelsBuffer[i], 
+                    StringComparison.Ordinal))
+                {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        if (changed)
+        {
+            _tabBar.SetTabs(_tabLabelsBuffer, _tabPathsBuffer, _active);
+            // Cache the values for next comparison
+            _lastSetTabPaths = new List<string>(_tabPathsBuffer);
+            _lastSetTabLabels = new List<string>(_tabLabelsBuffer);
+        }
     }
 
     private void ResizeAllHosts()
@@ -1553,6 +1932,7 @@ public sealed class PanelView : UserControl
     private void UpdateItemCountStatus(ExplorerHost host, DirectoryItemCount? count)
     {
         ArgumentNullException.ThrowIfNull(host);
+        if (_quickArchiveCancellation is not null) return;
         _itemCountLabel.Text = ExplorerHost.IsNetworkPath(host.GetCurrentPath())
             ? "Network location — item count disabled"
             : count is { } value
@@ -1583,16 +1963,15 @@ public sealed class PanelView : UserControl
         _selectedSizeNetworkDisabled = false;
         _selectedSizeLabel.ToolTipText =
             "Total size of the selected files and folder contents";
-        string[] selectedPaths = GetSelectedPaths(host)
-            .Where(static path => !string.IsNullOrWhiteSpace(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(static path => path, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        string[] selectedPaths = GetSelectedPaths(host);
 
         if (ReferenceEquals(host, _selectedSizeHost)
-            && _selectedSizePaths.SequenceEqual(
-                selectedPaths, StringComparer.OrdinalIgnoreCase))
+            && (ReferenceEquals(_selectedSizePaths, selectedPaths)
+                || _selectedSizePaths.SequenceEqual(selectedPaths, StringComparer.OrdinalIgnoreCase)))
+        {
+            _selectedSizePaths = selectedPaths;
             return;
+        }
 
         CancelSelectedSizeCalculation();
         _selectedSizeHost = host;
@@ -1612,25 +1991,39 @@ public sealed class PanelView : UserControl
         _ = CalculateSelectedSizeAsync(host, selectedPaths, generation, cancellation);
     }
 
-    private IReadOnlyList<string> GetSelectedPaths(ExplorerHost host)
+    private void InvalidateSelectionPaths()
     {
+        _selectionPaths = null;
+        _selectionPathsHost = null;
+        _selectionPathsView = null;
+    }
+
+    private string[] GetSelectedPaths(ExplorerHost host)
+    {
+        if (_archives.ContainsKey(host)) return [];
+        ListView? view = _filterListView.Visible ? _filterListView
+            : IsManagedDetailsViewActive ? _managedDetailsListView : null;
+        if (view is null) return host.GetSelectedFileSystemPathsSnapshot().ToArray();
+        if (ReferenceEquals(host, _selectionPathsHost) && ReferenceEquals(view, _selectionPathsView)
+            && _selectionPaths is { } cached) return cached;
+        string[] selected;
         if (_filterListView.Visible)
         {
-            // Plain indexed loop: the LINQ chain boxed every index and made two
-            // passes over the selection, and this runs for every command-state refresh.
+            // Enumerate once: indexing SelectedIndices repeatedly restarts the
+            // native walk and stalls the UI when many filtered rows are selected.
             int count = _filterListView.SelectedIndices.Count;
             var paths = new List<string>(count);
-            for (int position = 0; position < count; position++)
+            foreach (int index in _filterListView.SelectedIndices)
             {
-                if (GetFilterPathAt(_filterListView.SelectedIndices[position]) is { } path)
+                if (GetFilterPathAt(index) is { } path)
                     paths.Add(path);
             }
-            return paths;
+            selected = paths.ToArray();
         }
-
-        return IsManagedDetailsViewActive
-            ? _managedDetailsListView.SelectedPaths
-            : host.GetSelectedFileSystemPathsSnapshot();
+        else selected = _managedDetailsListView.SelectedPaths.ToArray();
+        _selectionPathsHost = host;
+        _selectionPathsView = view;
+        return _selectionPaths = selected;
     }
 
     private async Task CalculateSelectedSizeAsync(
@@ -1711,46 +2104,74 @@ public sealed class PanelView : UserControl
             || host is null
             || !host.Visible
             || host.NetworkStatus is NetworkPathStatus.Checking
-                or NetworkPathStatus.Unavailable
-            || !host.TryGetFileViewBounds(out Rectangle fileViewBounds)
-            || fileViewBounds.Top <= 0)
+                or NetworkPathStatus.Unavailable)
+        {
+            _explorerCommandBand.Visible = false;
+            _explorerCommandBandHost = null;
+            return;
+        }
+
+        int dpi = Math.Max(96, host.DeviceDpi);
+        int bandHeight;
+        if (TryGetContentFileViewBounds(host, out Rectangle fileViewBounds)
+            && fileViewBounds.Top > 0)
+        {
+            bandHeight = fileViewBounds.Top;
+            _explorerCommandBandHost = host;
+            _explorerCommandBandHeight = bandHeight;
+            _explorerCommandBandDpi = dpi;
+        }
+        else if (ReferenceEquals(host, _explorerCommandBandHost))
+        {
+            // The Shell destroys/replaces its file view on navigation. Keep
+            // covering its light legacy toolbar until the new bounds arrive.
+            bandHeight = (int)Math.Round(_explorerCommandBandHeight
+                * (double)dpi / _explorerCommandBandDpi);
+        }
+        else
         {
             _explorerCommandBand.Visible = false;
             return;
         }
 
         Point hostLocation = _hostContainer.PointToClient(host.PointToScreen(Point.Empty));
-        int bandHeight = Math.Min(fileViewBounds.Top, host.ClientSize.Height);
-        _explorerCommandBand.ApplyDpi(host.DeviceDpi);
+        bandHeight = Math.Max(1, Math.Min(bandHeight, host.ClientSize.Height));
+        _explorerCommandBand.ApplyDpi(dpi, bandHeight);
         _explorerCommandBand.Bounds = new Rectangle(
             hostLocation.X,
             hostLocation.Y,
             Math.Max(1, host.ClientSize.Width),
             Math.Max(1, bandHeight));
         _explorerCommandBand.Visible = true;
-        _explorerCommandBand.BringToFront();
+        EnsureOverlayAboveHost(_explorerCommandBand, host);
     }
+
+    private bool ManagedDetailsEnabled => !_managedDetailsOverlaySuppressed && !_filterListView.Visible;
 
     private void PositionManagedDetailsView()
     {
+        _managedSelectionOwner?.SetManagedFileListActive(false);
+        _managedSelectionOwner = null;
         // Navigation-pane changes also alter which native controls are reachable.
         UpdateKeyboardTabStops();
         ExplorerHost? host = ActiveHost;
-        string path = host?.GetCurrentPath() ?? string.Empty;
-        bool isNetworkPath = ExplorerHost.IsNetworkPath(path);
-        if (_managedDetailsOverlaySuppressed
-            || _filterListView.Visible
-            || host is null
-            || (isNetworkPath
-                ? NetworkPathAvailability.IsUncServerRoot(path)
-                    || !_sortFoldersWithFilesByName
-                    || host.NetworkStatus != NetworkPathStatus.Available
-                    || !_managedDetailsListView.HasCompletedLoad(path)
-                : !Directory.Exists(path)
-                    || !_managedDetailsListView.HasCompletedLoad(path))
-            || !host.TryGetFileViewBounds(out Rectangle nativeBounds))
+        var presentation = _managedDetailsListView.NavigationPresentation;
+        if (!ReferenceEquals(host, _navigationFocusRestoration?.Host) || !ManagedDetailsEnabled)
+            CancelNavigationFocusRestoration();
+        if (host is null || !presentation.CanShowForHost(host, ManagedDetailsEnabled)
+            || !TryGetContentFileViewBounds(host, out Rectangle nativeBounds))
         {
+            bool retainFocus = host is not null && ManagedDetailsEnabled
+                && _managedDetailsListView.ContainsFocus;
             _managedDetailsListView.Visible = false;
+            if (retainFocus)
+            {
+                CancelNavigationFocusRestoration();
+                _navigationFocusRestoration = new(this, host!);
+                _navigationFocusRestoration.Register();
+            }
+            UpdateInitialFileListPresentation();
+            _networkUnavailableOverlay.Visible = presentation.CompleteLayout(host, ManagedDetailsEnabled);
             return;
         }
 
@@ -1758,31 +2179,117 @@ public sealed class PanelView : UserControl
         Point overlayLocation = _hostContainer.PointToClient(screenLocation);
         _managedDetailsListView.Bounds = new Rectangle(overlayLocation, nativeBounds.Size);
         _managedDetailsListView.Visible = true;
-        _managedDetailsListView.BringToFront();
+        host.SetManagedFileListActive(true);
+        _managedSelectionOwner = host;
+        EnsureOverlayAboveHost(_managedDetailsListView, host);
+        _navigationFocusRestoration?.Restore();
+        CancelNavigationFocusRestoration();
+        UpdateInitialFileListPresentation();
+        _networkUnavailableOverlay.Visible = presentation.CompleteLayout(host, ManagedDetailsEnabled);
+    }
+
+    private static void EnsureOverlayAboveHost(Control overlay, ExplorerHost host)
+    {
+        // The list's scrollbar is a sibling above the list. Bringing the list
+        // to the front on every poll covers that surface, which then has to
+        // raise itself again. Only repair the order relative to the browser.
+        if (overlay.Parent is not { } parent || !ReferenceEquals(host.Parent, parent)) return;
+        int hostIndex = parent.Controls.GetChildIndex(host);
+        if (parent.Controls.GetChildIndex(overlay) > hostIndex)
+            parent.Controls.SetChildIndex(overlay, hostIndex);
+    }
+
+    private void UpdateInitialFileListPresentation()
+    {
+        if (!IsInitialLoading) return;
+        PositionInitialLoadingOverlay();
+        bool rowsVisible = _managedDetailsListView.Visible;
+        _initialLoadingOverlay.Visible = !rowsVisible;
+        if (!rowsVisible || _initialFileListPresented) return;
+        _initialFileListPresented = true;
+        InitialFileListPresented?.Invoke(this, EventArgs.Empty);
+    }
+
+    private bool TryGetContentFileViewBounds(ExplorerHost host, out Rectangle bounds)
+    {
+        if (host.TryGetResponsiveFileViewBounds(out bounds))
+        {
+            _lastManagedFileViewBounds = bounds;
+            _lastManagedFileViewHost = host;
+            _lastManagedHostSize = host.ClientSize;
+            _lastManagedNavigationVisible = host.IsNavPaneVisible;
+            if (host.IsNavPaneVisible && bounds.Left > 0)
+                StartupContentLayout = ExplorerContentLayout.FromFileViewBounds(bounds, host.DeviceDpi);
+            return true;
+        }
+
+        if (_managedDetailsListView.HasNavigationPresentation(host.GetCurrentPathForPolling())
+            && ReferenceEquals(host, _lastManagedFileViewHost) && host.ClientSize == _lastManagedHostSize
+            && host.IsNavPaneVisible == _lastManagedNavigationVisible)
+        {
+            bounds = _lastManagedFileViewBounds;
+            return bounds.Width > 0 && bounds.Height > 0;
+        }
+
+        if (!IsInitialLoading || ExplorerHost.IsNetworkPath(host.GetCurrentPathForPolling()))
+            return false;
+
+        bounds = StartupContentLayout.GetFileViewBounds(
+            host.ClientSize, host.DeviceDpi, host.IsNavPaneVisible);
+        return bounds.Width > 0 && bounds.Height > 0;
+    }
+
+    private void PositionInitialLoadingOverlay()
+    {
+        // Neither the prepared rows nor the loading message should cover the
+        // navigation tree while Windows is still creating/populating it.
+        if (IsInitialLoading && ActiveHost is { Visible: true } host
+            && TryGetContentFileViewBounds(host, out Rectangle bounds))
+        {
+            _initialLoadingOverlay.Bounds = new Rectangle(
+                PointToClient(host.PointToScreen(bounds.Location)), bounds.Size);
+        }
+        else
+        {
+            _initialLoadingOverlay.Bounds = _content.Bounds;
+        }
     }
 
     private void RefreshManagedDetailsView(bool force = false)
     {
+        if (IsBrowsingArchive) return;
         if (ActiveHost is not { } host) return;
 
         string path = host.GetCurrentPath();
         bool isNetworkPath = ExplorerHost.IsNetworkPath(path);
         // A server root lists shares through the native Shell view. The managed
         // file list enumerates filesystem directories and cannot represent it.
+        // All filesystem Details views use the same row metrics and per-tab
+        // Compact setting, independently of the folders-first sorting choice.
         if (isNetworkPath && (NetworkPathAvailability.IsUncServerRoot(path)
-            || !_sortFoldersWithFilesByName
             || host.NetworkStatus != NetworkPathStatus.Available
             || _managedDetailsOverlaySuppressed))
         {
+            ++_networkManagedColumnsGeneration;
             _managedDetailsPath = string.Empty;
             _managedDetailsListView.Visible = false;
             _managedDetailsListView.CancelDirectoryLoad();
             return;
         }
-        if (!isNetworkPath && !Directory.Exists(path))
+        if (!isNetworkPath && !Path.IsPathFullyQualified(path))
         {
+            ++_networkManagedColumnsGeneration;
             _managedDetailsPath = string.Empty;
+            _managedDetailsListView.Visible = false;
+            _managedDetailsListView.CancelDirectoryLoad();
             return;
+        }
+
+        if (_pendingParentNavigationSelection is { } selection
+            && ExplorerHost.PathsReferToSameFolder(selection.FolderPath, path))
+        {
+            _pendingParentNavigationSelection = null;
+            _managedDetailsListView.SelectAfterNavigation(selection.FolderPath, selection.ItemPath);
         }
 
         if (!force && string.Equals(path, _managedDetailsPath, StringComparison.OrdinalIgnoreCase))
@@ -1791,6 +2298,12 @@ public sealed class PanelView : UserControl
         _managedDetailsPath = path;
         if (isNetworkPath)
         {
+            if (_usingNetworkManagedColumns && ReferenceEquals(host, _networkManagedHost)
+                && string.Equals(path, _networkManagedPath, StringComparison.OrdinalIgnoreCase))
+            {
+                _managedDetailsListView.Reload(host.HiddenItemsVisible);
+                return;
+            }
             _ = ShowNetworkManagedDetailsAsync(host, path);
             return;
         }
@@ -1830,10 +2343,32 @@ public sealed class PanelView : UserControl
             }
         }
 
-        if (generation != _networkManagedColumnsGeneration
-            || IsDisposed
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired)
+        {
+            try
+            {
+                BeginInvoke((MethodInvoker)(() => ApplyNetworkManagedDetails(
+                    host, path, generation, nativeColumns, nativeSort)));
+            }
+            catch (InvalidOperationException ex)
+            {
+                AppLog.Debug(ex, nameof(ShowNetworkManagedDetailsAsync),
+                    "The pane closed while its network columns were loading.");
+            }
+            return;
+        }
+        ApplyNetworkManagedDetails(host, path, generation, nativeColumns, nativeSort);
+    }
+
+    private void ApplyNetworkManagedDetails(ExplorerHost host, string path,
+        int generation, IReadOnlyList<ExplorerShellColumn> nativeColumns,
+        NativeMethods.SORTCOLUMN? nativeSort)
+    {
+        if (IsDisposed || Disposing
+            || generation != _networkManagedColumnsGeneration
             || !ReferenceEquals(host, ActiveHost)
-            || !_sortFoldersWithFilesByName
+            || _managedDetailsOverlaySuppressed
             || host.NetworkStatus != NetworkPathStatus.Available
             || !string.Equals(path, host.GetCurrentPath(),
                 StringComparison.OrdinalIgnoreCase))
@@ -1859,6 +2394,8 @@ public sealed class PanelView : UserControl
                         GetManagedColumnId(nativeColumns[sortIndex]), sort.direction >= 0);
             }
         }
+        _networkManagedHost = host;
+        _networkManagedPath = path;
         _managedDetailsListView.ShowDirectory(path, host.HiddenItemsVisible);
     }
 
@@ -1870,6 +2407,7 @@ public sealed class PanelView : UserControl
 
     private void FocusActiveFileView()
     {
+        if (ActiveArchive is { } archive) { archive.FocusList(); return; }
         if (ActiveHost?.NetworkStatus is NetworkPathStatus.Checking
             or NetworkPathStatus.Unavailable)
         {
@@ -1885,6 +2423,7 @@ public sealed class PanelView : UserControl
     internal void FocusPaneContent()
     {
         if (!Visible || !Enabled) return;
+        if (ActiveArchive is { } archive) { archive.FocusList(); return; }
         if (IsInitialLoading || ActiveHost is null)
             _commandBar.Select();
         else if (_filterListView.Visible)
@@ -1899,6 +2438,13 @@ public sealed class PanelView : UserControl
 
     private void OpenActiveSelection()
     {
+        if (ActiveArchive is { } archive) { archive.OpenSelection(); return; }
+        if (ActiveHost?.GetNavigationCommandSelectionSnapshot() is { } navigation)
+        {
+            if (navigation.Paths.FirstOrDefault() is { } path)
+                NavigateTo(path);
+            return;
+        }
         if (_filterListView.Visible || IsManagedDetailsViewActive)
         {
             string[] selectedPaths = ActiveHost is { } host
@@ -1912,26 +2458,6 @@ public sealed class PanelView : UserControl
         }
 
         FocusActiveFileView();
-    }
-
-    // Recalculates every hardcoded pixel in the filter bar and list from logical
-    // units to device units for the current DPI.  Called once after handle creation
-    // and again whenever the parent window moves to a different-DPI monitor.
-    private void ScaleFilterControls()
-    {
-        // Bar height: textbox natural height + equal padding above and below.
-        int textH = _filterTextBox.PreferredHeight;
-        int barH  = textH + LogicalToDeviceUnits(10);
-        int vpad  = (barH - textH) / 2;
-        _filterBar.Height   = barH;
-        _filterBar.Padding  = new Padding(0, vpad, 0, vpad);
-
-        _filterPrefix.Width   = LogicalToDeviceUnits(82);
-        _filterPrefix.Padding = new Padding(LogicalToDeviceUnits(6), 0, 0, 0);
-        _clearBtn.Width       = LogicalToDeviceUnits(28);
-        _initialLoadingProgress.Height = LogicalToDeviceUnits(4);
-
-        SyncFilterColumnWidths();
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -1962,6 +2488,7 @@ public sealed class PanelView : UserControl
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
         base.OnDpiChangedAfterParent(e);
+        Padding = GetFocusBorderPadding();
         ScaleFilterControls();
         UpdateFilterIconSize();
         _explorerCommandBand.ApplyDpi(DeviceDpi);
@@ -1985,6 +2512,9 @@ public sealed class PanelView : UserControl
 
     private void OnFilterCharInput(object? sender, char c)
     {
+        // Early rows can be read and selected while the Shell is starting, but
+        // filter placement still depends on its final file-view bounds.
+        if (IsInitialLoading) return;
         // First printable char from ExplorerHost's key interceptor while the file list
         // has focus. Pre-populate the TextBox, then hand focus to it so the user can
         // keep typing naturally without further interception.
@@ -2057,6 +2587,7 @@ public sealed class PanelView : UserControl
 
     private void OnFilterListKeyDown(object? sender, KeyEventArgs e)
     {
+        UseFileListCommandSelection();
         if (TryDeleteFilteredSelection(e))
         {
             e.SuppressKeyPress = true;
@@ -2145,6 +2676,13 @@ public sealed class PanelView : UserControl
     private void OnFilterDragDrop(object? sender, DragEventArgs e)
     {
         _filterDragFeedbackWindow.HideFeedback();
+        if (ArchiveDragData.Read(e.Data) is { } selection && ActiveHost is { } host)
+        {
+            string folder = GetFilterDropDestination(_filterListView.PointToClient(new Point(e.X, e.Y)), host.GetCurrentPath());
+            e.Effect = ArchiveDragData.ChooseEffect(e.AllowedEffect, e.KeyState, folder);
+            if (e.Effect != DragDropEffects.None) OnArchiveDropRequested(this, new(selection, folder));
+            return;
+        }
         if (!TryResolveFilterDrop(e, out string[] paths,
                 out string destination, out DragDropEffects effect))
         {
@@ -2166,6 +2704,12 @@ public sealed class PanelView : UserControl
         paths = [];
         destination = string.Empty;
         effect = DragDropEffects.None;
+        if (_filterListView.Visible && ActiveHost is { } archiveHost && ArchiveDragData.Read(e.Data) is not null)
+        {
+            destination = GetFilterDropDestination(_filterListView.PointToClient(new Point(e.X, e.Y)), archiveHost.GetCurrentPath());
+            effect = ArchiveDragData.ChooseEffect(e.AllowedEffect, e.KeyState, destination);
+            return effect != DragDropEffects.None;
+        }
         if (!_filterListView.Visible || ActiveHost is not { } host
             || e.Data?.GetData(DataFormats.FileDrop) is not string[] sourcePaths
             || sourcePaths.Length == 0)
@@ -2223,6 +2767,7 @@ public sealed class PanelView : UserControl
             host?.SelectItemPath(path);
         ClearFilter();
 
+        if (!isDirectory && TryOpenArchive(path)) return;
         if (isDirectory)
             host?.NavigateTo(path);
         else if (File.Exists(path))
@@ -2238,6 +2783,7 @@ public sealed class PanelView : UserControl
 
     private void OnFilterListMouseDown(object? sender, MouseEventArgs e)
     {
+        UseFileListCommandSelection();
         FocusReceived?.Invoke(this, EventArgs.Empty);
         if (e.Button != MouseButtons.Right) return;
         var hit = _filterListView.HitTest(e.Location);
@@ -2278,29 +2824,8 @@ public sealed class PanelView : UserControl
             e.Bounds.Right, e.Bounds.Bottom - 1);
         var textBounds = Rectangle.Inflate(e.Bounds, -LogicalToDeviceUnits(6), 0);
         if (e.ColumnIndex == _filterSortColumn)
-        {
-            int glyphWidth = LogicalToDeviceUnits(8);
-            int glyphHeight = LogicalToDeviceUnits(5);
-            int centerX = e.Bounds.Right - LogicalToDeviceUnits(8) - glyphWidth / 2;
-            int centerY = e.Bounds.Top + e.Bounds.Height / 2;
-            Point[] points = _filterSortAscending
-                ?
-                [
-                    new(centerX, centerY - glyphHeight / 2),
-                    new(centerX - glyphWidth / 2, centerY + glyphHeight / 2),
-                    new(centerX + glyphWidth / 2, centerY + glyphHeight / 2),
-                ]
-                :
-                [
-                    new(centerX - glyphWidth / 2, centerY - glyphHeight / 2),
-                    new(centerX + glyphWidth / 2, centerY - glyphHeight / 2),
-                    new(centerX, centerY + glyphHeight / 2),
-                ];
-            using var glyphBrush = new SolidBrush(ThemeManager.MutedText);
-            e.Graphics.FillPolygon(glyphBrush, points);
-            textBounds.Width = Math.Max(1,
-                textBounds.Width - glyphWidth - LogicalToDeviceUnits(6));
-        }
+            textBounds = ListViewSortIndicator.Draw(e.Graphics, e.Bounds,
+                textBounds, _filterListView.DeviceDpi, _filterSortAscending);
 
         TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? string.Empty, _filterListView.Font,
             textBounds, ThemeManager.Text,
@@ -2321,7 +2846,16 @@ public sealed class PanelView : UserControl
 
     private void ResortFilterItemsPreservingSelection()
     {
+        if (_filterItems.Count >= ManagedDetailsListView.AsyncPopulateThreshold)
+        {
+            _ = ResortFilterItemsAsync();
+            return;
+        }
+        PublishResortedFilterItems(SortFilterItems(_filterItems));
+    }
 
+    private void PublishResortedFilterItems(IReadOnlyList<FilterItemData> sorted)
+    {
         var selectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (int index in _filterListView.SelectedIndices)
         {
@@ -2330,8 +2864,9 @@ public sealed class PanelView : UserControl
         }
         string? focusedPath = GetFilterPathAt(_filterListView.FocusedItem?.Index ?? -1);
 
-        SetFilterItems(_filterItems);
+        BindFilterItems(sorted);
 
+        if (selectedPaths.Count == 0 && focusedPath is null) return;
         for (int index = 0; index < _filterItems.Count; index++)
         {
             string path = _filterItems[index].FullPath;
@@ -2359,7 +2894,7 @@ public sealed class PanelView : UserControl
 
         Color background = GetFilterItemBackColor(item);
         Color text = item.Selected && _hasFocusIndicator
-            ? Color.White
+            ? ThemeManager.ActiveSelectionText
             : item.Selected ? ThemeManager.InactiveSelectionText
                 : ThemeManager.FileItemText(item.Index >= 0 && item.Index < _filterItems.Count
                     ? _filterItems[item.Index].Attributes : FileAttributes.Normal);
@@ -2386,6 +2921,10 @@ public sealed class PanelView : UserControl
 
         ListViewColumnSeparator.Draw(_filterListView, e.Graphics, e.Bounds);
 
+        // Windows can repaint a cell without requesting DrawItem again.
+        if (e.Header?.DisplayIndex == _filterListView.Columns.Count - 1)
+            ListViewRowBackground.DrawTrailingArea(_filterListView, e.Graphics, e.Bounds, background);
+
         if (item.Selected && item.Focused)
         {
             var focusBounds = new Rectangle(1, e.Bounds.Top,
@@ -2407,7 +2946,7 @@ public sealed class PanelView : UserControl
 
         if (selectedPath is null) return;
         ActiveHost?.SelectItemPath(selectedPath);
-        OpenWithQuickLook(selectedPath);
+        OnFilePreviewRequested(this, selectedPath);
     }
 
     private string? GetSelectedFilterPath()
@@ -2416,147 +2955,6 @@ public sealed class PanelView : UserControl
             return GetFilterPathAt(_filterListView.SelectedIndices[0]);
 
         return GetFilterPathAt(_filterListView.FocusedItem?.Index ?? -1);
-    }
-
-    private void BeginFilterRename()
-    {
-        if (!_filterListView.Visible || _filterRenameEditor is not null) return;
-
-        int focusedIndex = _filterListView.FocusedItem?.Index ?? -1;
-        int index = focusedIndex >= 0
-            && _filterListView.Items[focusedIndex].Selected
-                ? focusedIndex
-                : _filterListView.SelectedIndices.Count > 0
-                    ? _filterListView.SelectedIndices[0]
-                    : -1;
-        if (index < 0 || index >= _filterItems.Count) return;
-
-        FilterItemData item = _filterItems[index];
-        _filterListView.Items[index].EnsureVisible();
-        int nameColumn = Enumerable.Range(0, _filterColumns.Count)
-            .FirstOrDefault(column => _filterColumns[column].Id == "Name", -1);
-        if (nameColumn < 0) return;
-        Rectangle row = ListViewColumnOrder.GetColumnBounds(_filterListView,
-            nameColumn, index);
-        int horizontalScroll = row.Left < 0
-            ? row.Left
-            : row.Right > _filterListView.ClientSize.Width
-                ? Math.Min(row.Left, row.Right - _filterListView.ClientSize.Width)
-                : 0;
-        if (horizontalScroll != 0)
-        {
-            NativeMethods.SendMessageI(_filterListView.Handle, NativeMethods.LVM_SCROLL,
-                new IntPtr(horizontalScroll), IntPtr.Zero);
-            row = ListViewColumnOrder.GetColumnBounds(_filterListView, nameColumn, index);
-        }
-        int inset = LogicalToDeviceUnits(6);
-        int left = row.Left + inset + _filterIcons.ImageSize.Width
-            + LogicalToDeviceUnits(4);
-        int width = Math.Max(LogicalToDeviceUnits(48),
-            Math.Min(row.Right, _filterListView.ClientSize.Width) - left - inset);
-        var editor = new TextBox
-        {
-            Text = item.Name,
-            Font = _filterListView.Font,
-            BackColor = ThemeManager.Window,
-            ForeColor = ThemeManager.Text,
-            BorderStyle = BorderStyle.FixedSingle,
-            Bounds = new Rectangle(left,
-                row.Top + Math.Max(0,
-                    (row.Height - _filterListView.Font.Height - inset) / 2),
-                width, Math.Max(_filterListView.Font.Height + inset, row.Height)),
-        };
-        _filterRenameEditor = editor;
-        _filterRenamePath = item.FullPath;
-        _filterRenameIsDirectory = item.IsDirectory;
-        editor.KeyDown += OnFilterRenameEditorKeyDown;
-        editor.LostFocus += OnFilterRenameEditorLostFocus;
-        _filterListView.Controls.Add(editor);
-        editor.BringToFront();
-        editor.Focus();
-        editor.Select(0, ManagedDetailsListView.GetInitialRenameSelectionLength(
-            item.Name, item.IsDirectory, fileExtensionsVisible: true));
-    }
-
-    private async void OnFilterRenameEditorKeyDown(object? sender, KeyEventArgs e)
-    {
-        if (e.KeyCode is not (Keys.Enter or Keys.Escape)) return;
-        e.SuppressKeyPress = true;
-        await FinishFilterRenameAsync(commit: e.KeyCode == Keys.Enter,
-            restoreFocus: true);
-    }
-
-    private async void OnFilterRenameEditorLostFocus(object? sender, EventArgs e) =>
-        await FinishFilterRenameAsync(commit: true, restoreFocus: false);
-
-    private void CancelFilterRename()
-    {
-        if (_filterRenameEditor is not { } editor) return;
-        editor.KeyDown -= OnFilterRenameEditorKeyDown;
-        editor.LostFocus -= OnFilterRenameEditorLostFocus;
-        _filterRenameEditor = null;
-        _filterRenamePath = null;
-        _filterRenameIsDirectory = false;
-        editor.Dispose();
-    }
-
-    private async Task FinishFilterRenameAsync(bool commit, bool restoreFocus)
-    {
-        if (_filterRenameEditor is not { } editor
-            || _filterRenamePath is not { } sourcePath) return;
-
-        string editedName = editor.Text;
-        bool isDirectory = _filterRenameIsDirectory;
-        CancelFilterRename();
-        if (restoreFocus && _filterListView.Visible)
-            _filterListView.Focus();
-        if (!commit) return;
-
-        await RenameFilteredItemAsync(sourcePath, editedName, isDirectory);
-    }
-
-    private async Task RenameFilteredItemAsync(
-        string sourcePath, string editedName, bool isDirectory)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
-        ArgumentNullException.ThrowIfNull(editedName);
-        try
-        {
-            if (string.IsNullOrWhiteSpace(editedName)
-                || editedName is "." or ".."
-                || editedName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-                throw new ArgumentException("Enter a valid file or folder name.",
-                    nameof(editedName));
-
-            string? folder = Path.GetDirectoryName(sourcePath);
-            if (string.IsNullOrWhiteSpace(folder)) return;
-            string destination = Path.Combine(folder, editedName);
-            if (string.Equals(sourcePath, destination, StringComparison.Ordinal))
-                return;
-
-            await Task.Run(() =>
-            {
-                if (isDirectory)
-                    Directory.Move(sourcePath, destination);
-                else
-                    File.Move(sourcePath, destination);
-            });
-
-            DirectorySnapshotCache.Invalidate(folder);
-            if (IsDisposed || Disposing || !_filterListView.Visible
-                || !string.Equals(ActiveHost?.GetCurrentPath(), folder,
-                    StringComparison.OrdinalIgnoreCase))
-                return;
-
-            ClearFilter(restoreFocus: _hasFocusIndicator);
-        }
-        catch (Exception ex) when (ex is ArgumentException or IOException
-            or UnauthorizedAccessException or NotSupportedException
-            or System.Security.SecurityException)
-        {
-            AppLog.Warn(ex, nameof(RenameFilteredItemAsync),
-                $"Could not rename \"{Path.GetFileName(sourcePath)}\".");
-        }
     }
 
     private string? GetSelectedPathForPreview()
@@ -2597,6 +2995,7 @@ public sealed class PanelView : UserControl
             return;
 
         _filterListView.RedrawItems(itemIndex, itemIndex, invalidateOnly: true);
+        ListViewRowBackground.InvalidateRows(_filterListView, itemIndex, itemIndex);
     }
 
     internal void ShowSearchResultContextMenu(IReadOnlyList<string> paths, Control control,
@@ -2637,12 +3036,16 @@ public sealed class PanelView : UserControl
                     if (selectedPaths.Length == 1)
                         AddCreateShortcutMenuCommand(menu);
                     if (!externalSelection) AddOppositePaneMenuCommands(menu);
+                    ArchiveCompressionMenu.AddTo(menu);
                     EnsureCopyAsPathShortcutLabels(menu);
                     ShellContextMenu.OrderCommonFileCommands(menu);
                     PopulateFolderMenuIcons(menu, shellMenuIcons);
                 },
                 executeCustomCommand: commandId =>
                 {
+                    if (ArchiveCompressionMenu.TryResolve((uint)commandId, out ArchiveCreationFormat format, out bool additionalOptions))
+                        return RequestCreateArchive(selectedPaths, format, additionalOptions,
+                            externalSelection || navigationContext ? null : activeHost?.GetCurrentPath());
                     return (uint)commandId switch
                     {
                         QuickAccessMenuCommandId when pinnablePath is not null =>
@@ -2659,7 +3062,9 @@ public sealed class PanelView : UserControl
                     };
                 },
                 executeCanonicalCommand: canonicalVerb =>
-                    (canonicalVerb.Equals("delete",
+                    TryRequestArchiveExtraction(canonicalVerb, selectedPaths)
+                    || TryCopyContextMenuPaths(canonicalVerb, selectedPaths)
+                    || (canonicalVerb.Equals("delete",
                             StringComparison.OrdinalIgnoreCase)
                         && ExecuteFileContextCommand(ShellContextCommand.Delete,
                             selectedPaths, allowInlineRename, renameAction,
@@ -2681,6 +3086,19 @@ public sealed class PanelView : UserControl
                 queryFlags: NativeMethods.CMF_EXPLORE,
                 workingDirectory: FileLaunch.GetWorkingDirectory(selectedPaths[0]));
         }, allowMultipleParents: externalSelection);
+    }
+
+    internal static bool TryCopyContextMenuPaths(string canonicalVerb,
+        IReadOnlyList<string> paths)
+    {
+        ArgumentNullException.ThrowIfNull(canonicalVerb);
+        ArgumentNullException.ThrowIfNull(paths);
+        if (!canonicalVerb.Equals("copyaspath", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (paths.Count > 0)
+            Clipboard.SetText(string.Join(Environment.NewLine, paths));
+        return true;
     }
 
     internal static bool AddOppositePaneMenuCommands(IntPtr menu)
@@ -3062,6 +3480,7 @@ public sealed class PanelView : UserControl
             "copy as path" => CompactMenuGlyph.CopyPath,
             "create shortcut" => CompactMenuGlyph.CreateShortcut,
             "properties" => CompactMenuGlyph.Properties,
+            "compress to" => CompactMenuGlyph.Archive,
             _ => default,
         };
         return normalized is "give access to"
@@ -3077,11 +3496,22 @@ public sealed class PanelView : UserControl
             or "move to opposite pane"
             or "copy as path"
             or "create shortcut"
+            or "compress to"
             or "properties";
     }
 
     private void OpenFileContextPaths(IReadOnlyList<string> paths)
     {
+        if (paths.Count == 1 && IsInitialLoading
+            && (Directory.Exists(paths[0])
+                || (_browseArchives && ArchiveCatalog.IsSupported(paths[0]))))
+        {
+            // Rows may be usable before the serialized browser startup finishes.
+            // Keep folder/archive activation queued so it cannot bypass that startup.
+            NavigateTo(paths[0]);
+            return;
+        }
+        if (paths.Count == 1 && TryOpenArchive(paths[0])) return;
         if (paths.Count == 1 && Directory.Exists(paths[0]))
         {
             ActiveHost?.NavigateTo(paths[0]);
@@ -3697,39 +4127,83 @@ public sealed class PanelView : UserControl
     private void OnManagedDetailsRenameRequested(object? sender, ManagedRenameEventArgs e)
     {
         if (string.Equals(Path.GetFileName(e.Path), e.NewName, StringComparison.Ordinal)) return;
+        e.Completion = RenameManagedItemAsync(e, ActiveHost);
+    }
 
+    private async Task RenameManagedItemAsync(ManagedRenameEventArgs rename, ExplorerHost? origin)
+    {
+        RenameResult result = await _fileRenameService.RenameAsync(rename.Path, rename.NewName, _renameLifetime.Token);
+        rename.RenamedPath = result.RenamedPath;
+        rename.StopSequence = result.MergeStarted;
+        if (!result.MergeStarted || IsDisposed || Disposing) return;
+        void SelectMergedFolder()
+        {
+            string? parent = Path.GetDirectoryName(rename.Path);
+            if (!ReferenceEquals(origin, ActiveHost) || parent is null
+                || !ExplorerHost.PathsReferToSameFolder(parent, ActiveHost?.GetCurrentPath())) return;
+            _managedDetailsListView.SelectAfterNavigation(parent, Path.Combine(parent, rename.NewName));
+        }
+        if (InvokeRequired) Invoke(new Action(SelectMergedFolder));
+        else SelectMergedFolder();
+    }
+
+    private async void OnFilePreviewRequested(object? sender, string path)
+    {
         try
         {
-            string? folder = Path.GetDirectoryName(e.Path);
-            if (string.IsNullOrEmpty(folder)) return;
-            string destination = Path.Combine(folder, e.NewName);
-            if (Directory.Exists(e.Path))
-                Directory.Move(e.Path, destination);
-            else if (File.Exists(e.Path))
-                File.Move(e.Path, destination);
-            else
-                return;
-            e.RenamedPath = destination;
+            if (ExplorerHost.FileViewer == FileViewerMode.Disabled || string.IsNullOrWhiteSpace(path)) return;
+            QuickLookFailure? failure = await _filePreviewController.ToggleAsync(this, ExplorerHost.FileViewer, path);
+            if (!IsDisposed && failure is { } unavailable) ShowQuickLookUnavailable(unavailable);
         }
         catch (Exception ex)
         {
-            AppLog.Warn(ex, nameof(OnManagedDetailsRenameRequested),
-                $"Could not rename \"{Path.GetFileName(e.Path)}\".");
+            AppLog.Warn(ex, nameof(OnFilePreviewRequested), "Could not preview the selected file.");
         }
     }
 
-    private void OnManagedDetailsQuickLookRequested(object? sender, string path)
+    private bool TryExecuteNavigationCommand(CommandBar.Cmd command, ExplorerHost? host)
     {
-        OpenWithQuickLook(path);
-    }
+        if (host?.GetNavigationCommandSelectionSnapshot() is not { } selection
+            || command is not (CommandBar.Cmd.Cut or CommandBar.Cmd.Copy
+                or CommandBar.Cmd.CopyPaths or CommandBar.Cmd.Paste
+                or CommandBar.Cmd.Rename or CommandBar.Cmd.Delete or CommandBar.Cmd.Properties))
+            return false;
 
-    private void OpenWithQuickLook(string path)
-    {
-        if (!ExplorerHost.QuickLookEnabled || string.IsNullOrWhiteSpace(path)) return;
+        string destination = selection.Paths.FirstOrDefault() ?? string.Empty;
+        var state = new PaneCommandState(
+            host.NetworkStatus is not (NetworkPathStatus.Checking or NetworkPathStatus.Unavailable),
+            true, PaneCommandState.IsFileSystemLocation(destination), false,
+            selection, FileClipboard.ContainsFiles);
+        // An unsupported tree item must not fall through to a stale file-list
+        // selection, particularly for Delete and Rename.
+        if (!state.IsEnabled(command)) return true;
 
-        QuickLookFailure? failure = ExplorerHost.InvokeQuickLook(path);
-        if (failure is { } unavailable)
-            ShowQuickLookUnavailable(unavailable);
+        switch (command)
+        {
+            case CommandBar.Cmd.Cut:
+            case CommandBar.Cmd.Copy:
+                CopyManagedPathsToClipboard(selection.Paths, cut: command == CommandBar.Cmd.Cut);
+                break;
+            case CommandBar.Cmd.CopyPaths:
+                Clipboard.SetText(string.Join(Environment.NewLine, selection.Paths));
+                break;
+            case CommandBar.Cmd.Paste:
+                host.PasteIntoFolder(destination);
+                ClipboardCutState.Clear();
+                ScheduleManagedDetailsRefresh();
+                break;
+            case CommandBar.Cmd.Rename:
+                host.BeginNavigationRename(destination);
+                break;
+            case CommandBar.Cmd.Delete:
+                host.DeleteNavigationFolder(destination, ModifierKeys.HasFlag(Keys.Shift));
+                break;
+            case CommandBar.Cmd.Properties:
+                ShowPathProperties(selection.Paths);
+                break;
+        }
+        RefreshCommandAvailability();
+        return true;
     }
 
     private bool TryExecuteManagedDetailsCommand(CommandBar.Cmd cmd, ExplorerHost? host)
@@ -3820,16 +4294,22 @@ public sealed class PanelView : UserControl
 
     private async void OnFilterDebounce(object? sender, EventArgs e)
     {
-        _filterDebounce.Stop();
-        await PopulateFilterListAsync(_filterText);
+        try
+        {
+            _filterDebounce.Stop();
+            await PopulateFilterListAsync(_filterText);
+        }
+        catch (Exception ex) { AppLog.Warn(ex, nameof(OnFilterDebounce)); }
     }
 
     private void ClearFilter(bool restoreFocus = true)
     {
+        ResetFilteredMergeTracking();
         CancelFilterRename();
         _filterDebounce.Stop();
         _filterCancellation?.Cancel();
         _filterText = "";
+        ForgetPreparedFilter();
 
         _filterTextBox.TextChanged -= OnFilterTextBoxChanged;
         _filterTextBox.Text = "";
@@ -3849,15 +4329,31 @@ public sealed class PanelView : UserControl
             FocusActiveFileView();
     }
 
-    internal void OnFileOperationFinished(FileOperationRequest request)
+    internal void OnFileOperationFinished(FileOperationRequest request, FileOperationState state)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (IsDisposed || Disposing || !_filterListView.Visible
-            || ActiveHost is not { } host)
+        ArgumentNullException.ThrowIfNull(state);
+        if (IsDisposed || Disposing || ActiveHost is not { } host)
             return;
 
-        if (ShouldClearFilterAfterOperation(request, host.GetCurrentPath()))
+        string folder = host.GetCurrentPath();
+        if (_filterListView.Visible && request.MergeSourceDirectory is { } mergeSource
+            && ExplorerHost.PathsReferToSameFolder(Path.GetDirectoryName(mergeSource), folder))
+        {
+            _filterMergingFolders[mergeSource] = request.Destination ?? string.Empty;
+            _finishedFilterMerges.Add(mergeSource);
+            DirectorySnapshotCache.Invalidate(folder);
+            host.ScheduleItemCountRefresh();
+            ScheduleFilteredMergeRefresh();
+            return;
+        }
+        if (_filterListView.Visible
+            && (state.Status == FileOperationStatus.Completed || state.CompletedItems > 0)
+            && ShouldClearFilterAfterOperation(request, folder))
             ClearFilter(restoreFocus: _hasFocusIndicator);
+
+        if (FileOperationRefreshPolicy.ShouldRefreshFolder(request, folder))
+            RefreshCurrentFolder();
     }
 
     internal static bool ShouldClearFilterAfterOperation(
@@ -3870,7 +4366,10 @@ public sealed class PanelView : UserControl
             return false;
 
         string folder = Path.TrimEndingDirectorySeparator(currentFolder);
-        return request.Sources.Any(path =>
+        return request.MergeSourceDirectory is { } mergeSource
+            && string.Equals(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(mergeSource)),
+                folder, StringComparison.OrdinalIgnoreCase)
+            || request.Sources.Any(path =>
             !string.IsNullOrWhiteSpace(path)
             && string.Equals(
                 Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)),
@@ -4014,12 +4513,9 @@ public sealed class PanelView : UserControl
         bool cancelPendingFilter = true)
     {
         ArgumentNullException.ThrowIfNull(columns);
-        bool sameColumns = _filterColumns.Count == columns.Count
-            && !_filterColumns.Where((column, index) =>
-                column.Id != columns[index].Id).Any();
+        bool sameColumns = _filterColumns.SequenceEqual(columns);
         if (sameColumns)
         {
-            _filterColumns = columns;
             SyncFilterColumnWidths();
             SyncFilterColumnOrder();
             return;
@@ -4055,7 +4551,6 @@ public sealed class PanelView : UserControl
     {
         if (_fitColumnContents == enabled) return;
         _fitColumnContents = enabled;
-        _managedDetailsListView.SetFitColumnContents(enabled);
         if (_filterListView.Visible && enabled)
             FitFilterColumnContents();
         else if (!enabled)
@@ -4090,6 +4585,8 @@ public sealed class PanelView : UserControl
 
     private void RestartFilterDebounce()
     {
+        _filterCancellation?.Cancel();
+        _filterSortGeneration++;
         _filterDebounce.Stop();
         _filterDebounce.Start();
     }
@@ -4097,47 +4594,126 @@ public sealed class PanelView : UserControl
     private async Task PopulateFilterListAsync(string filterText)
     {
         var host = ActiveHost;
-        if (host == null) return;
+        if (host is null || !_filterListView.Visible || filterText != _filterText) return;
         string folder = host.GetCurrentPath();
 
         _filterCancellation?.Cancel();
-        _filterCancellation?.Dispose();
         var cancellation = new CancellationTokenSource();
         _filterCancellation = cancellation;
+        CancellationToken cancellationToken = cancellation.Token;
+        int requestId = ++_filterLoadSequence;
+        int publishedCount = -1;
+        TraceFilterLoad(requestId, folder, filterText, "started");
+        bool loadNativeColumns = _filterUsesNativeColumns && !_nativeFilterColumnsLoaded;
+        int dpi = host.DeviceDpi;
+        bool showHiddenItems = host.HiddenItemsVisible;
+        IReadOnlyList<ManagedDetailsListView.ColumnDefinition> columns = _filterColumns;
 
-        List<FilterItemData> items;
+        // The Shell and rename dialogs can run nested message loops. Do not
+        // capture their synchronization context: use the live panel handle for
+        // every later read or update of view state, including the sort state.
+        bool IsCurrentRequest() => !cancellation.IsCancellationRequested
+            && ReferenceEquals(cancellation, _filterCancellation)
+            && !IsDisposed && !Disposing && _filterListView.Visible
+            && host == ActiveHost && showHiddenItems == host.HiddenItemsVisible
+            && string.Equals(folder, host.GetCurrentPath(), StringComparison.OrdinalIgnoreCase)
+            && filterText == _filterText;
+
         try
         {
-            if (_filterUsesNativeColumns && !_nativeFilterColumnsLoaded)
+            if (loadNativeColumns)
             {
                 IReadOnlyList<ExplorerShellColumn> nativeColumns =
-                    await host.GetVisibleShellColumnsAsync(cancellation.Token);
-                if (cancellation.IsCancellationRequested || IsDisposed
-                    || host != ActiveHost
-                    || !string.Equals(filterText, _filterText,
-                        StringComparison.Ordinal))
-                    return;
-
-                if (nativeColumns.Count > 0)
-                    ApplyFilterColumns(MapNativeFilterColumns(
-                        nativeColumns, host.DeviceDpi), cancelPendingFilter: false);
-                else
-                    AppLog.Warn(null, nameof(PopulateFilterListAsync),
-                        "The native file view did not provide its visible columns.");
-                _nativeFilterColumnsLoaded = true;
+                    await host.GetVisibleShellColumnsAsync(cancellationToken).ConfigureAwait(false);
+                bool loaded = false;
+                await RunFilterUiAsync(() =>
+                {
+                    if (!IsCurrentRequest()) return;
+                    if (nativeColumns.Count > 0)
+                        ApplyFilterColumns(MapNativeFilterColumns(nativeColumns, dpi), cancelPendingFilter: false);
+                    else
+                        AppLog.Warn(null, nameof(PopulateFilterListAsync),
+                            "The native file view did not provide its visible columns.");
+                    _nativeFilterColumnsLoaded = true;
+                    columns = _filterColumns;
+                    loaded = true;
+                }).ConfigureAwait(false);
+                if (!loaded) return;
             }
 
-            IReadOnlyList<ManagedDetailsListView.ColumnDefinition> columns =
-                _filterColumns;
             DirectorySnapshot snapshot = await DirectorySnapshotCache.GetAsync(
-                folder, cancellation.Token);
-            items = await Task.Run(
-                () => BuildFilterItems(snapshot, filterText, columns,
-                    cancellation.Token),
-                cancellation.Token);
+                folder, cancellationToken).ConfigureAwait(false);
+            TraceFilterLoad(requestId, folder, filterText, "snapshot loaded", snapshot.Items.Count);
+            FilterSortState state = default;
+            IReadOnlyList<FilterItemData> previousItems = [];
+            IReadOnlyList<FilterItemData>? reusableItems = null;
+            bool alreadyOrdered = false;
+            bool prepared = false;
+            await RunFilterUiAsync(() =>
+            {
+                if (!IsCurrentRequest() || !ReferenceEquals(columns, _filterColumns)) return;
+                state = CaptureFilterSortState();
+                previousItems = _filterItems;
+                reusableItems = ReferenceEquals(snapshot, _preparedFilterSnapshot)
+                    && ReferenceEquals(columns, _preparedFilterColumns)
+                    && showHiddenItems == _preparedFilterShowHiddenItems
+                    && columns.All(static column => column.PropertyKey is null)
+                    && filterText.StartsWith(_preparedFilterText, StringComparison.OrdinalIgnoreCase)
+                        ? _preparedFilterItems : null;
+                alreadyOrdered = state.ColumnId == "Name"
+                    && (reusableItems is not null ? _preparedFilterSort == state
+                        : state.Ascending && state.FoldersFirst);
+                prepared = true;
+            }).ConfigureAwait(false);
+            if (!prepared) return;
+            IReadOnlyList<FilterItemData> items = await Task.Run(() =>
+            {
+                IReadOnlyList<FilterItemData> matches = reusableItems is null
+                    ? BuildFilterItems(snapshot, filterText, columns, cancellationToken, showHiddenItems)
+                    : reusableItems.Where(item => item.Name.Contains(filterText,
+                        StringComparison.OrdinalIgnoreCase)).ToArray();
+                cancellationToken.ThrowIfCancellationRequested();
+                // BuildFilterItems already produces ascending Name order with
+                // folders first; narrowing preserves the order of its source.
+                return alreadyOrdered ? matches
+                    : BuildSortedFilterItems(matches, previousItems, state, cancellationToken);
+            }, cancellationToken).ConfigureAwait(false);
 
-            if (!ReferenceEquals(columns, _filterColumns))
-                return;
+            // Check ordering and publish in the same UI turn. A sort change
+            // while dispatching must trigger a new sort, not discard the query.
+            while (true)
+            {
+                bool current = false;
+                bool published = false;
+                FilterSortState currentState = state;
+                await RunFilterUiAsync(() =>
+                {
+                    if (!IsCurrentRequest() || !ReferenceEquals(columns, _filterColumns)) return;
+                    current = true;
+                    currentState = CaptureFilterSortState();
+                    if (state != currentState)
+                    {
+                        previousItems = _filterItems;
+                        return;
+                    }
+                    PublishResortedFilterItems(items);
+                    EnsureFilterKeyboardSelection();
+                    _preparedFilterSnapshot = snapshot;
+                    _preparedFilterColumns = columns;
+                    _preparedFilterItems = items;
+                    _preparedFilterText = filterText;
+                    _preparedFilterShowHiddenItems = showHiddenItems;
+                    _preparedFilterSort = state;
+                    publishedCount = items.Count;
+                    TraceFilterLoad(requestId, folder, filterText, "results displayed", publishedCount);
+                    published = true;
+                }).ConfigureAwait(false);
+                if (!current || published) return;
+                state = currentState;
+                IReadOnlyList<FilterItemData> unsorted = items;
+                items = await Task.Run(() => BuildSortedFilterItems(unsorted,
+                    previousItems, state, cancellationToken), cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -4155,14 +4731,18 @@ public sealed class PanelView : UserControl
                 $"Filtering failed for \"{folder}\".");
             return;
         }
-
-        if (cancellation.IsCancellationRequested
-            || IsDisposed
-            || host != ActiveHost
-            || !string.Equals(filterText, _filterText, StringComparison.Ordinal))
-            return;
-
-        SetFilterItems(items);
+        finally
+        {
+            if (publishedCount < 0)
+                TraceFilterLoad(requestId, folder, filterText,
+                    cancellation.IsCancellationRequested ? "cancelled" : "not published");
+            await RunFilterUiAsync(() =>
+            {
+                if (ReferenceEquals(cancellation, _filterCancellation))
+                    _filterCancellation = null;
+            }).ConfigureAwait(false);
+            cancellation.Dispose();
+        }
     }
 
     private static IReadOnlyList<ManagedDetailsListView.ColumnDefinition>
@@ -4176,8 +4756,11 @@ public sealed class PanelView : UserControl
             string id = GetManagedColumnId(column);
             int logicalWidth = Math.Max(48,
                 (int)Math.Round(Math.Max(1, column.Width) * 96.0 / dpi));
+            // The Shell's width is only the starting width. Use the same
+            // minimum as local folders so these columns can still be narrowed.
             return new ManagedDetailsListView.ColumnDefinition(
-                id, column.DisplayName, logicalWidth, logicalWidth,
+                id, column.DisplayName, logicalWidth,
+                ManagedDetailsListView.MinimumColumnWidth,
                 id == "Size" ? HorizontalAlignment.Right
                     : HorizontalAlignment.Left,
                 id is "Name" or "DateModified" or "Type" or "Size"
@@ -4205,8 +4788,14 @@ public sealed class PanelView : UserControl
     private void SetFilterItems(IReadOnlyList<FilterItemData> items)
     {
         ArgumentNullException.ThrowIfNull(items);
+        BindFilterItems(SortFilterItems(items));
+    }
+
+    private void BindFilterItems(IReadOnlyList<FilterItemData> sortedItems)
+    {
+        InvalidateSelectionPaths();
         CancelFilterRename();
-        IReadOnlyList<FilterItemData> sortedItems = SortFilterItems(items);
+        _filterSortGeneration++;
 
         _filterListView.BeginUpdate();
         try
@@ -4232,44 +4821,8 @@ public sealed class PanelView : UserControl
     }
 
     private IReadOnlyList<FilterItemData> SortFilterItems(
-        IReadOnlyList<FilterItemData> items)
-    {
-        if (items.Count <= 1 || _filterColumns.Count == 0)
-            return items;
-
-        string columnId = _filterColumns[_filterSortColumn].Id;
-        int columnIndex = _filterSortColumn;
-        var previousOrder = new Dictionary<string, int>(
-            StringComparer.OrdinalIgnoreCase);
-        if (columnId != "Name")
-        {
-            for (int index = 0; index < _filterItems.Count; index++)
-                previousOrder.TryAdd(_filterItems[index].FullPath, index);
-        }
-        var comparer = Comparer<FilterItemData>.Create((left, right) =>
-        {
-            int comparison = columnId switch
-            {
-                "Name" => CompareText(left.Name, right.Name),
-                "Type" => CompareText(left.Type, right.Type),
-                "Size" => left.Length.CompareTo(right.Length),
-                "DateModified" => left.LastWriteTime.CompareTo(right.LastWriteTime),
-                "DateCreated" => left.CreationTime.CompareTo(right.CreationTime),
-                "Attributes" => left.Attributes.CompareTo(right.Attributes),
-                "Extension" => CompareText(left.Extension, right.Extension),
-                "FullPath" => CompareText(left.FullPath, right.FullPath),
-                _ => CompareText(left.DisplayValues[columnIndex],
-                    right.DisplayValues[columnIndex]),
-            };
-            return _filterSortAscending ? comparison : -Math.Sign(comparison);
-        });
-        bool groupFoldersFirst = columnId != "Name"
-            || !_sortFoldersWithFilesByName;
-        return items.OrderBy(item => groupFoldersFirst && !item.IsDirectory ? 1 : 0)
-            .ThenBy(static item => item, comparer)
-            .ThenBy(item => previousOrder.GetValueOrDefault(
-                item.FullPath, int.MaxValue)).ToArray();
-    }
+        IReadOnlyList<FilterItemData> items) =>
+        BuildSortedFilterItems(items, _filterItems, CaptureFilterSortState());
 
     private static int CompareText(string left, string right) =>
         string.Compare(left, right, StringComparison.OrdinalIgnoreCase);
@@ -4352,33 +4905,41 @@ public sealed class PanelView : UserControl
         DirectorySnapshot snapshot,
         string filterText,
         IReadOnlyList<ManagedDetailsListView.ColumnDefinition> columns,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool showHiddenItems)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(columns);
         var items = new List<FilterItemData>();
         var comparison = StringComparison.OrdinalIgnoreCase;
+        ManagedDetailsListView.ColumnDefinition[] propertyColumns = columns
+            .Where(static column => column.PropertyKey is not null).ToArray();
+        var displayCache = new ManagedDetailsListView.RowDisplayValueCache();
 
-        foreach (DirectorySnapshotItem child in snapshot.Items
-                     .Where(item => item.Name.Contains(filterText, comparison))
-                     .OrderBy(static item => item.IsDirectory ? 0 : 1)
-                     .ThenBy(static item => item.Name,
-                         StringComparer.OrdinalIgnoreCase))
+        // Issue #4: Single-pass filtering instead of chained .Where().OrderBy().ToArray()
+        // to reduce allocations on every keystroke and folder load
+        foreach (DirectorySnapshotItem child in snapshot.Items)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string extension = child.Extension.TrimStart('.').ToUpperInvariant();
-            items.Add(new FilterItemData(
-                child.Name, child.IsDirectory ? "Folder"
-                    : extension.Length > 0 ? $"{extension} file" : "File",
-                child.FullPath,
-                child.IsDirectory,
-                child.Length,
-                child.LastWriteTime,
-                child.CreationTime,
-                child.Attributes,
-                child.Extension,
-                ManagedDetailsListView.GetFilterDisplayValues(child, columns)));
+            
+            // Skip hidden items if needed
+            if (!showHiddenItems && (child.Attributes & FileAttributes.Hidden) != 0)
+                continue;
+            
+            // Skip items that don't match the filter
+            if (!child.Name.Contains(filterText, comparison))
+                continue;
+            
+            items.Add(CreateFilterItem(child, columns, propertyColumns, displayCache));
         }
+
+        // Sort in-place: directories first, then by name
+        items.Sort((a, b) =>
+        {
+            int dirCmp = (a.IsDirectory ? 0 : 1).CompareTo(b.IsDirectory ? 0 : 1);
+            if (dirCmp != 0) return dirCmp;
+            return StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+        });
 
         return items;
     }
@@ -4399,6 +4960,13 @@ public sealed class PanelView : UserControl
             OwnerDraw = true;
             _verticalScrollBar = new ListViewScrollBar(this);
             DragFeedback = new ListViewHeaderDragFeedback(this, sortAscending);
+        }
+
+        protected override void OnVirtualItemsSelectionRangeChanged(
+            ListViewVirtualItemsSelectionRangeChangedEventArgs e)
+        {
+            ListViewRowBackground.InvalidateRows(this, e.StartIndex, e.EndIndex);
+            base.OnVirtualItemsSelectionRangeChanged(e);
         }
 
         protected override void WndProc(ref Message message)
@@ -4428,6 +4996,7 @@ public sealed class PanelView : UserControl
     private static string FolderLabel(string path)
     {
         if (string.IsNullOrEmpty(path)) return "New tab";
+        if (ShellLocation.IsVirtualFolder(path)) return ShellLocation.GetDisplayName(path);
         string name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
         return string.IsNullOrEmpty(name) ? path.TrimEnd(Path.DirectorySeparatorChar) : name;
     }
@@ -4452,36 +5021,48 @@ public sealed class PanelView : UserControl
     {
         // Filter columns are initialized before the folder command band exists.
         if (IsDisposed || Disposing || _explorerCommandBand is null) return;
+        if (ActiveArchive is { } archive)
+        {
+            var archiveState = new PaneCommandState(!archive.IsBusy, true, false, !archive.IsBusy,
+                new(archive.ArchivePath, archive.ItemCount, archive.SelectionCount, [], SelectionCapabilities.None),
+                false, ArchiveMode: true);
+            _commandBar.UpdateCommandState(archiveState);
+            _explorerCommandBand.UpdateCommandState(archiveState);
+            return;
+        }
         ExplorerHost? host = ActiveHost;
         string path = host?.GetCurrentPathForPolling() ?? string.Empty;
         bool hasLocation = !IsInitialLoading && host is not null
             && !string.IsNullOrWhiteSpace(path);
         bool ready = hasLocation && host!.NetworkStatus is not
             (NetworkPathStatus.Checking or NetworkPathStatus.Unavailable);
-        ShellSelectionSnapshot selection = ShellSelectionSnapshot.Empty;
+        ShellSelectionSnapshot fileListSelection = ShellSelectionSnapshot.Empty;
+        ShellSelectionSnapshot? navigation = host?.GetNavigationCommandSelectionSnapshot();
         if (ready)
         {
             if (_filterListView.Visible || IsManagedDetailsViewActive)
             {
-                string[] paths = GetSelectedPaths(host!).ToArray();
+                string[] paths = GetSelectedPaths(host!);
                 int itemCount = _filterListView.Visible
                     ? _filterListView.VirtualListSize
-                    : _managedDetailsListView.VirtualMode
-                        ? _managedDetailsListView.VirtualListSize : _managedDetailsListView.Items.Count;
-                selection = new(path, itemCount, paths.Length, paths, SelectionCapabilities.All);
+                    : _managedDetailsListView.FileItemCount;
+                fileListSelection = new(path, itemCount, paths.Length, paths, SelectionCapabilities.All);
             }
             else
             {
                 ShellSelectionSnapshot snapshot = host!.GetCommandSelectionSnapshot();
                 if (string.Equals(path, snapshot.FolderPath, StringComparison.OrdinalIgnoreCase))
-                    selection = snapshot;
+                    fileListSelection = snapshot;
             }
         }
 
+        string destination = navigation is null ? path
+            : navigation.Paths.FirstOrDefault() ?? string.Empty;
         var state = new PaneCommandState(ready, hasLocation,
-            PaneCommandState.IsFileSystemLocation(path),
-            PaneCommandState.HasParentFolder(path), selection, FileClipboard.ContainsFiles,
-            _historyState.Undo.Available, _historyState.Redo.Available);
+            PaneCommandState.IsFileSystemLocation(destination),
+            PaneCommandState.HasParentFolder(path), navigation ?? fileListSelection, FileClipboard.ContainsFiles,
+            _historyState.Undo.Available, _historyState.Redo.Available,
+            FileListSelection: fileListSelection);
         _commandBar.UpdateCommandState(state);
         _explorerCommandBand.UpdateCommandState(state);
     }
@@ -4510,16 +5091,9 @@ public sealed class PanelView : UserControl
 
     private void ShowSelectedProperties(ExplorerHost? host)
     {
-        if (_filterListView.Visible)
+        if (host is not null && (_filterListView.Visible || IsManagedDetailsViewActive))
         {
-            if (GetSelectedFilterPath() is { } path)
-                ShowPathProperties([path]);
-            return;
-        }
-
-        if (IsManagedDetailsViewActive)
-        {
-            ShowPathProperties(_managedDetailsListView.SelectedPaths);
+            ShowPathProperties(GetSelectedPaths(host));
             return;
         }
 
@@ -4541,6 +5115,7 @@ public sealed class PanelView : UserControl
 
     private void ExecuteSelectionCommand(CommandBar.Cmd command, ExplorerHost? host)
     {
+        UseFileListCommandSelection();
         if (_filterListView.Visible)
         {
             ChangeListSelection(_filterListView, command);
@@ -4587,6 +5162,7 @@ public sealed class PanelView : UserControl
 
     private void OnCommandIssued(object? sender, CommandBar.Cmd cmd)
     {
+        if (TryHandleArchiveCommand(cmd)) return;
         if (cmd is CommandBar.Cmd.Undo or CommandBar.Cmd.Redo)
         {
             ShellHistoryAction action = cmd == CommandBar.Cmd.Undo ? ShellHistoryAction.Undo : ShellHistoryAction.Redo;
@@ -4608,9 +5184,24 @@ public sealed class PanelView : UserControl
             FileSearchRequested?.Invoke(this, EventArgs.Empty);
             return;
         }
+        if (cmd == CommandBar.Cmd.KeyboardShortcuts)
+        {
+            KeyboardShortcutsRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         if (cmd is CommandBar.Cmd.FocusLeftPane or CommandBar.Cmd.FocusRightPane)
         {
             PaneFocusRequested?.Invoke(this, cmd == CommandBar.Cmd.FocusLeftPane);
+            return;
+        }
+        if (cmd == CommandBar.Cmd.EqualizePanes)
+        {
+            EqualizePanesRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+        if (cmd == CommandBar.Cmd.ToggleNavigationPanes)
+        {
+            NavigationPanesToggleRequested?.Invoke(this, EventArgs.Empty);
             return;
         }
         if (IsInitialLoading && cmd is not (CommandBar.Cmd.Exit
@@ -4631,9 +5222,10 @@ public sealed class PanelView : UserControl
                 RequestTransferToOtherPane(
                     cmd == CommandBar.Cmd.CopyToOtherPane
                         ? FileOperationKind.Copy : FileOperationKind.Move,
-                    GetSelectedPaths(host));
+                    host.GetNavigationCommandSelectionSnapshot()?.Paths ?? GetSelectedPaths(host));
             return;
         }
+        if (TryExecuteNavigationCommand(cmd, host)) return;
         if (cmd == CommandBar.Cmd.Rename && _filterListView.Visible)
         {
             BeginFilterRename();
@@ -4755,6 +5347,8 @@ public sealed class PanelView : UserControl
 
             // Show submenu
             case CommandBar.Cmd.ShowNavPane:
+                if (FindForm() is { } form && (!form.Visible || !form.Enabled))
+                    break;
                 host?.ToggleNavPane();
                 UpdateCommandBarToggles();
                 break;
@@ -4773,6 +5367,8 @@ public sealed class PanelView : UserControl
             case CommandBar.Cmd.ShowHiddenItems:
                 host?.ToggleHiddenItems();
                 ApplyActiveTabViewSettings();
+                if (_filterListView.Visible && !string.IsNullOrEmpty(_filterText))
+                    RestartFilterDebounce();
                 break;
 
             case CommandBar.Cmd.ToggleQuickLook:
@@ -4857,12 +5453,17 @@ public sealed class PanelView : UserControl
 
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = helpPath, UseShellExecute = true });
+            _helpViewerController ??= new FilePreviewController(viewerShutdown: _viewerShutdown);
+            await _helpViewerController.ToggleAsync(this, FileViewerMode.BuiltIn, helpPath, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex)
         {
             AppLog.Warn(ex, nameof(OpenHelpPageAsync),
-                "Could not open the MultiExplorer help page.");
+                "Could not display the MultiExplorer help page.");
             ShowHelpUnavailable();
         }
     }
@@ -4944,9 +5545,8 @@ public sealed class PanelView : UserControl
     {
         MessageBox.Show(
             this,
-            "MultiExplorer could not open its help page. The installed help file is " +
-            "missing and the built-in recovery copy could not be restored.\n\n" +
-            "Repair or reinstall MultiExplorer to restore help.",
+            "MultiExplorer could not display its help page. Check the application log " +
+            "for details.",
             "Help unavailable",
             MessageBoxButtons.OK,
             MessageBoxIcon.Warning);
@@ -4957,7 +5557,7 @@ public sealed class PanelView : UserControl
         string message = failure switch
         {
             QuickLookFailure.NotInstalled =>
-                "QuickLook is not installed. You can download it from the QuickLook project page:",
+                "QuickLook could not be found. If it is installed, start QuickLook and press Space again. You can download it from the QuickLook project page:",
             QuickLookFailure.NotRunning =>
                 "QuickLook is installed but is not running. Start QuickLook, then press Space again.",
             _ =>

@@ -100,7 +100,10 @@ public sealed class PaneColumnSizingTests
             {
                 PanelView left = GetField<PanelView>(form, "_leftPanel");
                 PanelView right = GetField<PanelView>(form, "_rightPanel");
-                await WaitUntilAsync(() => !left.IsInitialLoading && !right.IsInitialLoading);
+                // Managed rows can finish the initial presentation before the
+                // Shell has a current view. This test directly uses that view.
+                await WaitUntilAsync(() => GetField<bool>(left, "_initialBrowserReadyRaised")
+                    && GetField<bool>(right, "_initialBrowserReadyRaised"));
                 left.ExecuteCommand(CommandBar.Cmd.ViewDetails);
                 var details = GetField<ManagedDetailsListView>(left, "_managedDetailsListView");
                 await WaitUntilAsync(() => details.Visible);

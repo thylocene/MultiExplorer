@@ -172,7 +172,8 @@ public sealed class ColumnReorderIntegrationTests
                 await WaitUntilAsync(() => panel.DetailsColumnOrder[1] == "Type");
                 Assert.Null(typeof(PanelView).GetField("_filterRenameEditor",
                     BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panel));
-                Assert.True(editor.IsDisposed);
+                Assert.False(editor.IsDisposed);
+                Assert.False(editor.Visible);
 
                 panel.ExecuteCommand(CommandBar.Cmd.Rename);
                 editor = GetField<TextBox>(panel, "_filterRenameEditor");
@@ -182,7 +183,11 @@ public sealed class ColumnReorderIntegrationTests
                 editor.Text = Path.GetFileName(renamed);
                 InvokePrivate(panel, "OnFilterRenameEditorKeyDown", editor,
                     new KeyEventArgs(Keys.Enter));
-                await WaitUntilAsync(() => File.Exists(renamed) && !filtered.Visible);
+                await WaitUntilAsync(() => File.Exists(renamed)
+                    && typeof(PanelView).GetField("_filterRenameEditor",
+                        BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panel) is null);
+                Assert.True(filtered.Visible);
+                Assert.Equal("match-", GetField<TextBox>(panel, "_filterTextBox").Text);
                 Assert.False(File.Exists(original));
                 Assert.Equal("rename this file", await File.ReadAllTextAsync(renamed));
                 Assert.Equal("Name", details.Columns[0].Name);
@@ -296,7 +301,7 @@ public sealed class ColumnReorderIntegrationTests
                 DirectorySnapshot snapshot = DirectorySnapshotCache.LoadSnapshot(folder, CancellationToken.None);
                 object rows = typeof(PanelView).GetMethod("BuildFilterItems", BindingFlags.Static
                     | BindingFlags.NonPublic)!.Invoke(null,
-                        [snapshot, "native-", columns, CancellationToken.None])!;
+                        [snapshot, "native-", columns, CancellationToken.None, false])!;
                 InvokePrivate(panel, "SetFilterItems", rows);
                 filtered.Visible = true;
                 filtered.CreateControl();

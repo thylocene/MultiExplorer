@@ -7,7 +7,7 @@ using System.Text;
 
 namespace MultiExplorer;
 
-internal sealed class FileSearchDialog : Form
+internal sealed partial class FileSearchDialog : Form
 {
     private readonly IFileSearchService _service;
     private readonly AppSettings _settings;
@@ -15,6 +15,7 @@ internal sealed class FileSearchDialog : Form
     private readonly Action<IReadOnlyList<string>, Control, Point, Action> _showContextMenu;
     private readonly Action<string> _openFile;
     private readonly Func<string, Task<QuickLookFailure?>> _previewFile;
+    private readonly FilePreviewController _filePreviewController;
     private readonly ComboBox _fileName;
     private readonly ComboBox _containingText;
     private readonly ComboBox _lookIn;
@@ -28,7 +29,6 @@ internal sealed class FileSearchDialog : Form
     private readonly RoundedButton _stop;
     private readonly Label _status;
     private readonly DataGridView _files;
-    private readonly TextBox _messages;
     private readonly RichTextBox _hits;
     private readonly RoundedButton _previousHits;
     private readonly RoundedButton _nextHits;
@@ -47,7 +47,7 @@ internal sealed class FileSearchDialog : Form
     private readonly List<FileSearchResult> _results = [];
     private readonly ConcurrentQueue<SearchUpdate> _updates = new();
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 150 };
-    private readonly ToolTip _toolTip = new() { ShowAlways = true };
+    private readonly ThemedToolTip _toolTip = new() { ShowAlways = true };
     private readonly Stopwatch _elapsed = new();
     private readonly SearchPauseGate _pause = new();
     private CancellationTokenSource? _cancellation;
@@ -61,21 +61,25 @@ internal sealed class FileSearchDialog : Form
         IFileSearchService service, Action saveSettings,
         Action<IReadOnlyList<string>, Control, Point, Action> showContextMenu,
         Action<string>? openFile = null,
-        Func<string, Task<QuickLookFailure?>>? previewFile = null)
+        Func<string, Task<QuickLookFailure?>>? previewFile = null, ViewerShutdownCoordinator? viewerShutdown = null,
+        IOfficeDocumentRenderer? officeRenderer = null)
     {
         ArgumentNullException.ThrowIfNull(initialFolder);
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(service);
         ArgumentNullException.ThrowIfNull(saveSettings);
         ArgumentNullException.ThrowIfNull(showContextMenu);
+        _filePreviewController = new FilePreviewController(officeRenderer: officeRenderer,
+            viewerShutdown: viewerShutdown, allowMultipleViewerWindows: () => settings.AllowMultipleViewerWindows);
         _settings = settings;
         _service = service;
         _saveSettings = saveSettings;
         _showContextMenu = showContextMenu;
         _openFile = openFile ?? (path => Process.Start(FileLaunch.CreateStartInfo(path)));
-        _previewFile = previewFile ?? (path => Task.Run(() => ExplorerHost.InvokeQuickLook(path)));
+        _previewFile = previewFile ?? (path => _filePreviewController.ToggleAsync(this, _settings.SelectedFileViewer, path));
 
         SuspendLayout();
+        InitializeComponent();
         Name = "fileSearchDialog";
         Text = "File search";
         Font = SystemFonts.MessageBoxFont;
@@ -138,7 +142,7 @@ internal sealed class FileSearchDialog : Form
                 + "TEXT SUPPORT AND HITS\r\n"
                 + "Content searches support text files, including source code, logs, CSV and JSON. Text is not extracted from Office, PDF, archive or other binary files. UTF-8, Unicode with a byte-order mark, and Windows text encoding are supported.\r\n"
                 + "Text counts positive-term occurrences in matching files (not excluded NOT terms). Each hit highlights its matching text in the excerpt; zero-width regex hits highlight the (zero-width match) label. Hits are paged so all matches remain available. Pending counts discovered files awaiting content search. Stop keeps partial results.\r\n"
-                + "Select files to see their hits; Edit > Select All shows hits for all results. Right-click for file actions; double-click to open. Press Space on a selected result to preview it when QuickLook integration is enabled. Search results are a snapshot; run Start again after moving, renaming or deleting files.",
+                + "Select files to see their hits; Edit > Select All shows hits for all results. Right-click for file actions; double-click to open. Press Space on a selected result to preview it with the file viewer chosen in Settings > Integration. Search results are a snapshot; run Start again after moving, renaming or deleting files.",
         });
         layout.Controls.Add(criteria, 0, 1);
         var fields = new TableLayoutPanel
@@ -153,7 +157,7 @@ internal sealed class FileSearchDialog : Form
             settings.SearchLastFileName ?? settings.SearchFileNameHistory?.FirstOrDefault() ?? "*");
         _containingText = CreateHistory("searchContainingText", settings.SearchContentHistory,
             settings.SearchLastContainingText ?? settings.SearchContentHistory?.FirstOrDefault() ?? "");
-        _lookIn = CreateHistory("searchLookIn", settings.SearchFolderHistory, initialFolder);
+        _lookIn = CreateHistory("searchLookIn", settings.SearchFolderHistory, SearchFolders.Format([initialFolder]));
         _browse = CreateButton("searchBrowse", "Add folder…");
         _browse.Click += (_, _) => Browse();
         AddField(0, "&File name:", _fileName);
@@ -240,7 +244,7 @@ internal sealed class FileSearchDialog : Form
         _files.KeyDown += async (_, e) =>
         {
             if (_files.IsCurrentCellInEditMode) return;
-            if (e.KeyData == Keys.Space && _settings.QuickLookEnabled)
+            if (e.KeyData == Keys.Space && _settings.SelectedFileViewer != FileViewerMode.Disabled)
             {
                 e.Handled = e.SuppressKeyPress = true;
                 await PreviewSelectedResultAsync();
@@ -304,7 +308,6 @@ internal sealed class FileSearchDialog : Form
             summaryLayout.Controls.Add(value, 1, row);
         }
         summaryLayout.RowStyles.Add(new(SizeType.Percent, 100));
-        _messages = CreateReadOnlyText("searchMessages");
         _messages.Text = "Ready. Content search supports text files; see Search syntax for examples.";
         summaryLayout.Controls.Add(_messages, 0, 7);
         summaryLayout.SetColumnSpan(_messages, 2);
@@ -497,11 +500,6 @@ internal sealed class FileSearchDialog : Form
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
     }
 
-    private static TextBox CreateReadOnlyText(string name) => new()
-    {
-        Name = name, Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
-        ScrollBars = ScrollBars.Both, WordWrap = false, BorderStyle = BorderStyle.FixedSingle,
-    };
     private static RoundedButton CreateButton(string name, string text) => new()
     {
         Name = name, Text = text, AutoSize = true, MinimumSize = new Size(100, 34),
@@ -526,8 +524,15 @@ internal sealed class FileSearchDialog : Form
     {
         using var dialog = new FolderBrowserDialog { Description = "Add a folder to search", UseDescriptionForTitle = true };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        string value = string.IsNullOrWhiteSpace(_lookIn.Text) ? dialog.SelectedPath : _lookIn.Text + ";" + dialog.SelectedPath;
-        try { _lookIn.Text = string.Join(";", SearchFolders.Normalize(value, _subfolders.Checked)); }
+        AddSearchFolder(dialog.SelectedPath);
+    }
+
+    internal void AddSearchFolder(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        string selected = SearchFolders.Format([path]);
+        string value = string.IsNullOrWhiteSpace(_lookIn.Text) ? selected : _lookIn.Text + ";" + selected;
+        try { _lookIn.Text = SearchFolders.Format(SearchFolders.Normalize(value, _subfolders.Checked)); }
         catch (ArgumentException ex) { ShowError(ex.Message); }
     }
 
@@ -552,7 +557,7 @@ internal sealed class FileSearchDialog : Form
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
         { ShowError(ex.Message); return; }
         string originalFolders = _lookIn.Text;
-        _lookIn.Text = string.Join(";", options.Folders);
+        _lookIn.Text = SearchFolders.Format(options.Folders);
         RememberHistory();
         _contentSearch = options.Content is not null;
         _statistics = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "Searching", TimeSpan.Zero, null);
@@ -948,14 +953,14 @@ internal sealed class FileSearchDialog : Form
             if (!IsDisposed && failure is { } unavailable)
                 ShowError(unavailable switch
                 {
-                    QuickLookFailure.NotInstalled => "QuickLook is not installed. Install and start QuickLook, then press Space again.",
+                    QuickLookFailure.NotInstalled => "QuickLook could not be found. If it is installed, start QuickLook and press Space again.",
                     QuickLookFailure.NotRunning => "Start QuickLook, then press Space again.",
                     _ => "Could not communicate with QuickLook. Ensure it is running, then press Space again.",
                 });
         }
         catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            AppLog.Warn(ex, nameof(PreviewSelectedResultAsync), "QuickLook preview failed.");
+            AppLog.Warn(ex, nameof(PreviewSelectedResultAsync), "File preview failed.");
             if (!IsDisposed) ShowError($"Could not preview {Path.GetFileName(path)}: {ex.Message}");
         }
         finally { _quickLookPending = false; }
@@ -993,6 +998,7 @@ internal sealed class FileSearchDialog : Form
         e.Height = _files.RowTemplate.Height;
     internal void ApplyTheme()
     {
+        _filePreviewController.ApplyTheme();
         ThemeManager.ApplyTo(this);
         ApplyHitHighlights();
         if (IsHandleCreated) ThemeManager.ApplyNativeWindow(Handle);
@@ -1001,7 +1007,7 @@ internal sealed class FileSearchDialog : Form
         _files.DefaultCellStyle.BackColor = ThemeManager.Window;
         _files.DefaultCellStyle.ForeColor = ThemeManager.Text;
         _files.DefaultCellStyle.SelectionBackColor = ThemeManager.ActiveSelection;
-        _files.DefaultCellStyle.SelectionForeColor = Color.White;
+        _files.DefaultCellStyle.SelectionForeColor = ThemeManager.ActiveSelectionText;
         _files.ColumnHeadersDefaultCellStyle.BackColor = ThemeManager.Surface;
         _files.ColumnHeadersDefaultCellStyle.ForeColor = ThemeManager.Text;
         _files.ColumnHeadersDefaultCellStyle.SelectionBackColor = ThemeManager.Surface;
@@ -1010,6 +1016,7 @@ internal sealed class FileSearchDialog : Form
     {
         if (disposing)
         {
+            _filePreviewController.Dispose();
             _timer.Dispose();
             _toolTip.Dispose();
             _cancellation?.Cancel();

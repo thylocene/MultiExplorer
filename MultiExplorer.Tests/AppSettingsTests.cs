@@ -3,6 +3,35 @@ namespace MultiExplorer.Tests;
 public class AppSettingsTests
 {
     [Fact]
+    public void SmoothScrollingDefaultsOnAndPreservesExplicitOff()
+    {
+        Assert.True(new AppSettings().SmoothScrollingEnabled);
+        Assert.True(System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{}")!.SmoothScrollingEnabled);
+        var settings = new AppSettings { SmoothScrollingEnabled = false };
+        string json = System.Text.Json.JsonSerializer.Serialize(settings);
+        Assert.False(System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json)!.SmoothScrollingEnabled);
+    }
+
+    [Fact]
+    public void FastLocalCopy_IsEnabledForNewAndLegacySettings()
+    {
+        Assert.True(new AppSettings().UseFastLocalCopy);
+        Assert.True(System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{}")!.UseFastLocalCopy);
+    }
+
+    [Fact]
+    public void CompressedDestinationFastCopyDefaultsOnAndPreservesExplicitOff()
+    {
+        Assert.True(new AppSettings().UseFastCopyForCompressedDestinations);
+        Assert.True(System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{}")!.UseFastCopyForCompressedDestinations);
+        var settings = new AppSettings { UseFastCopyForCompressedDestinations = false };
+        string json = System.Text.Json.JsonSerializer.Serialize(settings);
+        var restored = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json)!;
+        Assert.True(restored.UseFastLocalCopy);
+        Assert.False(restored.UseFastCopyForCompressedDestinations);
+    }
+
+    [Fact]
     public void DefaultHotkey_IsWinShiftE()
     {
         var settings = new AppSettings();

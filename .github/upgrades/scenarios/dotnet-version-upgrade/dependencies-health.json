@@ -1,0 +1,1287 @@
+{
+  "packageGovernance": {
+    "totalDistinctPackages": 28,
+    "totalVersionDriftInstances": 0,
+    "targetFramework": "net10.0",
+    "packages": [
+      {
+        "name": "coverlet.collector",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "6.0.0",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "6.0.0",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Markdig",
+        "totalProjectCount": 2,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "1.6.0",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "1.6.0",
+            "projects": [
+              "MultiExplorer",
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Microsoft.CodeCoverage",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "17.8.0",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "17.8.0",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Microsoft.NET.Test.Sdk",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "17.8.0",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "17.8.0",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Microsoft.NETCore.Platforms",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "1.1.0",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "1.1.0",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Microsoft.NETFramework.ReferenceAssemblies",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "1.0.3",
+        "isCompatible": false,
+        "description": "NuGet package is incompatible",
+        "versions": [
+          {
+            "version": "1.0.3",
+            "projects": [
+              "MultiExplorer.ViewerHost"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Microsoft.NETFramework.ReferenceAssemblies.net462",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "1.0.3",
+        "isCompatible": false,
+        "description": "NuGet package is incompatible",
+        "versions": [
+          {
+            "version": "1.0.3",
+            "projects": [
+              "MultiExplorer.ViewerHost"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Microsoft.TestPlatform.ObjectModel",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "17.8.0",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "17.8.0",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Microsoft.TestPlatform.TestHost",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "17.8.0",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "17.8.0",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "NETStandard.Library",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "1.6.1",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "1.6.1",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Newtonsoft.Json",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "13.0.1",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "13.0.1",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "NuGet.Frameworks",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "6.5.0",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "6.5.0",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "SharpCompress",
+        "totalProjectCount": 2,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "0.50.5",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "0.50.5",
+            "projects": [
+              "MultiExplorer",
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "SharpGen.Runtime",
+        "totalProjectCount": 2,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "2.4.2-beta",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "2.4.2-beta",
+            "projects": [
+              "MultiExplorer",
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "SharpGen.Runtime.COM",
+        "totalProjectCount": 2,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "2.4.2-beta",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "2.4.2-beta",
+            "projects": [
+              "MultiExplorer",
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Vortice.Direct2D1",
+        "totalProjectCount": 2,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "3.8.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "3.8.3",
+            "projects": [
+              "MultiExplorer",
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Vortice.Direct3D11",
+        "totalProjectCount": 2,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "3.8.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "3.8.3",
+            "projects": [
+              "MultiExplorer",
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Vortice.DirectX",
+        "totalProjectCount": 2,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "3.8.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "3.8.3",
+            "projects": [
+              "MultiExplorer",
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Vortice.DXGI",
+        "totalProjectCount": 2,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "3.8.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "3.8.3",
+            "projects": [
+              "MultiExplorer",
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "Vortice.Mathematics",
+        "totalProjectCount": 2,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "2.1.0",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "2.1.0",
+            "projects": [
+              "MultiExplorer",
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "xunit",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "2.5.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "2.5.3",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "xunit.abstractions",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "2.0.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "2.0.3",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "xunit.analyzers",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "1.4.0",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "1.4.0",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "xunit.assert",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "2.5.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "2.5.3",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "xunit.core",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "2.5.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "2.5.3",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "xunit.extensibility.core",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "2.5.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "2.5.3",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "xunit.extensibility.execution",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "2.5.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "2.5.3",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      },
+      {
+        "name": "xunit.runner.visualstudio",
+        "totalProjectCount": 1,
+        "distinctVersionCount": 1,
+        "recommendedVersion": "2.5.3",
+        "isCompatible": true,
+        "description": "",
+        "versions": [
+          {
+            "version": "2.5.3",
+            "projects": [
+              "MultiExplorer.Tests"
+            ],
+            "isRecommended": true
+          }
+        ]
+      }
+    ]
+  },
+  "projects": [
+    {
+      "name": "MultiExplorer",
+      "path": "MultiExplorer.csproj",
+      "isSdk": true,
+      "currentFrameworks": [
+        "net10.0-windows10.0.18362.0"
+      ],
+      "targetFramework": "net10.0",
+      "dependencies": {
+        "packages": [
+          {
+            "name": "Markdig",
+            "version": "1.6.0",
+            "isTransitive": false,
+            "isGlobal": false,
+            "isImplicit": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.csproj"
+              }
+            ],
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": ""
+          },
+          {
+            "name": "SharpCompress",
+            "version": "0.50.5",
+            "isTransitive": false,
+            "isGlobal": false,
+            "isImplicit": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.csproj"
+              }
+            ],
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": ""
+          },
+          {
+            "name": "SharpGen.Runtime",
+            "version": "2.4.2-beta",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "Vortice.Direct2D1 \u003E SharpGen.Runtime"
+            ]
+          },
+          {
+            "name": "SharpGen.Runtime.COM",
+            "version": "2.4.2-beta",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "Vortice.Direct2D1 \u003E Vortice.DXGI \u003E Vortice.DirectX \u003E SharpGen.Runtime.COM"
+            ]
+          },
+          {
+            "name": "Vortice.Direct2D1",
+            "version": "3.8.3",
+            "isTransitive": false,
+            "isGlobal": false,
+            "isImplicit": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.csproj"
+              }
+            ],
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": ""
+          },
+          {
+            "name": "Vortice.Direct3D11",
+            "version": "3.8.3",
+            "isTransitive": false,
+            "isGlobal": false,
+            "isImplicit": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.csproj"
+              }
+            ],
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": ""
+          },
+          {
+            "name": "Vortice.DirectX",
+            "version": "3.8.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "Vortice.Direct2D1 \u003E Vortice.DXGI \u003E Vortice.DirectX"
+            ]
+          },
+          {
+            "name": "Vortice.DXGI",
+            "version": "3.8.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "Vortice.Direct2D1 \u003E Vortice.DXGI"
+            ]
+          },
+          {
+            "name": "Vortice.Mathematics",
+            "version": "2.1.0",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "Vortice.Direct2D1 \u003E Vortice.DXGI \u003E Vortice.DirectX \u003E Vortice.Mathematics"
+            ]
+          }
+        ],
+        "assemblies": [],
+        "projectReferences": [
+          {
+            "name": "MultiExplorer.OperationHost",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.csproj"
+              }
+            ],
+            "referencedProjectPath": "MultiExplorer.OperationHost\\MultiExplorer.OperationHost.csproj",
+            "compatibility": "valid"
+          },
+          {
+            "name": "MultiExplorer.ViewerHost",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.csproj"
+              }
+            ],
+            "referencedProjectPath": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj",
+            "compatibility": "valid"
+          }
+        ],
+        "frameworkReferences": []
+      },
+      "imports": [
+        {
+          "path": "Directory.Build.props",
+          "isLocal": true
+        },
+        {
+          "path": "MultiExplorer.OfficeRenderer\\EnglishRuntime.targets",
+          "isLocal": true
+        },
+        {
+          "path": "MultiExplorer.ViewerHost\\ViewerPayload.targets",
+          "isLocal": true
+        },
+        {
+          "path": "Directory.Build.targets",
+          "isLocal": true
+        }
+      ]
+    },
+    {
+      "name": "MultiExplorer.OperationHost",
+      "path": "MultiExplorer.OperationHost\\MultiExplorer.OperationHost.csproj",
+      "isSdk": true,
+      "currentFrameworks": [
+        "net10.0-windows"
+      ],
+      "targetFramework": "net10.0",
+      "dependencies": {
+        "packages": [],
+        "assemblies": [],
+        "projectReferences": [],
+        "frameworkReferences": []
+      },
+      "imports": [
+        {
+          "path": "Directory.Build.props",
+          "isLocal": true
+        },
+        {
+          "path": "Directory.Build.targets",
+          "isLocal": true
+        }
+      ]
+    },
+    {
+      "name": "MultiExplorer.Tests",
+      "path": "MultiExplorer.Tests\\MultiExplorer.Tests.csproj",
+      "isSdk": true,
+      "currentFrameworks": [
+        "net10.0-windows10.0.18362.0"
+      ],
+      "targetFramework": "net10.0",
+      "dependencies": {
+        "packages": [
+          {
+            "name": "coverlet.collector",
+            "version": "6.0.0",
+            "isTransitive": false,
+            "isGlobal": false,
+            "isImplicit": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.Tests\\MultiExplorer.Tests.csproj"
+              }
+            ],
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": ""
+          },
+          {
+            "name": "Markdig",
+            "version": "1.6.0",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "MultiExplorer \u003E Markdig"
+            ]
+          },
+          {
+            "name": "Microsoft.CodeCoverage",
+            "version": "17.8.0",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "Microsoft.NET.Test.Sdk \u003E Microsoft.CodeCoverage"
+            ]
+          },
+          {
+            "name": "Microsoft.NET.Test.Sdk",
+            "version": "17.8.0",
+            "isTransitive": false,
+            "isGlobal": false,
+            "isImplicit": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.Tests\\MultiExplorer.Tests.csproj"
+              }
+            ],
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": ""
+          },
+          {
+            "name": "Microsoft.NETCore.Platforms",
+            "version": "1.1.0",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "xunit \u003E xunit.assert \u003E NETStandard.Library \u003E Microsoft.NETCore.Platforms"
+            ]
+          },
+          {
+            "name": "Microsoft.TestPlatform.ObjectModel",
+            "version": "17.8.0",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "Microsoft.NET.Test.Sdk \u003E Microsoft.TestPlatform.TestHost \u003E Microsoft.TestPlatform.ObjectModel"
+            ]
+          },
+          {
+            "name": "Microsoft.TestPlatform.TestHost",
+            "version": "17.8.0",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "Microsoft.NET.Test.Sdk \u003E Microsoft.TestPlatform.TestHost"
+            ]
+          },
+          {
+            "name": "NETStandard.Library",
+            "version": "1.6.1",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "xunit \u003E xunit.assert \u003E NETStandard.Library"
+            ]
+          },
+          {
+            "name": "Newtonsoft.Json",
+            "version": "13.0.1",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "Microsoft.NET.Test.Sdk \u003E Microsoft.TestPlatform.TestHost \u003E Newtonsoft.Json"
+            ]
+          },
+          {
+            "name": "NuGet.Frameworks",
+            "version": "6.5.0",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "Microsoft.NET.Test.Sdk \u003E Microsoft.TestPlatform.TestHost \u003E Microsoft.TestPlatform.ObjectModel \u003E NuGet.Frameworks"
+            ]
+          },
+          {
+            "name": "SharpCompress",
+            "version": "0.50.5",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "MultiExplorer \u003E SharpCompress"
+            ]
+          },
+          {
+            "name": "SharpGen.Runtime",
+            "version": "2.4.2-beta",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "MultiExplorer \u003E Vortice.Direct2D1 \u003E SharpGen.Runtime"
+            ]
+          },
+          {
+            "name": "SharpGen.Runtime.COM",
+            "version": "2.4.2-beta",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "MultiExplorer \u003E Vortice.Direct2D1 \u003E Vortice.DXGI \u003E Vortice.DirectX \u003E SharpGen.Runtime.COM"
+            ]
+          },
+          {
+            "name": "Vortice.Direct2D1",
+            "version": "3.8.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "MultiExplorer \u003E Vortice.Direct2D1"
+            ]
+          },
+          {
+            "name": "Vortice.Direct3D11",
+            "version": "3.8.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "MultiExplorer \u003E Vortice.Direct3D11"
+            ]
+          },
+          {
+            "name": "Vortice.DirectX",
+            "version": "3.8.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "MultiExplorer \u003E Vortice.Direct2D1 \u003E Vortice.DXGI \u003E Vortice.DirectX"
+            ]
+          },
+          {
+            "name": "Vortice.DXGI",
+            "version": "3.8.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "MultiExplorer \u003E Vortice.Direct2D1 \u003E Vortice.DXGI"
+            ]
+          },
+          {
+            "name": "Vortice.Mathematics",
+            "version": "2.1.0",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "MultiExplorer \u003E Vortice.Direct2D1 \u003E Vortice.DXGI \u003E Vortice.DirectX \u003E Vortice.Mathematics"
+            ]
+          },
+          {
+            "name": "xunit",
+            "version": "2.5.3",
+            "isTransitive": false,
+            "isGlobal": false,
+            "isImplicit": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.Tests\\MultiExplorer.Tests.csproj"
+              }
+            ],
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": ""
+          },
+          {
+            "name": "xunit.abstractions",
+            "version": "2.0.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "xunit \u003E xunit.core \u003E xunit.extensibility.core \u003E xunit.abstractions"
+            ]
+          },
+          {
+            "name": "xunit.analyzers",
+            "version": "1.4.0",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "xunit \u003E xunit.analyzers"
+            ]
+          },
+          {
+            "name": "xunit.assert",
+            "version": "2.5.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "xunit \u003E xunit.assert"
+            ]
+          },
+          {
+            "name": "xunit.core",
+            "version": "2.5.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "xunit \u003E xunit.core"
+            ]
+          },
+          {
+            "name": "xunit.extensibility.core",
+            "version": "2.5.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "xunit \u003E xunit.core \u003E xunit.extensibility.core"
+            ]
+          },
+          {
+            "name": "xunit.extensibility.execution",
+            "version": "2.5.3",
+            "isTransitive": true,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": "",
+            "transitiveChain": [
+              "xunit \u003E xunit.core \u003E xunit.extensibility.execution"
+            ]
+          },
+          {
+            "name": "xunit.runner.visualstudio",
+            "version": "2.5.3",
+            "isTransitive": false,
+            "isGlobal": false,
+            "isImplicit": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.Tests\\MultiExplorer.Tests.csproj"
+              }
+            ],
+            "description": "",
+            "compatibility": "valid",
+            "recommendedVersion": ""
+          }
+        ],
+        "assemblies": [],
+        "projectReferences": [
+          {
+            "name": "MultiExplorer",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.Tests\\MultiExplorer.Tests.csproj"
+              }
+            ],
+            "referencedProjectPath": "MultiExplorer.csproj",
+            "compatibility": "valid"
+          }
+        ],
+        "frameworkReferences": []
+      },
+      "imports": [
+        {
+          "path": "Directory.Build.props",
+          "isLocal": true
+        },
+        {
+          "path": "MultiExplorer.OfficeRenderer\\EnglishRuntime.targets",
+          "isLocal": true
+        },
+        {
+          "path": "MultiExplorer.ViewerHost\\ViewerPayload.targets",
+          "isLocal": true
+        },
+        {
+          "path": "Directory.Build.targets",
+          "isLocal": true
+        }
+      ]
+    },
+    {
+      "name": "MultiExplorer.ViewerHost",
+      "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj",
+      "isSdk": true,
+      "currentFrameworks": [
+        "net462"
+      ],
+      "targetFramework": "net10.0",
+      "dependencies": {
+        "packages": [
+          {
+            "name": "Microsoft.NETFramework.ReferenceAssemblies",
+            "version": "1.0.3",
+            "isTransitive": false,
+            "isGlobal": false,
+            "isImplicit": false,
+            "description": "NuGet package is incompatible",
+            "compatibility": "newVersionNeeded",
+            "recommendedVersion": ""
+          },
+          {
+            "name": "Microsoft.NETFramework.ReferenceAssemblies.net462",
+            "version": "1.0.3",
+            "isTransitive": false,
+            "isGlobal": false,
+            "isImplicit": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+              }
+            ],
+            "description": "NuGet package is incompatible",
+            "compatibility": "newVersionNeeded",
+            "recommendedVersion": ""
+          }
+        ],
+        "assemblies": [
+          {
+            "name": "PresentationCore",
+            "version": "",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+              }
+            ],
+            "compatibility": "valid"
+          },
+          {
+            "name": "PresentationFramework",
+            "version": "",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+              }
+            ],
+            "compatibility": "valid"
+          },
+          {
+            "name": "WindowsBase",
+            "version": "",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+              }
+            ],
+            "compatibility": "valid"
+          },
+          {
+            "name": "System.Xaml",
+            "version": "",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+              }
+            ],
+            "compatibility": "valid"
+          },
+          {
+            "name": "System.Web.Extensions",
+            "version": "",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+              }
+            ],
+            "compatibility": "valid"
+          },
+          {
+            "name": "System.Drawing",
+            "version": "",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+              }
+            ],
+            "compatibility": "valid"
+          },
+          {
+            "name": "Microsoft.Web.WebView2.Core",
+            "version": "",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+              }
+            ],
+            "physicalPath": "ThirdParty\\QuickLook\\Runtime\\QuickLook.Plugin\\QuickLook.Plugin.HtmlViewer\\Microsoft.Web.WebView2.Core.dll",
+            "compatibility": "valid"
+          },
+          {
+            "name": "Microsoft.Web.WebView2.Wpf",
+            "version": "",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+              }
+            ],
+            "physicalPath": "ThirdParty\\QuickLook\\Runtime\\QuickLook.Plugin\\QuickLook.Plugin.HtmlViewer\\Microsoft.Web.WebView2.Wpf.dll",
+            "compatibility": "valid"
+          },
+          {
+            "name": "QuickLook.Common",
+            "version": "",
+            "isTransitive": false,
+            "definedIn": [
+              {
+                "path": "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+              }
+            ],
+            "physicalPath": "ThirdParty\\QuickLook\\Runtime\\QuickLook.Common.dll",
+            "compatibility": "valid"
+          },
+          {
+            "name": "System",
+            "version": "",
+            "isTransitive": true,
+            "compatibility": "valid"
+          },
+          {
+            "name": "System.Runtime",
+            "version": "",
+            "isTransitive": true,
+            "compatibility": "valid"
+          },
+          {
+            "name": "System.Xml",
+            "version": "",
+            "isTransitive": true,
+            "compatibility": "valid"
+          },
+          {
+            "name": "System.IO.Compression",
+            "version": "",
+            "isTransitive": true,
+            "compatibility": "valid"
+          },
+          {
+            "name": "mscorlib",
+            "version": "",
+            "isTransitive": true,
+            "compatibility": "valid"
+          }
+        ],
+        "projectReferences": [],
+        "frameworkReferences": []
+      },
+      "imports": [
+        {
+          "path": "Directory.Build.props",
+          "isLocal": true
+        },
+        {
+          "path": "MultiExplorer.OfficeRenderer\\EnglishRuntime.targets",
+          "isLocal": true
+        },
+        {
+          "path": "MultiExplorer.ViewerHost\\ViewerPayload.targets",
+          "isLocal": true
+        },
+        {
+          "path": "Directory.Build.targets",
+          "isLocal": true
+        }
+      ]
+    }
+  ]
+}

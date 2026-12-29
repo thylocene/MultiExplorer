@@ -1,4 +1,4 @@
-using System.Drawing;
+﻿using System.Drawing;
 using System.Windows.Forms;
 
 namespace MultiExplorer.Tests;
@@ -19,7 +19,8 @@ public sealed class CopyConflictDialogTests
             {
                 using var dialog = new CopyConflictDialog(1234567);
                 Assert.Equal(AutoScaleMode.Dpi, dialog.AutoScaleMode);
-                Assert.Equal(new SizeF(96, 96), dialog.AutoScaleDimensions);
+                // WinForms updates the design baseline to the monitor DPI during construction.
+            Assert.Equal(new SizeF(dialog.DeviceDpi, dialog.DeviceDpi), dialog.AutoScaleDimensions);
                 dialog.Scale(new SizeF(scale, scale));
                 dialog.Show();
                 dialog.PerformLayout();

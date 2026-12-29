@@ -7,8 +7,8 @@ namespace MultiExplorer;
 
 /// <summary>
 /// Paints ordinary HMENU rows with MultiExplorer's dark palette. Shell-owned
-/// owner-draw rows are deliberately left untouched and continue to receive the
-/// IContextMenu2/IContextMenu3 messages expected by their handlers.
+/// owner-draw rows retain their drawing and IContextMenu2/IContextMenu3 handlers,
+/// with a shared minimum command height for consistent spacing.
 /// </summary>
 internal sealed partial class DarkShellMenuRenderer : IDisposable
 {
@@ -46,6 +46,10 @@ internal sealed partial class DarkShellMenuRenderer : IDisposable
     internal DarkShellMenuRenderer(int dpi)
     {
         _dpi = Math.Max(96, dpi);
+        // Keep ordinary rows as compact as the native light menu, while allowing
+        // room for our icons and the user's Windows menu-size preference.
+        CommandRowHeight = Math.Max(NativeMenuIconSet.GetIconPixelSize(_dpi),
+            GetSystemMetricsForDpi(15 /* SM_CYMENU */, (uint)_dpi));
         _backgroundBrush = CreateSolidBrush(ToColorRef(ThemeManager.Surface));
         if (_backgroundBrush == IntPtr.Zero)
             throw new InvalidOperationException("Could not create the dark menu brush.");
@@ -85,7 +89,8 @@ internal sealed partial class DarkShellMenuRenderer : IDisposable
                 && info.wID != ShellContextCommandBar.CommandId)
             {
                 RegisterNativeOwnerDraw(new NativeOwnerDrawItem(menu,
-                    (uint)position, info.wID, info.dwItemData));
+                    (uint)position, info.wID, info.dwItemData,
+                    (info.fType & MftSeparator) != 0));
             }
         }
 
@@ -125,12 +130,19 @@ internal sealed partial class DarkShellMenuRenderer : IDisposable
             var ownerDraw = new MenuItemInfo
             {
                 cbSize = (uint)Marshal.SizeOf<MenuItemInfo>(),
-                // Only the drawing flag is changed. Command IDs and dwItemData
-                // remain exactly as supplied by the Shell extension; dynamic
-                // submenu handlers can depend on both values.
+                // Command IDs and dwItemData remain exactly as supplied by the
+                // Shell extension; dynamic submenu handlers depend on them.
                 fMask = MiimFType,
                 fType = info.fType | MftOwnerDraw,
             };
+            // A real hbmpItem makes Windows size even an owner-drawn row from
+            // the bitmap, bypassing WM_MEASUREITEM. Retain the handle in Visual
+            // for DrawRow, but detach it from HMENU so all our rows are measured
+            // consistently. The original owner still owns the bitmap lifetime.
+            // Leave callback/stock pseudo-handles to Windows.
+            if (info.hbmpItem != IntPtr.Zero
+                && GetObjectBitmap(info.hbmpItem, Marshal.SizeOf<NativeBitmap>(), out _) > 0)
+                ownerDraw.fMask |= MiimBitmap;
             if (!SetMenuItemInfo(menu, (uint)position, true, ref ownerDraw))
                 Unregister(registration);
         }
@@ -197,7 +209,25 @@ internal sealed partial class DarkShellMenuRenderer : IDisposable
         int width = Scale(58) + textSize.Width + shortcutSize.Width;
         if (shortcutSize.Width > 0) width += Scale(30);
         if (item.HasSubMenu) width += Scale(16);
-        return new Size(Math.Max(Scale(220), width), Scale(32));
+        return new Size(Math.Max(Scale(220), width), CommandRowHeight);
+    }
+
+    private int CommandRowHeight { get; }
+
+    private void FinishShellMeasureMessage(ref Message message)
+    {
+        var measure = Marshal.PtrToStructure<MeasureItemStruct>(message.LParam);
+        if (measure.CtlType != OdtMenu
+            || !_nativeItemsByMessage.TryGetValue((measure.itemID, measure.itemData), out var items)
+            || items.Any(static item => item.IsSeparator))
+            return;
+
+        // Let extensions measure first: they still own their widths, item data
+        // and any genuinely taller custom content. Bring compact command rows
+        // up to the same height as our rows without stretching separators or the
+        // bottom command bar. Unregistered native submenus remain untouched.
+        measure.itemHeight = Math.Max(measure.itemHeight, (uint)CommandRowHeight);
+        Marshal.StructureToPtr(measure, message.LParam, false);
     }
 
     internal static (string Text, string Shortcut) SplitLabel(string label)
@@ -415,6 +445,11 @@ internal sealed partial class DarkShellMenuRenderer : IDisposable
 
     internal void FinishShellOwnerDrawMessage(ref Message message)
     {
+        if (message.Msg == WmMeasureItem && message.LParam != IntPtr.Zero)
+        {
+            FinishShellMeasureMessage(ref message);
+            return;
+        }
         if (message.Msg != WmDrawItem || message.LParam == IntPtr.Zero) return;
 
         var draw = Marshal.PtrToStructure<DrawItemStruct>(message.LParam);
@@ -714,9 +749,10 @@ internal sealed partial class DarkShellMenuRenderer : IDisposable
         int iconTop = bounds.Top + (bounds.Height - iconSize) / 2;
         // GDI bitmap handles can be sign-extended on 64-bit Windows. A numeric
         // greater-than-zero check discards valid Shell icons unpredictably.
+        NativeBitmap bitmapDetails = default;
         bool hasBitmap = item.Bitmap != IntPtr.Zero
             && GetObjectBitmap(item.Bitmap, Marshal.SizeOf<NativeBitmap>(),
-                out _) > 0;
+                out bitmapDetails) > 0;
         using (Graphics graphics = Graphics.FromHdc(destinationDc))
         {
             Color background = (itemState & OdsSelected) != 0
@@ -778,7 +814,8 @@ internal sealed partial class DarkShellMenuRenderer : IDisposable
         // Complete all GDI+ drawing before AlphaBlend touches the same DC.
         // A later GDI+ flush can otherwise cover the bitmap intermittently.
         if (hasBitmap && item.Glyph is null)
-            DrawBitmap(destinationDc, item.Bitmap, iconLeft, iconTop);
+            DrawBitmap(destinationDc, item.Bitmap, iconLeft,
+                bounds.Top + (bounds.Height - Math.Abs(bitmapDetails.Height)) / 2);
 
         // Windows draws the cascade indicator after WM_DRAWITEM returns. Some
         // Windows themes ignore this foreground; MenuArrowWindow covers it with
@@ -913,7 +950,8 @@ internal sealed partial class DarkShellMenuRenderer : IDisposable
         IntPtr Menu,
         uint Position,
         uint Id,
-        nuint Data);
+        nuint Data,
+        bool IsSeparator);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct MenuItemInfo
@@ -1022,6 +1060,9 @@ internal sealed partial class DarkShellMenuRenderer : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetMenuItemInfo(IntPtr menu, uint item,
         [MarshalAs(UnmanagedType.Bool)] bool byPosition, ref MenuItemInfo itemInfo);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int index, uint dpi);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

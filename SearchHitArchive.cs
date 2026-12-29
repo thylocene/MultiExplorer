@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
@@ -7,28 +8,39 @@ namespace MultiExplorer;
 internal sealed class SearchHitArchive : IDisposable
 {
     private const string FilePrefix = "MultiExplorer.SearchHits.";
-    private static readonly byte[] RecordSeparator = [(byte)'\n'];
+    private const int WriteBufferSize = 64 * 1024;
+    private ArrayBufferWriter<byte>? _buffer;
+    private Utf8JsonWriter? _writer;
     private readonly FileStream _stream;
     private readonly string _path;
+    private bool _disposed;
 
     internal SearchHitArchive()
     {
         _path = Path.Combine(Path.GetTempPath(), $"{FilePrefix}{Guid.NewGuid():N}.tmp");
         _stream = new FileStream(_path, FileMode.CreateNew, FileAccess.ReadWrite,
-            FileShare.Read | FileShare.Delete, 32768,
+            FileShare.Read | FileShare.Delete, 1,
             FileOptions.Asynchronous | FileOptions.DeleteOnClose | FileOptions.SequentialScan);
     }
 
     /// <summary>
-    /// Serializes straight to UTF-8 bytes on the buffered stream. Going through
-    /// a JSON string and a StreamWriter would encode every hit twice — once to
-    /// chars and again to bytes — for data that is only ever read back as text.
+    /// Reuses a UTF-8 writer and batches complete records. Dense matches no
+    /// longer allocate a byte array and issue two stream writes for every hit.
     /// </summary>
-    internal async Task AppendAsync(SearchHit hit, CancellationToken cancellationToken)
+    internal Task AppendAsync(SearchHit hit, CancellationToken cancellationToken)
     {
-        byte[] json = JsonSerializer.SerializeToUtf8Bytes(hit);
-        await _stream.WriteAsync(json, cancellationToken).ConfigureAwait(false);
-        await _stream.WriteAsync(RecordSeparator, cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(hit);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        ArrayBufferWriter<byte> buffer = _buffer ??= new(WriteBufferSize);
+        Utf8JsonWriter writer = _writer ??= new(buffer);
+        writer.Reset(buffer);
+        JsonSerializer.Serialize(writer, hit);
+        writer.Flush();
+        buffer.GetSpan(1)[0] = (byte)'\n';
+        buffer.Advance(1);
+        return buffer.WrittenCount >= WriteBufferSize
+            ? FlushRecordsAsync(cancellationToken) : Task.CompletedTask;
     }
 
     internal static bool IsTemporaryHitFile(string path) =>
@@ -37,8 +49,25 @@ internal sealed class SearchHitArchive : IDisposable
         && Path.GetFileName(path).StartsWith(FilePrefix, StringComparison.OrdinalIgnoreCase)
         && Path.GetExtension(path).Equals(".tmp", StringComparison.OrdinalIgnoreCase);
 
-    internal async Task CompleteAsync(CancellationToken cancellationToken) =>
+    internal async Task CompleteAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        await FlushRecordsAsync(cancellationToken).ConfigureAwait(false);
         await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        // Completed archives may stay open for thousands of matching files.
+        // Retain the file handle for paging, not a write buffer per result.
+        _writer?.Dispose();
+        _writer = null;
+        _buffer = null;
+    }
+
+    private async Task FlushRecordsAsync(CancellationToken cancellationToken)
+    {
+        if (_buffer is not { WrittenCount: > 0 } buffer) return;
+        await _stream.WriteAsync(buffer.WrittenMemory, cancellationToken).ConfigureAwait(false);
+        buffer.Clear();
+    }
 
     internal async IAsyncEnumerable<SearchHit> ReadAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -56,6 +85,14 @@ internal sealed class SearchHitArchive : IDisposable
 
     public void Dispose()
     {
-        _stream.Dispose();
+        if (_disposed) return;
+        _disposed = true;
+        try { _writer?.Dispose(); }
+        finally
+        {
+            _writer = null;
+            _buffer = null;
+            _stream.Dispose();
+        }
     }
 }

@@ -21,6 +21,17 @@ static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Bootstrap(string[] args)
     {
+        // The explicit Settings action runs once with administrator permission,
+        // without package activation, a second window or the instance mutex.
+        if (WindowsLongPathSupport.TryGetConfigurationCommand(args, out bool longPathsEnabled))
+        {
+            Environment.ExitCode = WindowsLongPathSupport.SetEnabledForThisMachine(longPathsEnabled);
+            return;
+        }
+        // Drive letters belong to the user's logon session. Inheriting elevation
+        // from a terminal or installer otherwise hides the desktop's mapped drives.
+        // Keep the explicit machine-configuration command above in its elevated process.
+        if (DesktopSessionLauncher.TryRelaunch(args)) return;
         if (ShouldRelaunchWithIdentity(args)
             && PackageIdentityLauncher.TryRelaunchWithIdentity(args))
             return;
@@ -51,8 +62,8 @@ static class Program
         // Single-instance guard: if another instance is already running, signal it to
         // show its window and then exit immediately. A Windows sign-in launch is
         // intentionally silent if the application is already running.
-        using var mutex = new Mutex(true, SingleInstanceMutexName, out bool ownsMutex);
-        if (!ownsMutex)
+        using var mutex = new Mutex(false, SingleInstanceMutexName);
+        if (!TryAcquireMainWindowMutex(mutex))
         {
             if (activationPath is not null)
                 ActivationRequestStore.TryWriteFolder(activationPath);
@@ -62,14 +73,61 @@ static class Program
             return;
         }
 
-        RunUi(startedWithWindows, activationPath);
+        bool mainWindowOwnsMutex = true;
+        void ReleaseMainWindowMutex()
+        {
+            if (!mainWindowOwnsMutex) return;
+            ReleaseMainWindowOwnership(mutex.ReleaseMutex);
+            mainWindowOwnsMutex = false;
+        }
+        // A running application keeps its operation broker resident so repeated
+        // operations reuse one host. Its exit withdraws that reservation.
+        SetBrokerReservation(reserved: true);
+        try { RunUi(startedWithWindows, activationPath, ReleaseMainWindowMutex); }
+        finally { ReleaseMainWindowMutex(); }
+    }
+
+    /// <summary>
+    /// Hands this instance's ownership over. The broker reservation is withdrawn
+    /// before the mutex is released, so an instance that takes ownership next
+    /// cannot have its own reservation revoked by this exiting process.
+    /// </summary>
+    internal static void ReleaseMainWindowOwnership(Action releaseMutex)
+    {
+        ArgumentNullException.ThrowIfNull(releaseMutex);
+        SetBrokerReservation(reserved: false);
+        releaseMutex();
+    }
+
+    private static void SetBrokerReservation(bool reserved)
+    {
+        try
+        {
+            if (reserved) FileOperationStore.CancelBrokerRelease();
+            else FileOperationStore.RequestBrokerRelease();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Debug(ex, nameof(SetBrokerReservation), reserved
+                ? "Could not keep the operation host resident."
+                : "Could not ask the operation host to exit; it will close after its reuse window.");
+        }
+    }
+
+    internal static bool TryAcquireMainWindowMutex(Mutex mutex)
+    {
+        ArgumentNullException.ThrowIfNull(mutex);
+        // A background compression process can retain the named object after
+        // releasing ownership. Object creation does not tell us who owns it.
+        try { return mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { return true; }
     }
 
     // The preliminary installed process normally exits after package activation.
     // Keeping WinForms in a separate non-inline method avoids loading its UI
     // dependency graph in that process and on other early-exit launch paths.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunUi(bool startedWithWindows, string? activationPath)
+    private static void RunUi(bool startedWithWindows, string? activationPath, Action mainWindowClosed)
     {
         // Must be called before any window is created.
         // ApplicationHighDpiMode in the csproj generates a manifest entry but
@@ -82,9 +140,12 @@ static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new MainForm(settings, startedWithWindows,
+        using var form = new MainForm(settings, startedWithWindows,
             activationPath);
-        Application.Run(form);
+        form.FormClosed += (_, _) => mainWindowClosed();
+        using var context = new ViewerApplicationContext(form);
+        using var scrolling = new SmoothWheelMessageFilter();
+        Application.Run(context);
     }
 
     internal static bool IsStartupLaunch(IEnumerable<string> args) =>

@@ -4,23 +4,38 @@ using System.Windows.Forms;
 
 namespace MultiExplorer.Tests;
 
+[Collection(nameof(ThemePaletteCollection))]
 public sealed class VirtualListViewTests
 {
+    [Fact]
+    public void InvalidatingRowsPreservesOtherCachedItemsAndEvictionOrder()
+    {
+        var cache = new VirtualListItemCache(3);
+        ListViewItem first = cache.GetOrCreate(0, static () => new("first"));
+        ListViewItem second = cache.GetOrCreate(1, static () => new("second"));
+        ListViewItem third = cache.GetOrCreate(2, static () => new("third"));
+        cache.RemoveRange(1, 1);
+        Assert.Same(first, cache.GetOrCreate(0, static () => throw new InvalidOperationException()));
+        Assert.Same(third, cache.GetOrCreate(2, static () => throw new InvalidOperationException()));
+        Assert.NotSame(second, cache.GetOrCreate(1, static () => new("updated")));
+        cache.GetOrCreate(3, static () => new("fourth"));
+        Assert.Equal(3, cache.Count);
+        Assert.NotSame(first, cache.GetOrCreate(0, static () => new("first again")));
+    }
+
     [Theory]
-    [InlineData(511, false, false, false, false)]
-    [InlineData(512, false, false, false, true)]
-    [InlineData(10_000, true, false, false, false)]
-    [InlineData(10_000, false, true, false, false)]
-    [InlineData(10_000, false, false, true, false)]
-    public void ShouldVirtualizeRows_UsesTheLargeUngroupedReadOnlyPath(
+    [InlineData(511, false, false, false)]
+    [InlineData(512, false, false, true)]
+    [InlineData(10_000, true, false, true)]
+    [InlineData(10_000, false, true, true)]
+    public void ShouldVirtualizeRows_UsesTheLargeUngroupedPath(
         int itemCount,
         bool grouping,
         bool checkBoxes,
-        bool inlineRename,
         bool expected)
     {
         Assert.Equal(expected, ManagedDetailsListView.ShouldVirtualizeRows(
-            itemCount, grouping, checkBoxes, inlineRename));
+            itemCount, grouping, checkBoxes));
     }
 
     [Fact]
@@ -248,6 +263,59 @@ public sealed class VirtualListViewTests
         });
     }
 
+    [Fact]
+    public void RenameRetry_IsAbandonedWhenTheListNavigatesToAnotherFolder()
+    {
+        const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        string root = Directory.CreateTempSubdirectory("MultiExplorer.RenameRetry.").FullName;
+        try
+        {
+            string first = Directory.CreateDirectory(Path.Combine(root, "first")).FullName;
+            string second = Directory.CreateDirectory(Path.Combine(root, "second")).FullName;
+            string pending = Path.Combine(first, "New folder");
+            string? remaining = "not read";
+            Exception? failure = null;
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    using var form = new Form { ShowInTaskbar = false, ClientSize = new Size(800, 500) };
+                    using var list = new ManagedDetailsListView { Dock = DockStyle.Fill };
+                    form.Controls.Add(list);
+                    using var finish = new System.Windows.Forms.Timer { Interval = 1200 };
+                    form.Shown += (_, _) =>
+                    {
+                        list.ShowDirectory(first, showHiddenItems: true);
+                        typeof(ManagedDetailsListView).GetField("_pendingRenamePath", Instance)!
+                            .SetValue(list, pending);
+                        typeof(ManagedDetailsListView).GetMethod("StartRenameRetry", Instance)!
+                            .Invoke(list, [pending]);
+                        // The user opens another folder while the retry waits.
+                        list.ShowDirectory(second, showHiddenItems: true);
+                        finish.Start();
+                    };
+                    finish.Tick += (_, _) =>
+                    {
+                        finish.Stop();
+                        remaining = (string?)typeof(ManagedDetailsListView)
+                            .GetField("_pendingRenamePath", Instance)!.GetValue(list);
+                        form.Close();
+                    };
+                    Application.Run(form);
+                }
+                catch (Exception ex) { failure = ex; }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "The rename-retry test did not finish.");
+            if (failure is not null) throw failure;
+            // A retry left running would still be holding its pending rename,
+            // and would invalidate and reload the folder the user just opened.
+            Assert.Null(remaining);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     private static void RunVirtualListTest(
         string root,
         int fileCount,
@@ -321,7 +389,7 @@ public sealed class VirtualListViewTests
                     showItemCheckBoxes: true,
                     showFileExtensions: true,
                     showHiddenItems: true);
-                Assert.False(list.VirtualMode);
+                Assert.True(list.VirtualMode);
                 Assert.Equal(fileCount, list.Items.Count);
 
                 list.ApplyShellDisplaySettings(

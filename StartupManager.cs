@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Principal;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using Microsoft.Win32;
 using System.Windows.Forms;
@@ -124,10 +125,44 @@ internal static class StartupManager
         string userId = identity.User?.Value
             ?? throw new InvalidOperationException(
                 "Windows could not determine the current user's security identifier.");
+
+        await EnsureScheduledTaskAsync(
+            executablePath, userId, identity.Name, RunTaskSchedulerAsync, cancellationToken);
+    }
+
+    internal static async Task EnsureScheduledTaskAsync(
+        string executablePath,
+        string userId,
+        string userAccountName,
+        Func<IReadOnlyList<string>, CancellationToken, Task<TaskSchedulerCommandResult>> runTaskSchedulerAsync,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(userAccountName);
+        ArgumentNullException.ThrowIfNull(runTaskSchedulerAsync);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        TaskSchedulerCommandResult queryResult = await runTaskSchedulerAsync(
+            ["/Query", "/TN", TaskName, "/XML", "/HRESULT"], cancellationToken);
+        if (queryResult.ExitCode == 0)
+        {
+            // An elevated creator can leave the interactive user with read-only
+            // access. Reusing a correct task needs no write permission and avoids
+            // rewriting the same registration on every application launch.
+            if (TaskDefinitionMatches(
+                    queryResult.StandardOutput, executablePath, userId, userAccountName))
+                return;
+        }
+        else if (!IsTaskNotFoundExitCode(queryResult.ExitCode))
+        {
+            ThrowIfTaskSchedulerFailed(queryResult, "inspect the Windows logon task");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
         string taskDefinition = BuildTaskDefinition(executablePath, userId);
-        string temporaryPath = Path.Combine(
-            Path.GetTempPath(),
-            $"MultiExplorer.Startup.{Environment.ProcessId}.{Guid.NewGuid():N}.xml");
+        string temporaryDirectory = Directory.CreateTempSubdirectory("MultiExplorer.Startup.").FullName;
+        string temporaryPath = Path.Combine(temporaryDirectory, "task.xml");
 
         try
         {
@@ -139,7 +174,7 @@ internal static class StartupManager
                 Encoding.Unicode,
                 cancellationToken);
 
-            TaskSchedulerCommandResult result = await RunTaskSchedulerAsync(
+            TaskSchedulerCommandResult result = await runTaskSchedulerAsync(
                 ["/Create", "/TN", TaskName, "/XML", temporaryPath, "/F", "/HRESULT"],
                 cancellationToken);
             ThrowIfTaskSchedulerFailed(result, "create the Windows logon task");
@@ -149,6 +184,7 @@ internal static class StartupManager
             try
             {
                 File.Delete(temporaryPath);
+                Directory.Delete(temporaryDirectory);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -156,6 +192,90 @@ internal static class StartupManager
                     "Could not delete the temporary startup-task definition.");
             }
         }
+    }
+
+    internal static bool TaskDefinitionMatches(
+        string taskDefinition,
+        string executablePath,
+        string userId,
+        string userAccountName)
+    {
+        ArgumentNullException.ThrowIfNull(taskDefinition);
+        ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(userAccountName);
+
+        XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+        XElement? task;
+        try
+        {
+            task = XDocument.Parse(taskDefinition).Root;
+        }
+        catch (XmlException ex)
+        {
+            AppLog.Debug(ex, nameof(TaskDefinitionMatches),
+                "The existing startup-task definition could not be read.");
+            return false;
+        }
+
+        if (task?.Name != ns + "Task")
+            return false;
+
+        XElement? trigger = GetOnlyChild(task.Element(ns + "Triggers"), ns + "LogonTrigger");
+        XElement? principal = GetOnlyChild(task.Element(ns + "Principals"), ns + "Principal");
+        XElement? actions = task.Element(ns + "Actions");
+        XElement? action = GetOnlyChild(actions, ns + "Exec");
+        if (trigger is null || principal is null || action is null
+            || !IsCurrentUser(trigger.Element(ns + "UserId")?.Value)
+            || !IsCurrentUser(principal.Element(ns + "UserId")?.Value)
+            || principal.Element(ns + "LogonType")?.Value != "InteractiveToken"
+            || (principal.Element(ns + "RunLevel")?.Value ?? "LeastPrivilege") != "LeastPrivilege"
+            || !MatchesValue(trigger, ns + "Enabled", "true", "true")
+            || (trigger.Element(ns + "Delay")?.Value is { Length: > 0 } delay && delay != "PT0S")
+            || trigger.Element(ns + "Repetition") is not null
+            || trigger.Element(ns + "StartBoundary") is not null
+            || trigger.Element(ns + "EndBoundary") is not null
+            || (actions?.Attribute("Context") is { } context
+                && context.Value != principal.Attribute("id")?.Value)
+            || !string.Equals(action.Element(ns + "Command")?.Value,
+                Path.GetFullPath(executablePath), StringComparison.OrdinalIgnoreCase)
+            || action.Element(ns + "Arguments")?.Value != "--startup"
+            || !string.Equals(action.Element(ns + "WorkingDirectory")?.Value,
+                Path.GetDirectoryName(Path.GetFullPath(executablePath)), StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        XElement expectedSettings = XDocument.Parse(BuildTaskDefinition(executablePath, userId))
+            .Root!.Element(ns + "Settings")!;
+        return SettingsMatch(task.Element(ns + "Settings"), expectedSettings);
+
+        bool IsCurrentUser(string? value) =>
+            string.Equals(value, userId, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, userAccountName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static XElement? GetOnlyChild(XElement? parent, XName name)
+    {
+        XElement? child = parent?.Elements().FirstOrDefault();
+        return child?.Name == name && !child.ElementsAfterSelf().Any() ? child : null;
+    }
+
+    private static bool SettingsMatch(XElement? actual, XElement expected) =>
+        expected.Elements().All(element => element.HasElements
+            ? SettingsMatch(actual?.Element(element.Name), element)
+            : MatchesValue(actual, element.Name, element.Value, element.Name.LocalName switch
+            {
+                "MultipleInstancesPolicy" => "IgnoreNew",
+                "Priority" => "7",
+                "ExecutionTimeLimit" => "PT72H",
+                "DisallowStartIfOnBatteries" or "StopIfGoingOnBatteries" or "AllowHardTerminate"
+                    or "AllowStartOnDemand" or "Enabled" or "StopOnIdleEnd" => "true",
+                _ => "false",
+            }));
+
+    private static bool MatchesValue(XElement? parent, XName name, string expected, string defaultValue)
+    {
+        string value = parent?.Element(name)?.Value ?? defaultValue;
+        return value == expected || (expected, value) is ("true", "1") or ("false", "0");
     }
 
     private static async Task DeleteScheduledTaskAsync(
@@ -255,7 +375,7 @@ internal static class StartupManager
         }
     }
 
-    private sealed record TaskSchedulerCommandResult(
+    internal sealed record TaskSchedulerCommandResult(
         int ExitCode,
         string StandardOutput,
         string StandardError);

@@ -17,6 +17,7 @@ internal static class WslFileOperation
                 $"The WSL destination does not exist: {request.Destination}");
 
         ulong completedBytes = 0;
+        state.ByteProgressIsEstimated = false;
         ulong totalWork = state.ItemCountIsComplete
             ? AddSaturating(state.TotalBytes, (ulong)state.TotalItems)
             : 0;
@@ -118,7 +119,7 @@ internal static class WslFileOperation
                     + "Replace it?",
                     "MultiExplorer — WSL copy conflict",
                     MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
-                    MessageBoxDefaultButton.Button3),
+                    MessageBoxDefaultButton.Button3, dangerResult: DialogResult.Yes),
                 };
                 if (answer == DialogResult.Cancel)
                     throw new OperationCanceledException();
@@ -140,7 +141,7 @@ internal static class WslFileOperation
 
         IEnumerable<CopyCandidate> planned = plan is not null
             ? plan.GetItems(request, conflictChoice)
-            : request.Sources.Select(path => new CopyCandidate(path, request.Destination));
+            : request.GetCopyItems().Select(static item => new CopyCandidate(item.Source, item.Destination));
         CopyCandidate[] sources = planned.ToArray();
         Dictionary<CopyCandidate, string> copyNames = CopyNameAllocator.Allocate(sources,
             () => sink.CheckControlState() < 0);

@@ -50,7 +50,7 @@ internal static class ShellContextMenu
                 return;
             }
 
-            RemoveUnavailableCanonicalCommands(menu, contextMenu);
+            PrepareCanonicalCommands(menu, contextMenu);
             customizeMenu?.Invoke(menu);
             RemoveStartPinCommands(menu);
             IReadOnlyDictionary<ShellContextCommand, uint> shellCommands =
@@ -116,13 +116,8 @@ internal static class ShellContextMenu
 
             uint selectedOffset = (uint)(selected - 1);
             string canonicalVerb = GetCanonicalVerb(contextMenu, selectedOffset);
-            if (canonicalVerb.Length > 0
-                && executeCanonicalCommand?.Invoke(canonicalVerb) == true)
-                return;
-
-
-            if (!InvokeShellCommand(contextMenu, ownerWindow, selectedOffset,
-                    screenLocation, workingDirectory))
+            if (!InvokeSelectedCommand(contextMenu, ownerWindow, selectedOffset,
+                    canonicalVerb, screenLocation, executeCanonicalCommand, workingDirectory))
             {
                 string commandName = canonicalVerb.Length > 0
                     ? canonicalVerb
@@ -161,6 +156,18 @@ internal static class ShellContextMenu
         }
 
         return commands;
+    }
+
+    private static void AddPropertiesShortcut(IntPtr menu, uint position)
+    {
+        // Update only the string, preserving the localized label, accelerator,
+        // invocation ID, state, icons, and extension-owned data in either theme.
+        var label = new StringBuilder(512);
+        if (NativeMethods.GetMenuString(menu, position, label,
+                label.Capacity, NativeMethods.MF_BYPOSITION) <= 0) return;
+        string text = label.ToString().Split('\t', 2)[0] + "\tAlt+Enter";
+        if (!NativeMethods.SetMenuItemText(menu, position, text))
+            AppLog.Debug(nameof(AddPropertiesShortcut), "Could not label the Properties shortcut.");
     }
 
     internal static bool TryMapMenuLabel(string label, out ShellContextCommand command)
@@ -306,15 +313,14 @@ internal static class ShellContextMenu
         RemoveRedundantSeparators(menu);
     }
 
-    internal static void RemoveUnavailableCanonicalCommands(IntPtr menu,
+    internal static void PrepareCanonicalCommands(IntPtr menu,
         NativeMethods.IContextMenu contextMenu)
     {
         ArgumentNullException.ThrowIfNull(contextMenu);
         if (menu == IntPtr.Zero)
             throw new ArgumentException("A menu handle is required.", nameof(menu));
 
-        RemoveHiddenCanonicalCommands(menu, contextMenu,
-            IsCanonicalCommandAvailable);
+        PrepareCanonicalCommandsCore(menu, contextMenu);
     }
 
     internal static void RemoveStartPinCommands(IntPtr menu)
@@ -352,17 +358,15 @@ internal static class ShellContextMenu
         }
     }
 
-    private static void RemoveHiddenCanonicalCommands(IntPtr menu,
-        NativeMethods.IContextMenu contextMenu,
-        Func<string, bool> isCanonicalCommandVisible)
+    private static void PrepareCanonicalCommandsCore(IntPtr menu,
+        NativeMethods.IContextMenu contextMenu)
     {
         int itemCount = NativeMethods.GetMenuItemCount(menu);
         for (int position = itemCount - 1; position >= 0; position--)
         {
             IntPtr submenu = NativeMethods.GetSubMenu(menu, position);
             if (submenu != IntPtr.Zero)
-                RemoveHiddenCanonicalCommands(submenu, contextMenu,
-                    isCanonicalCommandVisible);
+                PrepareCanonicalCommandsCore(submenu, contextMenu);
 
             uint commandId = GetMenuItemID(menu, position);
             if (commandId is 0 or uint.MaxValue or > 0x7FFF)
@@ -371,9 +375,13 @@ internal static class ShellContextMenu
             string canonicalVerb = GetCanonicalVerb(contextMenu,
                 commandId - 1);
             if (canonicalVerb.Length > 0
-                && !isCanonicalCommandVisible(canonicalVerb))
+                && !IsCanonicalCommandAvailable(canonicalVerb))
                 NativeMethods.DeleteMenu(menu, (uint)position,
                     NativeMethods.MF_BYPOSITION);
+            else if (canonicalVerb.Equals("properties", StringComparison.OrdinalIgnoreCase))
+                // Reuse the verb already queried for filtering, avoiding another
+                // round of calls into Shell extensions just to add a shortcut.
+                AddPropertiesShortcut(menu, (uint)position);
         }
 
         RemoveRedundantSeparators(menu);
@@ -399,6 +407,24 @@ internal static class ShellContextMenu
         }
     }
 
+    internal static bool InvokeSelectedCommand(NativeMethods.IContextMenu contextMenu,
+        nint ownerWindow, uint commandOffset, string canonicalVerb, Point screenLocation,
+        Func<string, bool>? executeCanonicalCommand = null, string? workingDirectory = null)
+    {
+        ArgumentNullException.ThrowIfNull(contextMenu);
+        ArgumentNullException.ThrowIfNull(canonicalVerb);
+        // Only the original Shell command retains the full Windows chooser,
+        // including Always. SHOpenWithDialog only supports opening once, and
+        // re-querying a live selection loses dynamic submenu command IDs.
+        if (canonicalVerb.Length > 0
+            && !canonicalVerb.Equals("openas", StringComparison.OrdinalIgnoreCase)
+            && executeCanonicalCommand?.Invoke(canonicalVerb) == true)
+            return true;
+
+        return InvokeShellCommand(contextMenu, ownerWindow, commandOffset,
+            screenLocation, workingDirectory);
+    }
+
     private static bool InvokeShellCommand(NativeMethods.IContextMenu contextMenu,
         IntPtr ownerWindow, uint commandOffset, Point? invocationPoint = null,
         string? workingDirectory = null)
@@ -421,6 +447,8 @@ internal static class ShellContextMenu
                 : default,
         };
         int result = contextMenu.InvokeCommand(ref invocation);
+        if (result is unchecked((int)0x800704C7) or unchecked((int)0x80004004))
+            return true; // User cancellation is a completed menu action.
         if (result < 0)
             AppLog.Debug(nameof(InvokeShellCommand),
                 $"IContextMenu.InvokeCommand returned 0x{result:X8}.");
@@ -434,6 +462,8 @@ internal static class ShellContextMenu
         ArgumentNullException.ThrowIfNull(canonicalVerb);
         return selectionCount == 1
                && canonicalVerb.Length > 0
+               // Keep the dynamic chooser on its original context and ID.
+               && !canonicalVerb.Equals("openas", StringComparison.OrdinalIgnoreCase)
                && IsCanonicalCommandAvailable(canonicalVerb);
     }
 
@@ -526,38 +556,6 @@ internal static class ShellContextMenu
         }
     }
 
-    internal static bool TryInvokeDefaultShellCommand(
-        NativeMethods.IContextMenu contextMenu, IntPtr ownerWindow)
-    {
-        ArgumentNullException.ThrowIfNull(contextMenu);
-
-        IntPtr menu = NativeMethods.CreatePopupMenu();
-        if (menu == IntPtr.Zero) return false;
-
-        try
-        {
-            if (contextMenu.QueryContextMenu(menu, 0, 1, 0x7FFF,
-                    NativeMethods.CMF_DEFAULTONLY) < 0)
-                return false;
-
-            uint commandId = GetMenuDefaultItem(menu, false, 0);
-            if (commandId is 0 or uint.MaxValue or > 0x7FFF)
-            {
-                int itemCount = NativeMethods.GetMenuItemCount(menu);
-                commandId = Enumerable.Range(0, Math.Max(0, itemCount))
-                    .Select(position => GetMenuItemID(menu, position))
-                    .FirstOrDefault(static id => id is > 0 and <= 0x7FFF);
-            }
-
-            return commandId is > 0 and <= 0x7FFF
-                && InvokeShellCommand(contextMenu, ownerWindow, commandId - 1);
-        }
-        finally
-        {
-            NativeMethods.DestroyMenu(menu);
-        }
-    }
-
     internal static bool TryInvokeNamedShellCommand(
         NativeMethods.IContextMenu contextMenu,
         IntPtr ownerWindow, params string[] verbs) =>
@@ -621,10 +619,6 @@ internal static class ShellContextMenu
 
     [DllImport("user32.dll")]
     private static extern uint GetMenuItemID(IntPtr menu, int position);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetMenuDefaultItem(IntPtr menu,
-        [MarshalAs(UnmanagedType.Bool)] bool byPosition, uint flags);
 
     private sealed class ShellContextMenuMessageWindow : NativeWindow, IDisposable
     {

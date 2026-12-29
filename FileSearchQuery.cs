@@ -30,9 +30,26 @@ internal sealed class FileNameSearchExpression
             ? FileSystemName.TranslateWin32Expression(pattern.ToUpperInvariant()) : pattern,
             pattern.IndexOfAny(['*', '?']) >= 0)).ToArray();
 
-    internal bool Matches(string name) =>
-        _includes.All(group => group.Any(pattern => pattern.Matches(name)))
-        && !_excludes.Any(pattern => pattern.Matches(name));
+    internal bool Matches(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        // This runs for every enumerated file. Avoid allocating captured LINQ
+        // predicates for each name and each group of alternative patterns.
+        foreach (Pattern[] group in _includes)
+        {
+            bool matched = false;
+            foreach (Pattern pattern in group)
+            {
+                if (!pattern.Matches(name)) continue;
+                matched = true;
+                break;
+            }
+            if (!matched) return false;
+        }
+        foreach (Pattern pattern in _excludes)
+            if (pattern.Matches(name)) return false;
+        return true;
+    }
 
     private sealed record Pattern(string Value, bool Wildcard)
     {
@@ -47,9 +64,8 @@ internal static class SearchFolders
     internal static string[] Normalize(string input, bool recursive)
     {
         ArgumentNullException.ThrowIfNull(input);
-        string[] paths = input.Split(';', StringSplitOptions.RemoveEmptyEntries
-                | StringSplitOptions.TrimEntries)
-            .Select(path => Environment.ExpandEnvironmentVariables(path.Trim('"')))
+        string[] paths = Split(input)
+            .Select(UserPathInput.Expand)
             .Select(path => Path.IsPathFullyQualified(path)
                 ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))
                 : throw new ArgumentException($"Use a full folder path: {path}"))
@@ -63,6 +79,56 @@ internal static class SearchFolders
                     ? parent : parent + Path.DirectorySeparatorChar,
                     StringComparison.OrdinalIgnoreCase))).ToArray()
             : paths;
+    }
+
+    internal static string Format(IEnumerable<string> folders)
+    {
+        ArgumentNullException.ThrowIfNull(folders);
+        return string.Join(";", folders.Select(path =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(path);
+            if (path.Contains('"'))
+                throw new ArgumentException("A folder path cannot contain a double quote.", nameof(folders));
+            return path.Contains(';') || path.AsSpan().Trim().Length != path.Length
+                ? $"\"{path}\"" : path;
+        }));
+    }
+
+    private static IEnumerable<string> Split(string input)
+    {
+        int position = 0;
+        while (position < input.Length)
+        {
+            while (position < input.Length && (char.IsWhiteSpace(input[position]) || input[position] == ';'))
+                position++;
+            if (position == input.Length) yield break;
+
+            string path;
+            if (input[position] == '"')
+            {
+                int start = ++position;
+                int end = input.IndexOf('"', start);
+                if (end < 0)
+                    throw new ArgumentException("Close the quoted folder path in Look in.", nameof(input));
+                path = input[start..end];
+                position = end + 1;
+                while (position < input.Length && char.IsWhiteSpace(input[position])) position++;
+                if (position < input.Length && input[position] != ';')
+                    throw new ArgumentException("Separate folder paths with a semicolon after the closing quote.", nameof(input));
+            }
+            else
+            {
+                int start = position;
+                while (position < input.Length && input[position] != ';')
+                {
+                    if (input[position] == '"')
+                        throw new ArgumentException("Put double quotes around the whole folder path.", nameof(input));
+                    position++;
+                }
+                path = input[start..position].Trim();
+            }
+            if (path.Length > 0) yield return path;
+        }
     }
 }
 

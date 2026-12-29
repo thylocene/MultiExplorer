@@ -8,7 +8,7 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(@"C:\site1", @"C:\site2",
+            using var form = CreateDialog(@"C:\site1", @"C:\site2",
                 (_, _, _) => Task.FromResult<Guid?>(null));
             TextBox leftPath = Find<TextBox>(form, "compareLeftPath");
             TextBox rightPath = Find<TextBox>(form, "compareRightPath");
@@ -39,7 +39,7 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(@"C:\site1", @"C:\site2",
+            using var form = CreateDialog(@"C:\site1", @"C:\site2",
                 (_, _, _) => Task.FromResult<Guid?>(null));
             TextBox leftPath = Find<TextBox>(form, "compareLeftPath");
             TextBox rightPath = Find<TextBox>(form, "compareRightPath");
@@ -72,7 +72,7 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(@"C:\site1", @"C:\site2",
+            using var form = CreateDialog(@"C:\site1", @"C:\site2",
                 (_, _, _) => Task.FromResult<Guid?>(null));
             var left = new Dictionary<string, FolderItemSnapshot>(
                 StringComparer.OrdinalIgnoreCase);
@@ -104,8 +104,7 @@ public sealed class FolderCompareDialogTests
             });
             Assert.Equal("Compared 4 files per pane; 4 matches shown; no differences.",
                 Find<Label>(form, "comparisonStatus").Text);
-            Assert.True(Find<RoundedButton>(form,
-                "compareCopyAllLeftToRight").Enabled);
+            Assert.True(BulkAction(form, "miCopyLeftToRight").Enabled);
             Assert.False(Find<RoundedButton>(form,
                 "compareReviewActions").Enabled);
             grid.Rows[0].Cells[4].Value = "Copy right → left";
@@ -119,7 +118,7 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(@"C:\site1", @"C:\site2",
+            using var form = CreateDialog(@"C:\site1", @"C:\site2",
                 (_, _, _) => Task.FromResult<Guid?>(null));
             var left = new Dictionary<string, FolderItemSnapshot>(
                 StringComparer.OrdinalIgnoreCase);
@@ -172,7 +171,7 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(@"C:\site1", @"C:\site2",
+            using var form = CreateDialog(@"C:\site1", @"C:\site2",
                 (_, _, _) => Task.FromResult<Guid?>(null));
             var left = new Dictionary<string, FolderItemSnapshot>(
                 StringComparer.OrdinalIgnoreCase);
@@ -229,20 +228,16 @@ public sealed class FolderCompareDialogTests
             rows["similar-times.txt"].Cells[4].Value = "Copy right → left";
             Assert.Equal("Skip", rows["left-newer.txt"].Cells[4].Value);
 
-            Click(Find<RoundedButton>(form, "compareCopyAllLeftToRight"));
+            Click(BulkAction(form, "miCopyLeftToRight"));
             Assert.All(grid.Rows.Cast<DataGridViewRow>(), row =>
                 Assert.Equal("Copy left → right", row.Cells[4].Value));
-            Click(Find<RoundedButton>(form, "compareCopyAllRightToLeft"));
+            Click(BulkAction(form, "miCopyRightToLeft"));
             Assert.All(grid.Rows.Cast<DataGridViewRow>(), row =>
                 Assert.Equal("Copy right → left", row.Cells[4].Value));
             Assert.Contains("3 selected",
                 Find<Label>(form, "comparisonStatus").Text);
 
-            RoundedButton skipAll = Find<RoundedButton>(form, "compareSkipAll");
-            skipAll.GetType().GetMethod("OnClick",
-                System.Reflection.BindingFlags.Instance
-                | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(skipAll, [EventArgs.Empty]);
+            BulkAction(form, "miSkipAll").PerformClick();
             Assert.All(grid.Rows.Cast<DataGridViewRow>(), row =>
                 Assert.Equal("Skip", row.Cells[4].Value));
             Assert.Contains("0 selected",
@@ -257,7 +252,7 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(@"C:\site1", @"C:\site2",
+            using var form = CreateDialog(@"C:\site1", @"C:\site2",
                 (_, _, _) => Task.FromResult<Guid?>(null));
             DateTime modified = new(2026, 9, 1, 12, 0, 0, DateTimeKind.Utc);
             var leftOnly = new FolderItemSnapshot("left-only.txt", false, false,
@@ -302,11 +297,11 @@ public sealed class FolderCompareDialogTests
             Assert.Equal("Skip", rows["conflict"].Cells[4].Value);
             Assert.Contains("2 selected",
                 Find<Label>(form, "comparisonStatus").Text);
-            Click(Find<RoundedButton>(form, "compareCopyAllLeftToRight"));
+            Click(BulkAction(form, "miCopyLeftToRight"));
             Assert.Equal("Copy left → right", rows["left-only.txt"].Cells[4].Value);
             Assert.Equal("Skip", rows["right-only.txt"].Cells[4].Value);
             Assert.Equal("Skip", rows["conflict"].Cells[4].Value);
-            Click(Find<RoundedButton>(form, "compareCopyAllRightToLeft"));
+            Click(BulkAction(form, "miCopyRightToLeft"));
             Assert.Equal("Skip", rows["left-only.txt"].Cells[4].Value);
             Assert.Equal("Copy right → left", rows["right-only.txt"].Cells[4].Value);
             Assert.Equal("Skip", rows["conflict"].Cells[4].Value);
@@ -318,7 +313,7 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(@"C:\site1", @"C:\site2",
+            using var form = CreateDialog(@"C:\site1", @"C:\site2",
                 (_, _, _) => Task.FromResult<Guid?>(null));
             DataGridView grid = Find<DataGridView>(form, "comparisonGrid");
 
@@ -370,25 +365,25 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(
-                @"\\192.168.1.116\storage_sdb\MultiExplorer-latest\a very long nested folder name\documents",
-                @"\\192.168.1.116\storage_sdb\MultiExplorer-archive\a very long nested folder name\documents",
+            using var form = CreateDialog(
+                @"\\192.0.2.116\sample-share\MultiExplorer-latest\a very long nested folder name\documents",
+                @"\\192.0.2.116\sample-share\MultiExplorer-archive\a very long nested folder name\documents",
                 (_, _, _) => Task.FromResult<Guid?>(null));
 
             Assert.Equal(AutoScaleMode.Dpi, form.AutoScaleMode);
-            Assert.Equal(new SizeF(96f, 96f), form.AutoScaleDimensions);
+            Assert.Equal(new SizeF(form.DeviceDpi, form.DeviceDpi), form.AutoScaleDimensions);
             Find<CheckBox>(form, "compareChecksums").Checked = checksums;
 
             RoundedButton[] buttons =
             [
                 Find<RoundedButton>(form, "compareBrowseLeft"),
                 Find<RoundedButton>(form, "compareBrowseRight"),
-                Find<RoundedButton>(form, "compareCopyAllLeftToRight"),
-                Find<RoundedButton>(form, "compareCopyAllRightToLeft"),
-                Find<RoundedButton>(form, "compareSkipAll"),
+                Find<RoundedButton>(form, "btnTextCompare"),
+                Find<RoundedButton>(form, "btnBulkActions"),
                 Find<RoundedButton>(form, "compareAgain"),
                 Find<RoundedButton>(form, "compareReviewActions"),
                 Find<RoundedButton>(form, "compareClose"),
+                Find<RoundedButton>(form, "btnDifferenceFilter"),
             ];
             DataGridView grid = Find<DataGridView>(form, "comparisonGrid");
             Size originalButtonSize = buttons[0].Size;
@@ -414,8 +409,8 @@ public sealed class FolderCompareDialogTests
             }
             AssertControlsFit(form);
             AssertNoOverlap(buttons);
-            Assert.Equal(buttons[6].Top, buttons[7].Top);
-            Assert.Equal(buttons[6].Height, buttons[7].Height);
+            Assert.Equal(Find<RoundedButton>(form, "compareReviewActions").Top, Find<RoundedButton>(form, "compareClose").Top);
+            Assert.Equal(Find<RoundedButton>(form, "compareReviewActions").Height, Find<RoundedButton>(form, "compareClose").Height);
         });
     }
 
@@ -438,7 +433,7 @@ public sealed class FolderCompareDialogTests
             using var form = new FolderSyncReviewDialog(plan);
 
             Assert.Equal(AutoScaleMode.Dpi, form.AutoScaleMode);
-            Assert.Equal(new SizeF(96f, 96f), form.AutoScaleDimensions);
+            Assert.Equal(new SizeF(form.DeviceDpi, form.DeviceDpi), form.AutoScaleDimensions);
             RoundedButton start = Find<RoundedButton>(form, "reviewStartOperations");
             RoundedButton cancel = Find<RoundedButton>(form, "reviewCancel");
             Size originalButtonSize = start.Size;
@@ -491,7 +486,7 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(@"C:\left", @"C:\right",
+            using var form = CreateDialog(@"C:\left", @"C:\right",
                 (_, _, _) => Task.FromResult<Guid?>(null));
             var grid = Find<DataGridView>(form, "comparisonGrid");
             var checkbox = Find<CheckBox>(form, "compareChecksums");
@@ -563,12 +558,12 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(@"C:\left", @"C:\right",
+            using var form = CreateDialog(@"C:\left", @"C:\right",
                 (_, _, _) => Task.FromResult<Guid?>(null));
             var grid = Find<DataGridView>(form, "comparisonGrid");
             var checkbox = Find<CheckBox>(form, "compareChecksums");
             Assert.True(grid.AllowUserToResizeColumns);
-            Assert.Equal(120, grid.Columns[4].Width);
+            Assert.Equal((int)Math.Round(120f * form.DeviceDpi / 96f), grid.Columns[4].Width);
             Assert.All(grid.Columns.Cast<DataGridViewColumn>(), column =>
                 Assert.Equal(DataGridViewTriState.True, column.Resizable));
             int[] widths = grid.Columns.Cast<DataGridViewColumn>()
@@ -604,14 +599,14 @@ public sealed class FolderCompareDialogTests
     {
         RunOnSta(() =>
         {
-            using var form = new FolderCompareDialog(@"C:\left", @"C:\right", (_, _, _) => Task.FromResult<Guid?>(null));
+            using var form = CreateDialog(@"C:\left", @"C:\right", (_, _, _) => Task.FromResult<Guid?>(null));
             var items = Enumerable.Range(0, 1005).Select(index => new FolderItemSnapshot(
                 $"file-{index:D4}.txt", false, false, 10, DateTime.UtcNow)).ToDictionary(item => item.RelativePath);
             var comparison = new FolderComparisonResult(@"C:\left", @"C:\right", [], items, items);
             form.ShowComparisonResult(comparison);
             var grid = Find<DataGridView>(form, "comparisonGrid");
             Assert.Equal(1005, grid.Rows.Count);
-            Click(Find<RoundedButton>(form, "compareCopyAllLeftToRight"));
+            Click(BulkAction(form, "miCopyLeftToRight"));
             Assert.All(grid.Rows.Cast<DataGridViewRow>(), row => Assert.Equal("Copy left → right", row.Cells[4].Value));
             var selections = grid.Rows.Cast<DataGridViewRow>().Select(row => new FolderSyncSelection(
                 (FolderDifference)row.Tag!, FolderSyncAction.CopyLeftToRight));
@@ -620,7 +615,7 @@ public sealed class FolderCompareDialogTests
             Find<CheckBox>(form, "compareChecksums").Checked = true;
             Assert.Empty(grid.Rows);
             Assert.False(Find<RoundedButton>(form, "compareReviewActions").Enabled);
-            Assert.False(Find<RoundedButton>(form, "compareCopyAllLeftToRight").Enabled);
+            Assert.False(BulkAction(form, "miCopyLeftToRight").Enabled);
             Assert.True(Find<RoundedButton>(form, "compareAgain").Enabled);
             Assert.Contains("Comparison option changed", Find<Label>(form, "comparisonStatus").Text);
 
@@ -629,9 +624,453 @@ public sealed class FolderCompareDialogTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DifferenceFilters_PreserveChoicesAndSortAndExcludeHiddenActionsFromReview(bool checksums)
+    {
+        RunOnSta(() =>
+        {
+            using var form = CreateDialog(@"C:\left", @"C:\right", (_, _, _) => Task.FromResult<Guid?>(null));
+            FolderComparisonResult comparison = FilterComparison(checksums);
+            form.ShowComparisonResult(comparison);
+            var grid = Find<DataGridView>(form, "comparisonGrid");
+            DataGridViewRow same = grid.Rows.Cast<DataGridViewRow>().Single(row =>
+                row.Tag is FolderDifference { Kind: FolderDifferenceKind.Same });
+            DataGridViewRow leftOnly = grid.Rows.Cast<DataGridViewRow>().Single(row =>
+                row.Tag is FolderDifference { Kind: FolderDifferenceKind.OnlyLeft });
+            same.Cells[4].Value = "Delete left";
+            grid.Sort(grid.Columns[1], System.ComponentModel.ListSortDirection.Descending);
+
+            Category(form, FolderDifferenceKind.Same).PerformClick();
+            Category(form, FolderDifferenceKind.OnlyLeft).PerformClick();
+
+            Assert.False(same.Visible);
+            Assert.False(leftOnly.Visible);
+            Assert.Same(grid.Columns[1], grid.SortedColumn);
+            Assert.Equal(SortOrder.Descending, grid.SortOrder);
+            Assert.Contains("Showing 7 of 9", Find<Label>(form, "lblDifferenceFilterStatus").Text);
+            Click(BulkAction(form, "miSkipAll"));
+            Assert.All(grid.Rows.Cast<DataGridViewRow>().Where(row => row.Visible),
+                row => Assert.Equal("Skip", row.Cells[4].Value));
+            Assert.Equal("Delete left", same.Cells[4].Value);
+            Assert.Equal("Copy left → right", leftOnly.Cells[4].Value);
+            Assert.False(Find<RoundedButton>(form, "compareReviewActions").Enabled);
+
+            Click(BulkAction(form, "miCopyLeftToRight"));
+            IReadOnlyList<FolderSyncSelection> selected = Selections(form);
+            Assert.DoesNotContain(selected, item => item.Difference.Kind is FolderDifferenceKind.Same or FolderDifferenceKind.OnlyLeft);
+            IReadOnlyList<FolderSyncPlanItem> plan = FolderComparisonService.BuildPlan(comparison, selected);
+            Assert.NotEmpty(plan);
+            Assert.DoesNotContain(plan, item => item.SourcePath.EndsWith("match.txt", StringComparison.OrdinalIgnoreCase)
+                || item.SourcePath.EndsWith("OnlyLeft.txt", StringComparison.OrdinalIgnoreCase));
+
+            Click(FilterAction(form, "miShowAllDifferences"));
+            Assert.All(grid.Rows.Cast<DataGridViewRow>(), row => Assert.True(row.Visible));
+            Assert.Equal("Delete left", same.Cells[4].Value);
+            Assert.Equal("Copy left → right", leftOnly.Cells[4].Value);
+            Assert.Same(grid.Columns[1], grid.SortedColumn);
+            Assert.Contains(Selections(form), item => item.Difference.Kind == FolderDifferenceKind.Same
+                && item.Action == FolderSyncAction.DeleteLeft);
+        });
+    }
+
+    [Fact]
+    public void DifferenceFilters_HidingEveryCategoryDisablesActionsAndShowAllRestoresRows()
+    {
+        RunOnSta(() =>
+        {
+            using var form = CreateDialog(@"C:\left", @"C:\right", (_, _, _) => Task.FromResult<Guid?>(null));
+            form.ShowComparisonResult(FilterComparison(checksums: true));
+            var grid = Find<DataGridView>(form, "comparisonGrid");
+            foreach (FolderDifferenceKind kind in Enum.GetValues<FolderDifferenceKind>())
+                Category(form, kind).Checked = false;
+
+            Assert.Equal(9, grid.Rows.Count);
+            Assert.DoesNotContain(grid.Rows.Cast<DataGridViewRow>(), row => row.Visible);
+            Assert.Empty(Selections(form));
+            Assert.Contains("Showing 0 of 9", Find<Label>(form, "lblDifferenceFilterStatus").Text);
+            foreach (string name in new[] { "miCopyLeftToRight", "miCopyRightToLeft", "miSkipAll" })
+                Assert.False(BulkAction(form, name).Enabled);
+            Assert.False(Find<RoundedButton>(form, "compareReviewActions").Enabled);
+            Assert.False(Find<RoundedButton>(form, "btnBulkActions").Enabled);
+            Assert.True(Find<RoundedButton>(form, "btnDifferenceFilter").Enabled);
+            Assert.True(FilterAction(form, "miShowAllDifferences").Enabled);
+
+            Click(FilterAction(form, "miShowAllDifferences"));
+            Assert.All(grid.Rows.Cast<DataGridViewRow>(), row => Assert.True(row.Visible));
+            Assert.True(BulkAction(form, "miCopyLeftToRight").Enabled);
+            Assert.False(FilterAction(form, "miShowAllDifferences").Enabled);
+        });
+    }
+
+    [Fact]
+    public void DifferenceFilters_RetainCategoriesAcrossComparisonsAndUpdateMatchLabels()
+    {
+        RunOnSta(() =>
+        {
+            using var form = CreateDialog(@"C:\left", @"C:\right", (_, _, _) => Task.FromResult<Guid?>(null));
+            form.ShowComparisonResult(FilterComparison(checksums: false));
+            Assert.StartsWith("Same size/time", Category(form, FolderDifferenceKind.Same).Text);
+            ContextMenuStrip menu = Find<RoundedButton>(form, "btnDifferenceFilter").ContextMenuStrip!;
+            ((ToolStripMenuItem)menu.Items["miHideMatchingDifferences"]!).PerformClick();
+            Assert.False(Category(form, FolderDifferenceKind.Same).Checked);
+
+            Find<CheckBox>(form, "compareChecksums").Checked = true;
+            Assert.False(Find<RoundedButton>(form, "btnDifferenceFilter").Enabled);
+            form.ShowComparisonResult(FilterComparison(checksums: true));
+            Assert.StartsWith("Same contents", Category(form, FolderDifferenceKind.Same).Text);
+            Assert.False(Category(form, FolderDifferenceKind.Same).Checked);
+            Assert.DoesNotContain(Find<DataGridView>(form, "comparisonGrid").Rows.Cast<DataGridViewRow>(),
+                row => row.Visible && row.Tag is FolderDifference { Kind: FolderDifferenceKind.Same });
+        });
+    }
+
+    [Fact]
+    public void DifferenceFilters_OnlyListCategoriesPresentInTheComparison()
+    {
+        RunOnSta(() =>
+        {
+            using var form = CreateDialog(@"C:\left", @"C:\right", (_, _, _) => Task.FromResult<Guid?>(null));
+            form.ShowComparisonResult(FilterComparison(checksums: true));
+            Category(form, FolderDifferenceKind.OnlyLeft).PerformClick();
+
+            var match = new FolderItemSnapshot("match.txt", false, false, 10, DateTime.UtcNow, new string('A', 64));
+            var items = new Dictionary<string, FolderItemSnapshot> { [match.RelativePath] = match };
+            form.ShowComparisonResult(new FolderComparisonResult(@"C:\left", @"C:\right", [], items, items, true));
+
+            foreach (FolderDifferenceKind kind in Enum.GetValues<FolderDifferenceKind>())
+                Assert.Equal(kind == FolderDifferenceKind.Same, Category(form, kind).Available);
+            Assert.Equal("All categories ▾", Find<RoundedButton>(form, "btnDifferenceFilter").Text);
+
+            Category(form, FolderDifferenceKind.Same).PerformClick();
+            Assert.True(Category(form, FolderDifferenceKind.Same).Available);
+            Assert.True(Category(form, FolderDifferenceKind.Same).Enabled);
+            Assert.Equal("0 of 1 categories ▾", Find<RoundedButton>(form, "btnDifferenceFilter").Text);
+
+            form.ShowComparisonResult(FilterComparison(checksums: true));
+            Assert.All(Enum.GetValues<FolderDifferenceKind>(), kind => Assert.True(Category(form, kind).Available));
+            Assert.False(Category(form, FolderDifferenceKind.OnlyLeft).Checked);
+            Assert.False(Category(form, FolderDifferenceKind.Same).Checked);
+
+            form.ShowComparisonResult(new FolderComparisonResult(@"C:\left", @"C:\right", [],
+                new Dictionary<string, FolderItemSnapshot>(), new Dictionary<string, FolderItemSnapshot>()));
+            Assert.All(Enum.GetValues<FolderDifferenceKind>(), kind => Assert.False(Category(form, kind).Available));
+            Assert.False(Find<RoundedButton>(form, "btnDifferenceFilter").Enabled);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DifferenceFilters_MenuDismissesOutsideClickAndEscape(bool dark)
+    {
+        await PanelInitialLoadingTests.RunOnStaAsync(async host =>
+        {
+            ApplicationTheme previous = ThemeManager.Current;
+            try
+            {
+                ThemeManager.SetCurrent(dark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                using var form = CreateDialog(@"C:\left", @"C:\right", (_, _, _) => Task.FromResult<Guid?>(null));
+                form.ShowComparisonResult(FilterComparison(checksums: true));
+                host.ClientSize = form.ClientSize;
+                // Show the real controls without starting a scan of the model paths.
+                host.Controls.Add(form.Controls[0]);
+                RoundedButton filter = Find<RoundedButton>(host, "btnDifferenceFilter");
+                ContextMenuStrip menu = filter.ContextMenuStrip!;
+                var grid = Find<DataGridView>(host, "comparisonGrid");
+                var leftPath = Find<TextBox>(host, "compareLeftPath");
+
+                // Posted mouse messages go through the real WinForms menu filter.
+                // Direct SendMessage/PerformClick calls bypass click-away handling.
+                Click(filter);
+                menu.Location = new Point(-30000, -30000);
+                PostClick(leftPath, new Point(10, 10));
+                await WaitForMenuDismissalAsync(menu);
+
+                grid.CurrentCell = grid.Rows.Cast<DataGridViewRow>().Single(row =>
+                    row.Tag is FolderDifference { Kind: FolderDifferenceKind.Same }).Cells[0];
+                Click(filter);
+                menu.Location = new Point(-30000, -30000);
+                ToolStripMenuItem category = menu.Items.OfType<ToolStripMenuItem>()
+                    .Single(item => item.Tag is FolderDifferenceKind.Same);
+                PostClick(menu, new Point(category.Bounds.Left + 20, category.Bounds.Top + category.Height / 2));
+                await Task.Delay(80);
+                Assert.False(category.Checked);
+                Assert.True(menu.Visible);
+                PostClick(leftPath, new Point(10, 10));
+                await WaitForMenuDismissalAsync(menu);
+
+                Click(filter);
+                menu.Location = new Point(-30000, -30000);
+                ToolStripMenuItem leftOnly = menu.Items.OfType<ToolStripMenuItem>()
+                    .Single(item => item.Tag is FolderDifferenceKind.OnlyLeft);
+                PostClick(menu, new Point(leftOnly.Bounds.Left + 20, leftOnly.Bounds.Top + leftOnly.Height / 2));
+                await Task.Delay(80);
+                Assert.False(leftOnly.Checked);
+                Assert.True(menu.Visible);
+                // While the popup has mouse capture, an outside click can be
+                // delivered to the popup itself with out-of-bounds coordinates.
+                PostClick(menu, new Point(-20, -20));
+                await WaitForMenuDismissalAsync(menu);
+
+                foreach (Keys key in new[] { Keys.Escape, Keys.Enter })
+                {
+                    Click(filter);
+                    menu.Location = new Point(-30000, -30000);
+                    category.Select();
+                    bool checkedBefore = category.Checked;
+                    Assert.True(NativeMethods.PostMessage(menu.Handle, 0x0100, (IntPtr)key, IntPtr.Zero));
+                    Assert.True(NativeMethods.PostMessage(menu.Handle, 0x0101, (IntPtr)key, IntPtr.Zero));
+                    await WaitForMenuDismissalAsync(menu);
+                    Assert.Equal(checkedBefore, category.Checked);
+                    Assert.True(host.Visible);
+                }
+
+                Click(filter);
+                menu.Location = new Point(-30000, -30000);
+                ToolStripItem showAll = menu.Items["miShowAllDifferences"]!;
+                PostClick(menu, new Point(showAll.Bounds.Left + 20, showAll.Bounds.Top + showAll.Height / 2));
+                await WaitForMenuDismissalAsync(menu);
+                Assert.All(grid.Rows.Cast<DataGridViewRow>(), row => Assert.True(row.Visible));
+            }
+            finally { ThemeManager.SetCurrent(previous); }
+        });
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task SyncMenus_DirectMouseMessagesDismissWithoutSwallowingInput(bool dark, bool actions)
+    {
+        await PanelInitialLoadingTests.RunOnStaAsync(async host =>
+        {
+            ApplicationTheme previous = ThemeManager.Current;
+            try
+            {
+                ThemeManager.SetCurrent(dark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                using var form = CreateDialog(@"C:\left", @"C:\right", (_, _, _) => Task.FromResult<Guid?>(null));
+                form.ShowComparisonResult(FilterComparison(checksums: true));
+                host.ClientSize = form.ClientSize;
+                host.Controls.Add(form.Controls[0]);
+                RoundedButton filter = Find<RoundedButton>(host, actions ? "btnBulkActions" : "btnDifferenceFilter");
+                ContextMenuStrip menu = filter.ContextMenuStrip!;
+                foreach (string name in new[] { "compareLeftPath", "lblDifferenceFilterStatus", "comparisonGrid" })
+                {
+                    Click(filter);
+                    menu.Location = new Point(-30000, -30000);
+                    Assert.True(menu.Visible);
+                    Control target = Find<Control>(host, name);
+                    bool received = false;
+                    MouseEventHandler recordClick = (_, _) => received = true;
+                    target.MouseDown += recordClick;
+                    try
+                    {
+                        // SendMessage bypasses both Application message filters
+                        // and the ToolStrip modal menu loop.
+                        IntPtr point = (IntPtr)((10 << 16) | 10);
+                        NativeMethods.SendMessageI(target.Handle, 0x0201, (IntPtr)1, point);
+                        NativeMethods.SendMessageI(target.Handle, 0x0202, IntPtr.Zero, point);
+                    }
+                    finally { target.MouseDown -= recordClick; }
+                    Assert.True(received);
+                    await WaitForMenuDismissalAsync(menu);
+                }
+
+                Click(filter);
+                Assert.True(menu.Visible);
+                Click(filter);
+                Assert.False(menu.Visible);
+                Click(filter);
+                Assert.True(menu.Visible);
+                menu.Close();
+            }
+            finally { ThemeManager.SetCurrent(previous); }
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActionsMenu_PostedClicksAndEscapeDismissWithoutChangingActions(bool dark)
+    {
+        await PanelInitialLoadingTests.RunOnStaAsync(async host =>
+        {
+            ApplicationTheme previous = ThemeManager.Current;
+            try
+            {
+                ThemeManager.SetCurrent(dark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+                using var form = CreateDialog(@"C:\left", @"C:\right", (_, _, _) => Task.FromResult<Guid?>(null));
+                form.ShowComparisonResult(FilterComparison(checksums: true));
+                host.ClientSize = form.ClientSize;
+                host.Controls.Add(form.Controls[0]);
+                var button = Find<RoundedButton>(host, "btnBulkActions");
+                ContextMenuStrip menu = button.ContextMenuStrip!;
+                FolderSyncSelection[] original = Selections(form).OrderBy(item => item.Difference.RelativePath).ToArray();
+                foreach (string name in new[] { "compareLeftPath", "lblDifferenceFilterStatus", "comparisonGrid" })
+                {
+                    Click(button);
+                    menu.Location = new Point(-30000, -30000);
+                    Assert.True(menu.Visible);
+                    PostClick(Find<Control>(host, name), new Point(10, 10));
+                    await WaitForMenuDismissalAsync(menu);
+                    Assert.Equal(original, Selections(form).OrderBy(item => item.Difference.RelativePath).ToArray());
+                }
+                Click(button);
+                menu.Location = new Point(-30000, -30000);
+                PostClick(menu, new Point(-20, -20));
+                await WaitForMenuDismissalAsync(menu);
+                Click(button);
+                menu.Location = new Point(-30000, -30000);
+                PostClick(button, new Point(10, 10));
+                await WaitForMenuDismissalAsync(menu);
+                Assert.Equal(original, Selections(form).OrderBy(item => item.Difference.RelativePath).ToArray());
+                Click(button);
+                menu.Location = new Point(-30000, -30000);
+                menu.Items["miSkipAll"]!.Select();
+                Assert.True(NativeMethods.PostMessage(menu.Handle, 0x0100, (IntPtr)Keys.Escape, IntPtr.Zero));
+                Assert.True(NativeMethods.PostMessage(menu.Handle, 0x0101, (IntPtr)Keys.Escape, IntPtr.Zero));
+                await WaitForMenuDismissalAsync(menu);
+                Assert.Equal(original, Selections(form).OrderBy(item => item.Difference.RelativePath).ToArray());
+                Click(button);
+                menu.Location = new Point(-30000, -30000);
+                menu.Items["miSkipAll"]!.Select();
+                Assert.True(NativeMethods.PostMessage(menu.Handle, 0x0100, (IntPtr)Keys.Enter, IntPtr.Zero));
+                Assert.True(NativeMethods.PostMessage(menu.Handle, 0x0101, (IntPtr)Keys.Enter, IntPtr.Zero));
+                await WaitForMenuDismissalAsync(menu);
+                Assert.All(Selections(form), selection => Assert.Equal(FolderSyncAction.Skip, selection.Action));
+                Assert.True(host.Visible);
+            }
+            finally { ThemeManager.SetCurrent(previous); }
+        });
+    }
+
+    private static void PostClick(Control target, Point location)
+    {
+        IntPtr position = (IntPtr)((location.Y << 16) | (location.X & 0xffff));
+        Assert.True(NativeMethods.PostMessage(target.Handle, 0x0201, (IntPtr)1, position));
+        Assert.True(NativeMethods.PostMessage(target.Handle, 0x0202, IntPtr.Zero, position));
+    }
+
+    private static async Task WaitForMenuDismissalAsync(ContextMenuStrip menu)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+        while (menu.Visible && DateTime.UtcNow < deadline) await Task.Delay(15);
+        Assert.False(menu.Visible);
+    }
+
+    private static ToolStripMenuItem Category(FolderCompareDialog form, FolderDifferenceKind kind) =>
+        Find<RoundedButton>(form, "btnDifferenceFilter").ContextMenuStrip!.Items.OfType<ToolStripMenuItem>()
+            .Single(item => item.Tag is FolderDifferenceKind category && category == kind);
+
+    private static IReadOnlyList<FolderSyncSelection> Selections(FolderCompareDialog form) =>
+        (IReadOnlyList<FolderSyncSelection>)typeof(FolderCompareDialog).GetMethod("GetSelections",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(form, null)!;
+
+    private static FolderComparisonResult FilterComparison(bool checksums)
+    {
+        DateTime time = new(2026, 10, 27, 0, 0, 0, DateTimeKind.Utc);
+        var left = new Dictionary<string, FolderItemSnapshot>();
+        var right = new Dictionary<string, FolderItemSnapshot>();
+        var differences = new List<FolderDifference>();
+        foreach (FolderDifferenceKind kind in Enum.GetValues<FolderDifferenceKind>())
+        {
+            if (kind == FolderDifferenceKind.Same) continue;
+            string name = kind + ".txt";
+            FolderItemSnapshot? leftItem = kind == FolderDifferenceKind.OnlyRight ? null
+                : new(name, false, kind == FolderDifferenceKind.ReparsePoint, 10, time, new string('A', 64));
+            FolderItemSnapshot? rightItem = kind == FolderDifferenceKind.OnlyLeft ? null
+                : new(name, kind == FolderDifferenceKind.TypeConflict, false,
+                    kind == FolderDifferenceKind.DifferentSize ? 20 : 10, time.AddMinutes(1), new string('B', 64));
+            if (leftItem is not null) left.Add(name, leftItem);
+            if (rightItem is not null) right.Add(name, rightItem);
+            differences.Add(new(name, kind, leftItem, rightItem));
+        }
+        var match = new FolderItemSnapshot("match.txt", false, false, 10, time, new string('C', 64));
+        left.Add(match.RelativePath, match);
+        right.Add(match.RelativePath, match);
+        return new(@"C:\left", @"C:\right", differences, left, right, checksums);
+    }
+
+    [Fact]
+    public async Task SyncCopies_StartOneBatchWithAllDestinationsAndBothDirections()
+    {
+        await PanelInitialLoadingTests.RunOnStaAsync(async _ =>
+        {
+            int calls = 0;
+            IReadOnlyList<FileOperationCopyItem>? submitted = null;
+            using var form = new FolderCompareDialog(@"C:\left", @"C:\right",
+                (_, _, _) => throw new InvalidOperationException("Copies must use the shared batch."),
+                items => { calls++; submitted = items; return Task.FromResult<Guid?>(Guid.NewGuid()); });
+            FolderSyncPlanItem[] plan =
+            [
+                new(FolderSyncAction.CopyLeftToRight, @"C:\left\one\same.txt", @"C:\right\one", @"C:\right\one\same.txt"),
+                new(FolderSyncAction.CopyRightToLeft, @"C:\right\two\same.txt", @"C:\left\two", @"C:\left\two\same.txt"),
+                new(FolderSyncAction.DeleteLeft, @"C:\left\delete.txt", null, @"C:\left\delete.txt"),
+            ];
+            Assert.True(await form.StartCopiesAsync(plan));
+            Assert.Equal(1, calls);
+            Assert.Equal(new[]
+            {
+                new FileOperationCopyItem(plan[0].SourcePath, plan[0].DestinationDirectory!),
+                new FileOperationCopyItem(plan[1].SourcePath, plan[1].DestinationDirectory!),
+            }, submitted);
+            Assert.True(await form.StartCopiesAsync([]));
+            Assert.Equal(1, calls);
+        });
+    }
+
+    [Fact]
+    public async Task SyncPlan_StartsCopiesBeforeDeletionsAndDeletesNothingWhenCopiesCannotStart()
+    {
+        await PanelInitialLoadingTests.RunOnStaAsync(async _ =>
+        {
+            var order = new List<string>();
+            var deleted = new List<string[]>();
+            using var refusesCopies = new FolderCompareDialog(@"C:\left", @"C:\right",
+                (_, paths, _) => { order.Add("delete"); deleted.Add(paths.ToArray()); return Task.FromResult<Guid?>(Guid.NewGuid()); },
+                _ => { order.Add("copy"); return Task.FromResult<Guid?>(null); });
+            FolderSyncPlanItem[] plan =
+            [
+                new(FolderSyncAction.CopyLeftToRight, @"C:\left\one.txt", @"C:\right", @"C:\right\one.txt"),
+                new(FolderSyncAction.DeleteLeft, @"C:\left\gone.txt", null, @"C:\left\gone.txt"),
+            ];
+
+            string? failure = await refusesCopies.StartPlanAsync(plan);
+
+            Assert.NotNull(failure);
+            Assert.Contains("nothing was deleted", failure);
+            Assert.Empty(deleted);
+            Assert.Equal(["copy"], order);
+
+            // When both halves start, the copies are still dispatched first.
+            order.Clear();
+            using var accepts = new FolderCompareDialog(@"C:\left", @"C:\right",
+                (_, paths, _) => { order.Add("delete"); deleted.Add(paths.ToArray()); return Task.FromResult<Guid?>(Guid.NewGuid()); },
+                _ => { order.Add("copy"); return Task.FromResult<Guid?>(Guid.NewGuid()); });
+            Assert.Null(await accepts.StartPlanAsync(plan));
+            Assert.Equal(["copy", "delete"], order);
+            Assert.Equal([@"C:\left\gone.txt"], Assert.Single(deleted));
+        });
+    }
+
+    private static FolderCompareDialog CreateDialog(string left, string right,
+        Func<FileOperationKind, IEnumerable<string>, string?, Task<Guid?>> startOperation) =>
+        new(left, right, startOperation, _ => Task.FromResult<Guid?>(null));
+
     private static void Click(RoundedButton button) => button.GetType().GetMethod("OnClick",
         System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
         .Invoke(button, [EventArgs.Empty]);
+
+    private static void Click(ToolStripMenuItem item) => item.PerformClick();
+
+    private static ToolStripMenuItem BulkAction(Control parent, string name) =>
+        (ToolStripMenuItem)Find<RoundedButton>(parent, "btnBulkActions").ContextMenuStrip!.Items[name]!;
+
+    private static ToolStripMenuItem FilterAction(Control parent, string name) =>
+        (ToolStripMenuItem)Find<RoundedButton>(parent, "btnDifferenceFilter").ContextMenuStrip!.Items[name]!;
 
     private static void RunOnSta(Action action)
     {

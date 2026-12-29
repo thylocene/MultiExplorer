@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -53,11 +54,18 @@ internal interface IFileSearchService
         IProgress<SearchUpdate> progress, CancellationToken cancellationToken);
 }
 
-internal sealed class FileSearchService : IFileSearchService
+internal sealed class FileSearchService(int maximumContentReaders = 2) : IFileSearchService
 {
     internal const int MaximumHitPreviews = 100;
     internal const int ReadBufferSize = 32 * 1024;
     internal const int MaximumRegexCharacters = 32 * 1024 * 1024;
+    // Ordinary whitespace, form feeds and backspaces are accepted as text.
+    // SearchValues lets the runtime skip long runs of printable characters
+    // with its vectorized span search instead of visiting every character.
+    private static readonly SearchValues<char> BinaryControls = SearchValues.Create(
+        "\0\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u000B"
+        + "\u000E\u000F\u0010\u0011\u0012\u0013\u0014\u0015"
+        + "\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F");
     private sealed record Candidate(string Path, long Size);
 
     static FileSearchService()
@@ -75,19 +83,34 @@ internal sealed class FileSearchService : IFileSearchService
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(pause);
         ArgumentNullException.ThrowIfNull(progress);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumContentReaders, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumContentReaders, 2);
         return Task.Run(() => RunAsync(options, pause, progress, cancellationToken),
             CancellationToken.None);
     }
 
-    private static async Task<SearchStatistics> RunAsync(FileSearchOptions options,
+    internal static int GetContentReaderCount(FileSearchOptions options, int maximumReaders,
+        Func<string, DriveType>? getDriveType = null, int? processorCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumReaders, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumReaders, 2);
+        if (options.Content is null || options.Content.RegularExpression is not null) return 1;
+        getDriveType ??= static root => new DriveInfo(root).DriveType;
+        if (options.Folders.Any(path => ExplorerHost.IsNetworkPath(path, getDriveType))) return 1;
+        return Math.Min(maximumReaders, Math.Max(1, processorCount ?? Environment.ProcessorCount));
+    }
+
+    private async Task<SearchStatistics> RunAsync(FileSearchOptions options,
         SearchPauseGate pause, IProgress<SearchUpdate> progress, CancellationToken cancellationToken)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         CancellationToken token = cancellation.Token;
         var state = new SearchState(progress);
+        int readerCount = GetContentReaderCount(options, maximumContentReaders);
         var pending = Channel.CreateBounded<Candidate>(new BoundedChannelOptions(256)
         {
-            SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = readerCount == 1, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait,
         });
         state.Message("Information: Junctions and symbolic links are not followed.");
         if (options.Dates is { IsEnabled: true } dates)
@@ -108,7 +131,12 @@ internal sealed class FileSearchService : IFileSearchService
         }
         try
         {
-            await Task.WhenAll(GuardAsync(ProduceAsync), GuardAsync(ConsumeAsync)).ConfigureAwait(false);
+            Task producer = GuardAsync(ProduceAsync);
+            Task[] work = new Task[readerCount + 1];
+            work[0] = producer;
+            for (int index = 0; index < readerCount; index++)
+                work[index + 1] = Task.Run(() => GuardAsync(ConsumeAsync), CancellationToken.None);
+            await Task.WhenAll(work).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             return state.Finish("Completed");
         }
@@ -145,48 +173,47 @@ internal sealed class FileSearchService : IFileSearchService
                     await pause.WaitAsync(token).ConfigureAwait(false);
                     try
                     {
-                        foreach (FileSystemInfo item in new DirectoryInfo(folder)
-                                     .EnumerateFileSystemInfos("*", enumeration))
+                        FileMetadataTimestamps timestamps = options.Dates is { IsEnabled: true }
+                            ? FileMetadataTimestamps.All : FileMetadataTimestamps.None;
+                        foreach (FileSystemMetadata item in FileSystemMetadata.Enumerate(folder, enumeration, token, timestamps))
                         {
                             await pause.WaitAsync(token).ConfigureAwait(false);
                             try
                             {
-                                if ((item.Attributes & FileAttributes.ReparsePoint) != 0
-                                    && item.LinkTarget is not null)
+                                if (item.HasLinkTarget())
                                 {
-                                    state.Skip($"Link skipped: {item.FullName}");
+                                    state.Skip($"Link skipped: {item.FullPath}");
                                     continue;
                                 }
-                                if (item is DirectoryInfo)
+                                if (item.IsDirectory)
                                 {
-                                    if (options.Recursive) folders.Push(item.FullName);
+                                    if (options.Recursive) folders.Push(item.FullPath);
                                     continue;
                                 }
-                                if (item is not FileInfo file) continue;
                                 // A drive-wide search can reach our own spill files.
                                 // Never feed generated hit excerpts back into the search.
-                                if (SearchHitArchive.IsTemporaryHitFile(file.FullName)) continue;
-                                long size = file.Length;
-                                bool matches = options.FileName.Matches(file.Name);
+                                if (SearchHitArchive.IsTemporaryHitFile(item.FullPath)) continue;
+                                long size = item.Length;
+                                bool matches = options.FileName.Matches(item.Name);
                                 state.Check(size, matches);
                                 if (!matches) continue;
-                                if (options.Dates is { } restrictions && !restrictions.Matches(file))
+                                if (options.Dates is { } restrictions && !restrictions.Matches(item))
                                 {
                                     state.ExcludeByDate();
                                     continue;
                                 }
                                 if (options.Content is null)
-                                    state.Found(new(file.FullName, size, 0, []));
+                                    state.Found(new(item.FullPath, size, 0, []));
                                 else
                                 {
                                     state.ChangePending(1);
-                                    await pending.Writer.WriteAsync(new(file.FullName, size), token)
+                                    await pending.Writer.WriteAsync(new(item.FullPath, size), token)
                                         .ConfigureAwait(false);
                                 }
                             }
                             catch (Exception ex) when (IsFileError(ex))
                             {
-                                state.Error(item.FullName, ex);
+                                state.Error(item.FullPath, ex);
                             }
                         }
                     }
@@ -259,7 +286,6 @@ internal sealed class FileSearchService : IFileSearchService
             bufferSize: ReadBufferSize, leaveOpen: true);
         if (expression.RegularExpression is { } regex)
             return await ReadRegexContentsAsync(reader, regex, pause, cancellationToken).ConfigureAwait(false);
-        var buffer = new char[ReadBufferSize];
         var counts = new long[expression.Terms.Count];
         var nextMatch = new long[expression.Terms.Count];
         var hits = new List<SearchHit>();
@@ -280,12 +306,12 @@ internal sealed class FileSearchService : IFileSearchService
             while (true)
             {
                 await pause.WaitAsync(cancellationToken).ConfigureAwait(false);
-                int read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+                int read = await reader.ReadAsync(window.AsMemory(tailLength, ReadBufferSize), cancellationToken)
+                    .ConfigureAwait(false);
                 if (read == 0) break;
                 // NUL and non-text control characters distinguish binary data even
                 // when a file has a text extension. BOMs are handled by StreamReader.
-                if (IsBinary(buffer.AsSpan(0, read))) return new(false, true, 0, []);
-                buffer.AsSpan(0, read).CopyTo(window.AsSpan(tailLength));
+                if (IsBinary(window.AsSpan(tailLength, read))) return new(false, true, 0, []);
                 int textLength = tailLength + read;
                 long bufferStart = consumed - tailLength;
                 for (int termIndex = 0; termIndex < expression.Terms.Count; termIndex++)
@@ -310,7 +336,7 @@ internal sealed class FileSearchService : IFileSearchService
                             int excerptStart = Math.Max(0, found - 55);
                             int excerptEnd = Math.Min(textLength, found + Math.Min(term.Length, 100) + 75);
                             var hit = new SearchHit(line, term,
-                                ReadExcerpt(window, excerptStart, excerptEnd - excerptStart),
+                                ReadExcerpt(window.AsSpan(excerptStart, excerptEnd - excerptStart)),
                                 found - excerptStart, Math.Min(term.Length, excerptEnd - found));
                             if (hits.Count < MaximumHitPreviews) hits.Add(hit);
                             else
@@ -354,12 +380,20 @@ internal sealed class FileSearchService : IFileSearchService
     /// spaces. Excerpts span at most 55 characters before and 175 after the
     /// match, so the normalization buffer stays on the stack.
     /// </summary>
-    private static string ReadExcerpt(char[] window, int start, int length)
+    private static string ReadExcerpt(ReadOnlySpan<char> source)
     {
-        ReadOnlySpan<char> source = window.AsSpan(start, length);
+        int control = source.IndexOfAny('\r', '\n', '\t');
+        if (control < 0) return new string(source);
+        int length = source.Length;
         Span<char> normalized = length <= 256 ? stackalloc char[length] : new char[length];
-        for (int index = 0; index < length; index++)
-            normalized[index] = source[index] is '\r' or '\n' or '\t' ? ' ' : source[index];
+        source.CopyTo(normalized);
+        while (true)
+        {
+            normalized[control] = ' ';
+            int next = source[(control + 1)..].IndexOfAny('\r', '\n', '\t');
+            if (next < 0) break;
+            control += next + 1;
+        }
         return new string(normalized);
     }
 
@@ -405,10 +439,8 @@ internal sealed class FileSearchService : IFileSearchService
                 int excerptStart = Math.Max(0, match.Index - 55);
                 int excerptEnd = Math.Min(text.Length, match.Index + Math.Min(match.Length, 100) + 75);
                 string value = match.Length == 0 ? "(zero-width match)"
-                    : text.Substring(match.Index, Math.Min(match.Length, 100))
-                        .Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
-                var hit = new SearchHit(line, value, text[excerptStart..excerptEnd]
-                    .Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' '),
+                    : ReadExcerpt(text.AsSpan(match.Index, Math.Min(match.Length, 100)));
+                var hit = new SearchHit(line, value, ReadExcerpt(text.AsSpan(excerptStart, excerptEnd - excerptStart)),
                     match.Index - excerptStart, Math.Min(match.Length, excerptEnd - match.Index));
                 if (hits.Count < MaximumHitPreviews) hits.Add(hit);
                 else
@@ -429,23 +461,20 @@ internal sealed class FileSearchService : IFileSearchService
         finally { if (!keepArchive) archive?.Dispose(); }
     }
 
-    private static bool IsBinary(ReadOnlySpan<char> text)
+    internal static bool IsBinary(ReadOnlySpan<char> text)
     {
         int controls = 0;
-        foreach (char c in text)
+        int maximumControls = Math.Max(2, text.Length / 100);
+        while (true)
         {
-            if (c == '\0') return true;
-            if (c < ' ' && c is not ('\r' or '\n' or '\t' or '\f' or '\b')) controls++;
+            int index = text.IndexOfAny(BinaryControls);
+            if (index < 0) return false;
+            if (text[index] == '\0' || ++controls > maximumControls) return true;
+            text = text[(index + 1)..];
         }
-        return controls > Math.Max(2, text.Length / 100);
     }
 
-    private static int CountLines(ReadOnlySpan<char> text)
-    {
-        int lines = 0;
-        foreach (char c in text) if (c == '\n') lines++;
-        return lines;
-    }
+    private static int CountLines(ReadOnlySpan<char> text) => text.Count('\n');
 
     private sealed class SearchState(IProgress<SearchUpdate> progress)
     {
@@ -455,32 +484,52 @@ internal sealed class FileSearchService : IFileSearchService
         private readonly List<string> _messages = [];
         private SearchStatistics _statistics = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             "Searching", TimeSpan.Zero, null);
+        // Keep mutable counters behind _sync. Publish a separate immutable
+        // snapshot only when reporting, rather than allocating one per update.
+        private long _found, _foundBytes, _textHits, _searched, _searchedBytes, _pending;
+        private long _checked, _checkedBytes, _nameExcluded, _contentExcluded, _skipped, _errors, _dateExcluded;
+        private string _status = "Searching";
+        private DateTimeOffset? _completed;
         private long _lastReport;
         private int _messageCount;
 
-        private void Update(Func<SearchStatistics, SearchStatistics> update)
+        internal void Check(long size, bool matches)
         {
-            lock (_sync) { _statistics = update(_statistics); Report(); }
+            lock (_sync)
+            {
+                _checked++;
+                _checkedBytes += size;
+                if (!matches) _nameExcluded++;
+                Report();
+            }
         }
-        internal void Check(long size, bool matches) => Update(s => s with
+        internal void Searched(long size, bool matches)
         {
-            Checked = s.Checked + 1, CheckedBytes = s.CheckedBytes + size,
-            NameExcluded = s.NameExcluded + (matches ? 0 : 1),
-        });
-        internal void Searched(long size, bool matches) => Update(s => s with
+            lock (_sync)
+            {
+                _searched++;
+                _searchedBytes += size;
+                if (!matches) _contentExcluded++;
+                Report();
+            }
+        }
+        internal void ChangePending(int amount)
         {
-            Searched = s.Searched + 1, SearchedBytes = s.SearchedBytes + size,
-            ContentExcluded = s.ContentExcluded + (matches ? 0 : 1),
-        });
-        internal void ChangePending(int amount) => Update(s => s with { Pending = s.Pending + amount });
-        internal void ExcludeByDate() => Update(s => s with { DateExcluded = s.DateExcluded + 1 });
+            lock (_sync) { _pending += amount; Report(); }
+        }
+        internal void ExcludeByDate()
+        {
+            lock (_sync) { _dateExcluded++; Report(); }
+        }
         internal void Found(FileSearchResult result)
         {
             lock (_sync)
             {
                 _results.Add(result);
-                Update(s => s with { Found = s.Found + 1, FoundBytes = s.FoundBytes + result.Size,
-                    TextHits = s.TextHits + result.HitCount });
+                _found++;
+                _foundBytes += result.Size;
+                _textHits += result.HitCount;
+                Report();
             }
         }
         internal void Message(string message)
@@ -495,22 +544,29 @@ internal sealed class FileSearchService : IFileSearchService
         }
         internal void Skip(string reason)
         {
-            Update(s => s with { Skipped = s.Skipped + 1 });
-            Message("Warning: " + reason);
+            lock (_sync)
+            {
+                _skipped++;
+                Message("Warning: " + reason);
+            }
         }
         internal void Error(string path, Exception ex)
         {
-            Update(s => s with { Errors = s.Errors + 1 });
-            Message($"Error: {path} — {ex.Message}");
+            lock (_sync)
+            {
+                _errors++;
+                Message($"Error: {path} — {ex.Message}");
+            }
         }
         internal SearchStatistics Finish(string status)
         {
             lock (_sync)
             {
                 _elapsed.Stop();
-                _statistics = _statistics with { Status = status, Pending = 0,
-                    Completed = DateTimeOffset.Now, Elapsed = _elapsed.Elapsed };
-                _messages.Add($"Information: {_statistics.NameExcluded:N0} files excluded by name; {_statistics.DateExcluded:N0} excluded by date; {_statistics.ContentExcluded:N0} excluded by content; {_statistics.Skipped:N0} skipped; {_statistics.Errors:N0} errors.");
+                _status = status;
+                _pending = 0;
+                _completed = DateTimeOffset.Now;
+                _messages.Add($"Information: {_nameExcluded:N0} files excluded by name; {_dateExcluded:N0} excluded by date; {_contentExcluded:N0} excluded by content; {_skipped:N0} skipped; {_errors:N0} errors.");
                 if (status == "Stopped") _messages.Add("Information: Search cancelled; results are incomplete.");
                 Report(force: true);
                 return _statistics;
@@ -521,7 +577,9 @@ internal sealed class FileSearchService : IFileSearchService
             long now = _elapsed.ElapsedMilliseconds;
             if (!force && now - _lastReport < 100 && _results.Count < 1000) return;
             _lastReport = now;
-            _statistics = _statistics with { Elapsed = _elapsed.Elapsed };
+            _statistics = new(_found, _foundBytes, _textHits, _searched, _searchedBytes,
+                _pending, _checked, _checkedBytes, _nameExcluded, _contentExcluded,
+                _skipped, _errors, _status, _elapsed.Elapsed, _completed, _dateExcluded);
             progress.Report(new(_statistics, _results.ToArray(), _messages.ToArray()));
             _results.Clear();
             _messages.Clear();

@@ -68,6 +68,54 @@ public sealed class ShellProgressSinkTests
         Assert.Equal("known.txt", state.CurrentItem);
     }
 
+    [Fact]
+    public void RapidCallbacks_ReadControlFilesOnlyOncePerInterval()
+    {
+        long now = 1_000;
+        int cancellationReads = 0, pauseReads = 0;
+        var state = new Host.FileOperationState { Id = Guid.NewGuid() };
+        var control = new Shell.OperationControlProbe(state.Id, () => now,
+            () => { cancellationReads++; return false; },
+            () => { pauseReads++; return false; });
+        var sink = new Shell.FileOperationProgressSink(state, control, () => now, _ => { });
+        var item = new TestShellItem("file.txt");
+        for (int index = 0; index < 10_000; index++)
+        {
+            Assert.Equal(0, sink.PreCopyItem(0, item, item, null));
+            Assert.Equal(0, sink.UpdateProgress(10_000, (uint)index));
+            Assert.Equal(0, sink.PostCopyItem(0, item, item, null, 0, item));
+        }
+        Assert.Equal(1, cancellationReads);
+        Assert.Equal(1, pauseReads);
+        now += Shell.OperationControlProbe.CheckIntervalMilliseconds;
+        Assert.Equal(0, sink.CheckControlState());
+        Assert.Equal(2, cancellationReads);
+        Assert.Equal(2, pauseReads);
+    }
+
+    [Fact]
+    public void Cancellation_IsDetectedAtNextIntervalAndStaysLatched()
+    {
+        long now = 1_000;
+        bool cancel = false;
+        int reads = 0;
+        var state = new Host.FileOperationState { Id = Guid.NewGuid() };
+        var control = new Shell.OperationControlProbe(state.Id, () => now,
+            () => { reads++; return cancel; }, () => false);
+        var sink = new Shell.FileOperationProgressSink(state, control, () => now, _ => { });
+        Assert.Equal(0, sink.CheckControlState());
+        cancel = true;
+        now += Shell.OperationControlProbe.CheckIntervalMilliseconds - 1;
+        Assert.Equal(0, sink.CheckControlState());
+        now++;
+        Assert.True(sink.CheckControlState() < 0);
+        Assert.Equal(Host.FileOperationStatus.Cancelling, state.Status);
+        cancel = false;
+        now += Shell.OperationControlProbe.CheckIntervalMilliseconds;
+        Assert.True(sink.CheckControlState() < 0);
+        Assert.Equal(2, reads);
+    }
+
     private sealed class TestShellItem(string name) : Shell.IShellItem
     {
         internal string Name { get; set; } = name;

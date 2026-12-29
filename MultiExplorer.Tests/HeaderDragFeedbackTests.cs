@@ -80,7 +80,7 @@ public sealed class HeaderDragFeedbackTests
         }, virtualRows: true);
 
     private static Control GetScrollBarSurface(ListView list) =>
-        (Control)GetField(GetField(list, "_verticalScrollBar")!, "_surface")!;
+        (Control)GetField(GetField(list, "_verticalScrollBar")!, "_verticalSurface")!;
 
     private static Bitmap RenderControl(Control control)
     {
@@ -809,7 +809,7 @@ public sealed class HeaderDragFeedbackTests
             object columns = GetField(panel, "_filterColumns")!;
             object rows = typeof(PanelView).GetMethod("BuildFilterItems", BindingFlags.Static
                 | BindingFlags.NonPublic)!.Invoke(null,
-                    [snapshot, string.Empty, columns, CancellationToken.None])!;
+                    [snapshot, string.Empty, columns, CancellationToken.None, false])!;
             typeof(PanelView).GetMethod("SetFilterItems", BindingFlags.Instance
                 | BindingFlags.NonPublic)!.Invoke(panel, [rows]);
         }

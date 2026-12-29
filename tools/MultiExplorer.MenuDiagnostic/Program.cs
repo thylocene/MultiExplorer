@@ -281,7 +281,7 @@ internal static class Program
                 return 1;
 
             if (supportedOnly)
-                ShellContextMenu.RemoveUnavailableCanonicalCommands(menu,
+                ShellContextMenu.PrepareCanonicalCommands(menu,
                     contextMenu);
 
             var label = new StringBuilder(256);

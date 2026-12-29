@@ -9,7 +9,7 @@ internal static class ExplorerScrollBarDrawing
         bool enabled, int dpi)
     {
         ArgumentNullException.ThrowIfNull(graphics);
-        graphics.Clear(dark ? ThemeManager.Surface : Color.FromArgb(240, 240, 240));
+        graphics.Clear(ThemeManager.ScrollBarTrack);
         GraphicsState saved = graphics.Save();
         try
         {

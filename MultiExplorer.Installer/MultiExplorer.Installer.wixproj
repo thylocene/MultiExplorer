@@ -4,11 +4,10 @@
     <OutputName>MultiExplorer-Setup</OutputName>
     <!-- Skip WiX ICE checks; Build-Installer.ps1 still validates the MSI payload. -->
     <SuppressValidation>True</SuppressValidation>
+    <!-- Binder symbols belong to build diagnostics, not the installer distribution. -->
+    <SuppressPdbOutput Condition="'$(Configuration)' == 'Release'">true</SuppressPdbOutput>
     <!-- Direct project builds use today's date; Build-Installer.ps1 can override it. -->
     <BuildDate Condition="'$(BuildDate)' == ''">$([System.DateTime]::Today.ToString('yyyy-MM-dd'))</BuildDate>
-    <!-- Release builds supply a monotonically increasing AppX identity version so
-         same-product-version rebuilds refresh changed manifests and logo assets. -->
-    <IdentityPackageVersion Condition="'$(IdentityPackageVersion)' == ''">$(Version)</IdentityPackageVersion>
     <!-- ICE91: per-user files not copied to all profiles on per-machine install —
          not applicable; Scope="perUser" is fixed. -->
     <SuppressIces>ICE91;ICE61</SuppressIces>
@@ -21,7 +20,7 @@
     causing $(var.PublishDir) to resolve as undefined and the exe to be skipped.
   -->
   <PropertyGroup>
-    <_PublishDir>$(MSBuildThisFileDirectory)..\bin\Release\net8.0-windows10.0.18362.0\win-x64\publish\</_PublishDir>
+    <_PublishDir>$(MSBuildThisFileDirectory)..\bin\Release\net10.0-windows10.0.18362.0\win-x64\publish\</_PublishDir>
     <_SourceDir>$(MSBuildThisFileDirectory)..\</_SourceDir>
     <_ReleaseNotesRtf>$(MSBuildThisFileDirectory)obj\$(Configuration)\ReleaseNotes.rtf</_ReleaseNotesRtf>
     <DefineConstants>PublishDir=$(_PublishDir);SourceDir=$(_SourceDir);ReleaseNotesRtf=$(_ReleaseNotesRtf);Version=$(Version);BuildDate=$(BuildDate)</DefineConstants>
@@ -44,7 +43,9 @@
     <Content Include="Assets\MultiExplorer-Installer.ico" />
     <Content Include="..\release_notes.txt" Link="release_notes.txt" />
     <Content Include="Add-WelcomeReleaseNotesButton.ps1" />
+    <Content Include="Configure-ProgressDialog.ps1" />
     <Content Include="Convert-ReleaseNotesToRtf.ps1" />
+    <Content Include="Build-OfficeSources.ps1" />
     <Compile Include="$(IntermediateOutputPath)PublishedFiles.wxs" />
   </ItemGroup>
 
@@ -66,14 +67,20 @@
        manifest from the clean self-contained publish output before compilation. -->
   <Target Name="GeneratePublishedFileManifest"
           BeforeTargets="CoreCompile"
-          DependsOnTargets="PublishMainApp;BuildIdentityPackage">
+          DependsOnTargets="PublishMainApp;BuildOfficeSources">
     <!-- The trailing dot prevents _PublishDir's trailing backslash from escaping
          the closing quote in Windows command-line argument parsing. -->
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)Generate-PublishedFiles.ps1&quot; -PublishDir &quot;$(_PublishDir).&quot; -OutputPath &quot;$(IntermediateOutputPath)PublishedFiles.wxs&quot;" />
   </Target>
 
-  <Target Name="BuildIdentityPackage" DependsOnTargets="PublishMainApp">
-    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\MultiExplorer.Identity\Build-IdentityPackage.ps1&quot; -Version &quot;$(IdentityPackageVersion)&quot; -OutputPath &quot;$(_PublishDir)MultiExplorer.Identity.msix&quot;" />
+  <!-- Full Office sources remain available beside the MSI instead of taking
+       more than half of its download and installed size. Direct WiX builds
+       produce the companion too, including builds that skip app publishing. -->
+  <Target Name="BuildOfficeSources">
+    <PropertyGroup>
+      <_OfficeSourceArchive>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(OutputPath)', 'en-US', 'MultiExplorer-Office-Sources-$(Version).zip'))</_OfficeSourceArchive>
+    </PropertyGroup>
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(MSBuildThisFileDirectory)Build-OfficeSources.ps1&quot; -OutputPath &quot;$(_OfficeSourceArchive)&quot;" />
   </Target>
 
   <Target Name="GenerateReleaseNotesRtf" BeforeTargets="CoreCompile">
@@ -86,6 +93,7 @@
        release script validates and signs the MSI. The patch is idempotent. -->
   <Target Name="AddWelcomeReleaseNotesButton" AfterTargets="Build">
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)Add-WelcomeReleaseNotesButton.ps1&quot; -MsiPath &quot;$(TargetPath)&quot;" />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)Configure-ProgressDialog.ps1&quot; -MsiPath &quot;$(TargetPath)&quot;" />
   </Target>
 
 </Project>

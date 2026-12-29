@@ -165,9 +165,23 @@ internal static class FolderComparisonService
         ArgumentNullException.ThrowIfNull(comparison);
         ArgumentNullException.ThrowIfNull(selections);
 
+        IReadOnlyList<FolderSyncSelection> effectiveSelections = ApplyFolderSkips(selections);
+        HashSet<string> recursiveActions = effectiveSelections
+            .Where(static selection => selection.Action != FolderSyncAction.Skip
+                && IsFolder(selection.Difference))
+            .Select(static selection => NormalizeRelativePath(selection.Difference.RelativePath))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string skippedFolder in GetSkippedFolders(effectiveSelections))
+        {
+            if (HasHiddenAncestor(skippedFolder, recursiveActions))
+                throw new ArgumentException(
+                    "A selected folder action would include a skipped subfolder. "
+                    + "Skip that parent folder action or compare its contents separately.", nameof(selections));
+        }
+
         var allowedItems = GetItemsForActions(comparison).ToHashSet();
         var plan = new List<FolderSyncPlanItem>();
-        foreach (FolderSyncSelection selection in selections)
+        foreach (FolderSyncSelection selection in effectiveSelections)
         {
             ArgumentNullException.ThrowIfNull(selection);
             if (selection.Action == FolderSyncAction.Skip) continue;
@@ -196,12 +210,79 @@ internal static class FolderComparisonService
         return plan;
     }
 
+    internal static IReadOnlyList<FolderSyncSelection> ApplyFolderSkips(
+        IEnumerable<FolderSyncSelection> selections)
+    {
+        ArgumentNullException.ThrowIfNull(selections);
+        FolderSyncSelection[] items = selections.ToArray();
+        foreach (FolderSyncSelection selection in items)
+        {
+            ArgumentNullException.ThrowIfNull(selection);
+            ArgumentNullException.ThrowIfNull(selection.Difference);
+        }
+        HashSet<string> skippedFolders = GetSkippedFolders(items);
+        if (skippedFolders.Count == 0) return items;
+        for (int index = 0; index < items.Length; index++)
+        {
+            FolderSyncSelection selection = items[index];
+            if (selection.Action != FolderSyncAction.Skip
+                && HasHiddenAncestor(NormalizeRelativePath(selection.Difference.RelativePath), skippedFolders))
+                items[index] = selection with { Action = FolderSyncAction.Skip };
+        }
+        return items;
+    }
+
+    private static HashSet<string> GetSkippedFolders(IEnumerable<FolderSyncSelection> selections) =>
+        selections.Where(static selection => selection.Action == FolderSyncAction.Skip
+                && IsFolder(selection.Difference))
+            .Select(static selection => NormalizeRelativePath(selection.Difference.RelativePath))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static bool IsFolder(FolderDifference difference) =>
+        difference.Left?.IsDirectory == true || difference.Right?.IsDirectory == true;
+
+    private static string NormalizeRelativePath(string path) =>
+        Path.TrimEndingDirectorySeparator(path.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar));
+
     internal static IEnumerable<FolderDifference> GetItemsForActions(FolderComparisonResult comparison)
     {
         ArgumentNullException.ThrowIfNull(comparison);
         return comparison.Differences.Concat(GetMatchingFiles(comparison, int.MaxValue)
             .Select(pair => new FolderDifference(pair.Left.RelativePath,
                 FolderDifferenceKind.Same, pair.Left, pair.Right)));
+    }
+
+    internal static string GetFilePath(string root, string relativePath) => CombineUnderRoot(root, relativePath);
+
+    internal static Task<FolderComparisonResult> RefreshFilePairAsync(FolderComparisonResult comparison,
+        string relativePath, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(comparison);
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+        return Task.Run(async () =>
+        {
+            ValidateAncestorDirectories(comparison.LeftRoot, relativePath);
+            ValidateAncestorDirectories(comparison.RightRoot, relativePath);
+            var left = new Dictionary<string, FolderItemSnapshot>(comparison.LeftItems, StringComparer.OrdinalIgnoreCase);
+            var right = new Dictionary<string, FolderItemSnapshot>(comparison.RightItems, StringComparer.OrdinalIgnoreCase);
+            string leftPath = CombineUnderRoot(comparison.LeftRoot, relativePath);
+            string rightPath = CombineUnderRoot(comparison.RightRoot, relativePath);
+            FolderItemSnapshot leftItem = ReadSnapshot(leftPath, relativePath)
+                ?? throw new IOException("The left file was removed. Compare the folders again.");
+            FolderItemSnapshot rightItem = ReadSnapshot(rightPath, relativePath)
+                ?? throw new IOException("The right file was removed. Compare the folders again.");
+            if (leftItem.IsDirectory || rightItem.IsDirectory || leftItem.IsReparsePoint || rightItem.IsReparsePoint)
+                throw new IOException("The file type changed. Compare the folders again.");
+            leftItem = leftItem with { Checksum = await ReadChecksumAsync(leftPath, leftItem, cancellationToken).ConfigureAwait(false) };
+            rightItem = rightItem with { Checksum = await ReadChecksumAsync(rightPath, rightItem, cancellationToken).ConfigureAwait(false) };
+            left[relativePath] = leftItem;
+            right[relativePath] = rightItem;
+            List<FolderDifference> differences = comparison.Differences.Where(difference =>
+                !difference.RelativePath.Equals(relativePath, StringComparison.OrdinalIgnoreCase)).ToList();
+            FolderDifferenceKind? kind = Classify(leftItem, rightItem, compareChecksums: true);
+            if (kind is not null) differences.Add(new(relativePath, kind.Value, leftItem, rightItem));
+            return comparison with { Differences = differences, LeftItems = left, RightItems = right };
+        }, cancellationToken);
     }
 
     internal static async Task ValidatePlanAsync(
@@ -213,10 +294,11 @@ internal static class FolderComparisonService
         ArgumentNullException.ThrowIfNull(selections);
         // Matching files are actionable too, but every selection must still
         // belong to this comparison before its paths are validated.
-        BuildPlan(comparison, selections);
+        IReadOnlyList<FolderSyncSelection> effectiveSelections = ApplyFolderSkips(selections);
+        BuildPlan(comparison, effectiveSelections);
         await Task.Run(async () =>
         {
-            foreach (FolderSyncSelection selection in selections)
+            foreach (FolderSyncSelection selection in effectiveSelections)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (selection.Action == FolderSyncAction.Skip) continue;
@@ -416,15 +498,28 @@ internal static class FolderComparisonService
             StringComparer.OrdinalIgnoreCase);
         var pending = new Stack<string>();
         pending.Push(root);
+        var options = new EnumerationOptions
+        {
+            AttributesToSkip = FileAttributes.None,
+            IgnoreInaccessible = false,
+            RecurseSubdirectories = false,
+            ReturnSpecialDirectories = false,
+        };
         while (pending.TryPop(out string? directory))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (string path in Directory.EnumerateFileSystemEntries(directory))
+            foreach (FileSystemMetadata entry in FileSystemMetadata.Enumerate(directory, options, cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                string path = entry.FullPath;
                 string relativePath = Path.GetRelativePath(root, path);
-                FolderItemSnapshot snapshot = ReadSnapshot(path, relativePath)
-                    ?? throw new IOException($"'{path}' disappeared during the comparison.");
+                // Enumeration already carries this metadata. Keep ReadSnapshot's
+                // independent live queries for checksum and pre-operation guards.
+                bool isDirectory = entry.IsDirectory;
+                bool isReparsePoint = entry.IsReparsePoint;
+                var snapshot = new FolderItemSnapshot(relativePath, isDirectory, isReparsePoint,
+                    isDirectory || isReparsePoint ? 0 : entry.Length,
+                    isDirectory || isReparsePoint ? DateTime.MinValue : entry.LastWriteTimeUtc);
                 items.Add(relativePath, snapshot);
                 if (items.Count > MaximumEntriesPerSide)
                     throw new IOException(

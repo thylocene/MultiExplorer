@@ -133,21 +133,21 @@ public sealed class Direct3DStressReproTests
 
             // Mouse interaction: move, click on a row, on the checkbox area,
             // on empty space, and a double-click.
-            SendMouseMessage(list, 0x0200 /*WM_MOUSEMOVE*/, 100, 30);
-            SendMouseMessage(list, 0x0201 /*WM_LBUTTONDOWN*/, 100, 30, 0x0001 /*MK_LBUTTON*/);
-            SendMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 100, 30, 0x0000);
+            PostMouseMessage(list, 0x0200 /*WM_MOUSEMOVE*/, 100, 30);
+            PostMouseMessage(list, 0x0201 /*WM_LBUTTONDOWN*/, 100, 30, 0x0001 /*MK_LBUTTON*/);
+            PostMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 100, 30, 0x0000);
             Application.DoEvents();
 
-            SendMouseMessage(list, 0x0201 /*WM_LBUTTONDOWN*/, 15, 30, 0x0001);
-            SendMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 15, 30, 0x0000);
+            PostMouseMessage(list, 0x0201 /*WM_LBUTTONDOWN*/, 15, 30, 0x0001);
+            PostMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 15, 30, 0x0000);
             Application.DoEvents();
 
-            SendMouseMessage(list, 0x0201 /*WM_LBUTTONDOWN*/, 100, 450, 0x0001);
-            SendMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 100, 450, 0x0000);
+            PostMouseMessage(list, 0x0201 /*WM_LBUTTONDOWN*/, 100, 450, 0x0001);
+            PostMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 100, 450, 0x0000);
             Application.DoEvents();
 
-            SendMouseMessage(list, 0x0203 /*WM_LBUTTONDBLCLK*/, 100, 30, 0x0001);
-            SendMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 100, 30, 0x0000);
+            PostMouseMessage(list, 0x0203 /*WM_LBUTTONDBLCLK*/, 100, 30, 0x0001);
+            PostMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 100, 30, 0x0000);
             Application.DoEvents();
 
             // Focus paths (WM_SETFOCUS handler).
@@ -171,8 +171,8 @@ public sealed class Direct3DStressReproTests
             Application.DoEvents();
             list.SetDirect3DRendering(true);
             PumpUntil(() => list.Direct3DRenderingActive, TimeSpan.FromSeconds(15));
-            SendMouseMessage(list, 0x0201 /*WM_LBUTTONDOWN*/, 100, 30, 0x0001);
-            SendMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 100, 30, 0x0000);
+            PostMouseMessage(list, 0x0201 /*WM_LBUTTONDOWN*/, 100, 30, 0x0001);
+            PostMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 100, 30, 0x0000);
             Application.DoEvents();
 
             form.Close();
@@ -233,8 +233,8 @@ public sealed class Direct3DStressReproTests
                 Application.DoEvents();
 
                 // Click the first row.
-                SendMouseMessage(list, 0x0201 /*WM_LBUTTONDOWN*/, 100, 30, 0x0001);
-                SendMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 100, 30, 0x0000);
+                PostMouseMessage(list, 0x0201 /*WM_LBUTTONDOWN*/, 100, 30, 0x0001);
+                PostMouseMessage(list, 0x0202 /*WM_LBUTTONUP*/, 100, 30, 0x0000);
                 Application.DoEvents();
 
                 if (round % 3 == 1)
@@ -270,10 +270,13 @@ public sealed class Direct3DStressReproTests
         });
     }
 
-    private static void SendMouseMessage(Control target, int message, int x, int y, int wParam = 0)
+    private static void PostMouseMessage(Control target, int message, int x, int y, int wParam = 0)
     {
         IntPtr lParam = (IntPtr)((y << 16) | (x & 0xFFFF));
-        NativeMethods.SendMessageI(target.Handle, (uint)message, (IntPtr)wParam, lParam);
+        // The native mouse-down handler may enter a tracking loop that waits
+        // for mouse-up. Queue both events before pumping instead of blocking
+        // inside SendMessage before the test can deliver the release.
+        Assert.True(NativeMethods.PostMessageW(target.Handle, (uint)message, (IntPtr)wParam, lParam));
     }
 
     private static void CancelInlineRename(ManagedDetailsListView list)
@@ -334,6 +337,6 @@ public sealed class Direct3DStressReproTests
         };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        return completed.Task;
+        return completed.Task.WaitAsync(TimeSpan.FromMinutes(2));
     }
 }

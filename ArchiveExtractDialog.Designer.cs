@@ -1,0 +1,93 @@
+namespace MultiExplorer;
+
+internal sealed partial class ArchiveExtractDialog
+{
+    private TextBox txtDestination = null!;
+    private CheckBox chkOverwrite = null!;
+    private CheckBox chkShowExtracted = null!;
+    private RoundedButton btnExtract = null!;
+
+    private void InitializeComponent()
+    {
+        var pnlLayout = new TableLayoutPanel();
+        var lblDestination = new Label();
+        txtDestination = new TextBox();
+        chkOverwrite = new CheckBox();
+        chkShowExtracted = new CheckBox();
+        var btnBrowse = new RoundedButton();
+        var pnlButtons = new FlowLayoutPanel();
+        btnExtract = new RoundedButton();
+        var btnCancel = new RoundedButton();
+        SuspendLayout();
+        pnlLayout.Dock = DockStyle.Fill;
+        pnlLayout.Padding = new Padding(16);
+        pnlLayout.ColumnCount = 2;
+        pnlLayout.RowCount = 5;
+        pnlLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        pnlLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        for (int row = 0; row < 5; row++) pnlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        lblDestination.Text = "Extract to folder:";
+        lblDestination.AutoSize = true;
+        lblDestination.Margin = new Padding(3, 3, 3, 8);
+        pnlLayout.Controls.Add(lblDestination, 0, 0);
+        pnlLayout.SetColumnSpan(lblDestination, 2);
+        txtDestination.Name = "txtDestination";
+        txtDestination.AccessibleName = "Extraction destination";
+        txtDestination.Dock = DockStyle.Fill;
+        txtDestination.Margin = new Padding(3, 8, 8, 8);
+        pnlLayout.Controls.Add(txtDestination, 0, 1);
+        btnBrowse.Name = "btnBrowse";
+        btnBrowse.Text = "Browse…";
+        btnBrowse.AutoSize = true;
+        btnBrowse.Padding = new Padding(12, 6, 12, 6);
+        btnBrowse.Click += new EventHandler(btnBrowse_Click);
+        pnlLayout.Controls.Add(btnBrowse, 1, 1);
+        chkOverwrite.Name = "chkOverwrite";
+        chkOverwrite.Text = "Replace existing files (otherwise skip them)";
+        chkOverwrite.AutoSize = true;
+        chkOverwrite.Margin = new Padding(3, 12, 3, 12);
+        chkOverwrite.CheckedChanged += new EventHandler(chkOverwrite_CheckedChanged);
+        pnlLayout.Controls.Add(chkOverwrite, 0, 2);
+        pnlLayout.SetColumnSpan(chkOverwrite, 2);
+        chkShowExtracted.Name = "chkShowExtracted";
+        chkShowExtracted.Text = "Show extracted files when complete";
+        chkShowExtracted.Checked = true;
+        chkShowExtracted.AutoSize = true;
+        chkShowExtracted.Visible = _showCompletionOption;
+        chkShowExtracted.Margin = new Padding(3, 0, 3, 12);
+        pnlLayout.Controls.Add(chkShowExtracted, 0, 3);
+        pnlLayout.SetColumnSpan(chkShowExtracted, 2);
+        pnlButtons.AutoSize = true;
+        pnlButtons.Dock = DockStyle.Fill;
+        pnlButtons.FlowDirection = FlowDirection.RightToLeft;
+        btnCancel.Name = "btnCancel";
+        btnCancel.Text = "Cancel";
+        btnCancel.AutoSize = true;
+        btnCancel.Padding = new Padding(16, 7, 16, 7);
+        btnCancel.DialogResult = DialogResult.Cancel;
+        btnExtract.Name = "btnExtract";
+        btnExtract.Text = "Extract";
+        btnExtract.AutoSize = true;
+        btnExtract.Padding = new Padding(16, 7, 16, 7);
+        btnExtract.UseDangerBackground = chkOverwrite.Checked;
+        btnExtract.Click += new EventHandler(btnExtract_Click);
+        pnlButtons.Controls.Add(btnCancel);
+        pnlButtons.Controls.Add(btnExtract);
+        pnlLayout.Controls.Add(pnlButtons, 0, 4);
+        pnlLayout.SetColumnSpan(pnlButtons, 2);
+        Controls.Add(pnlLayout);
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(590, 260);
+        MinimumSize = new Size(500, 300);
+        Text = "Extract archive";
+        StartPosition = FormStartPosition.CenterParent;
+        ShowInTaskbar = false;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        AcceptButton = btnExtract;
+        CancelButton = btnCancel;
+        Shown += new EventHandler(ArchiveExtractDialog_Shown);
+        ResumeLayout(true);
+    }
+}

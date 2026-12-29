@@ -1,9 +1,2263 @@
+MultiExplorer 2.0.29
+.NET 10 upgrade and built-in viewer: 28 December 2026
+
+Highlights
+- Upgrade the main application, operation host and test project to .NET 10.
+- Retain the separate .NET Framework 4.6.2 viewer host for compatibility.
+- Refine built-in viewer image actions and same-extension previous/next navigation.
+- Include the .NET 10 runtime servicing release in the self-contained application.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.28
+Built-in viewer actions and navigation: 28 December 2026
+
+Highlights
+- Add copy and image-information actions to the built-in image viewer status
+  bar and keep those actions in the shared application theme.
+- Copy an image as a file to the clipboard so it can be pasted into Windows
+  Explorer and MultiExplorer.
+- Refine previous/next hover navigation for built-in image previews, including
+  rounded controls, edge clearance for scrollbars, and boundary behavior.
+- Shorten network-theme rebuild fallback handling so genuine network
+  availability failures are reported promptly.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.27
+Built-in viewer navigation and picture zoom: 24 December 2026
+
+Highlights
+- Browse previous and next files with the same extension in the current folder
+  using hover arrows at the sides of the built-in viewer. Both arrows remain
+  visible on hover and are disabled when no matching file exists in that direction.
+- Navigate across image, text, code and rendered document previews, including
+  files displayed by the separate preview renderer.
+- Zoom pictures with the viewer's footer slider, percentage and plus/minus controls.
+- Remove the footer Back and Forward controls, which represented preview history
+  rather than adjacent files.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.26
+Network location reliability and scrollbar corner theme: 22 December 2026
+Highlights
+- A network share opened right after another folder no longer stays on
+  "Checking". A late folder report from the previous navigation could replace
+  the share's path and stop its availability check from completing.
+- Changing the theme while a share is unavailable and then opening a local
+  folder now shows that folder in the new theme instead of the previous one.
+- A share view that was already rebuilt with the current theme is no longer
+  rebuilt a second time, avoiding a double redraw.
+- If a share check fails while showing or hiding the navigation pane, the pane
+  returns to its previous state instead of being left half-changed.
+- The corner between the file list's scrollbars now uses the shared theme
+  colour, matching the scrollbar tracks in the light and dark themes.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+MultiExplorer 2.0.25
+Exit choices, folder sync safety and network deletion wording: 21 December 2026
+
+Highlights
+- Reopening MultiExplorer from the tray now cancels a pending "Wait then exit"
+  or "Cancel then exit" choice. Previously the window closed itself without a
+  prompt as soon as the remaining copy, move or delete finished.
+- In Sync files, start the selected copies before the selected deletions. If the
+  copy operation cannot start, nothing is deleted and the status says so; if the
+  deletions cannot start afterwards, the status reports that the copies began.
+- Describe deletions on network locations accurately: the confirmation now reads
+  "Permanently delete this item?" and explains that items on a network location
+  are deleted immediately and cannot be restored from the Recycle Bin. Local
+  deletions keep the existing Recycle Bin wording.
+- Creating a new folder and then opening another folder within five seconds no
+  longer refreshes and reloads the newly opened folder.
+- Treat a file operation whose helper process exited as finished even when
+  Windows has reused that process id, so it no longer appears active or delays
+  closing the application.
+- Close the file-operation helper before handing the single-instance role to a
+  new MultiExplorer, so a restart keeps its own helper ready for reuse.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.24
+File-operation helper closes with the application: 21 December 2026
+
+Highlights
+- Close the file-operation helper as soon as MultiExplorer exits instead of
+  leaving it in memory for the remainder of its sixty-second reuse window.
+- Keep the helper ready for sixty idle seconds while MultiExplorer is running,
+  so repeated copy, move and delete operations still reuse one helper process.
+- Finish operations you chose to continue after exiting. The helper closes about
+  a second after the last copy, move or delete completes, and cancelling or
+  waiting in the tray before exit behaves as before.
+- Retain the existing Windows shutdown handling and the recovery that starts a
+  fresh helper after an idle exit or an unexpected helper failure.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.23
+Sync comparison shortcuts and repeated parent navigation: 17 December 2026
+
+Highlights
+- In Sync files, double-click Relative path, Difference, Left or Right to open
+  the selected file pair in the comparison viewer. Retain the existing Action
+  dropdown behavior and restrictions for folders and files missing on one side.
+- Keep keyboard focus in the file list after Backspace navigates to a parent
+  folder, allowing repeated Backspace presses through successive parent folders.
+- Accept another Backspace while a parent folder is still loading, and ignore
+  late results from the earlier folder. Preserve a newer focus choice if you
+  move to another control while loading.
+- Update the comparison hint, tooltip and Help to describe all supported columns.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+Known issue
+- In large folder lists, a refresh can leave the selected folder row partly
+  outside the visible area. This also occurs in version 2.0.22.
+
+MultiExplorer 2.0.22
+Faster file-operation startup, smarter copying and theme refinements: 17 December 2026
+
+Highlights
+- Keep the file-operation helper ready for 60 idle seconds and wake it immediately
+  for new work, reducing repeated operation startup delays. Retain safe idle-exit
+  handover, crash recovery, cancellation and independent background operations.
+- Use up to four CPU-bounded file workers for eligible batches of small files on
+  confirmed local SSD storage. Retain conservative HDD, unknown-device and network
+  limits, metadata preservation and one active large-file transfer.
+- Reduce conflict-scanning allocation and preparation time when merging a small
+  source folder into a large existing destination. Preserve complete replacement
+  review and case-sensitive/unknown-folder matching, including WSL and NAS paths.
+- Give the light-mode icon toolbar a pale blue background and a darker filled
+  ellipsis menu button, with shared hover and pressed feedback.
+- Correct the theme selector focus border in light mode.
+- Make CSV, TSV and PSV cell text readable in dark mode, including live theme
+  changes while a table is open.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.21
+Filter keyboard navigation, appearance and responsiveness: 16 December 2026
+
+Highlights
+- Move from filter text into results with Up or Down. Keep selected items;
+  otherwise start at the first result with Down or the last result with Up.
+- Switch between filter text and results with Tab or Shift+Tab. Keep normal
+  filename-editing shortcuts, and use Escape to clear filtering.
+- Place the larger Contains label and textbox above the results. Align them
+  vertically and provide a larger square, borderless, shaded clear button.
+- Keep keyboard focus stable when filter results arrive in the background,
+  preserving matching selections when the query updates.
+- Reduce delete-startup waits by avoiding native queries for unrelated tabs,
+  while retaining navigation and safety checks for folders being deleted.
+- Smooth the shared copy, move and delete graph without changing measured
+  transfer speed or remaining-time calculations.
+- Fix a pane-close exception after filtered rename and column changes.
+- Prevent archive extraction progress from overwriting its completed status.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.20
+Archive progress, window lifetimes and extraction themes: 16 December 2026
+
+Highlights
+- Show measured compression progress in Create archive, including a percentage
+  and current-file message, with animated preparation and finishing stages.
+- Give Create archive and quick compression their own taskbar button and archive
+  icon, with minimize/restore independent of the main window.
+- Include compression in the main-window exit choices: stay open, cancel then
+  exit, wait then exit, or exit while compression continues. Allow a fresh main
+  window to open while the earlier process finishes its compression work.
+- Show progress, entry counts and Cancel while reading an archive. Stream BZip2
+  and xZ through the bundled decoder without an expanded temporary TAR file.
+- Fix compressed TAR listing and selected extraction after one-byte files.
+  Preserve source archives, validate full reads and stop decoding on cancellation.
+- Route the ZIP file context menu's Extract all command through the shared themed
+  extraction dialog and progress window. Retain destination, replace/skip and
+  Show extracted files when complete choices.
+- Restore dark progress-bar animation when its speed changes and preserve the
+  standard Ctrl+C copy shortcut in themed message dialogs.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+Known issues under review
+- A list-view disposal exception can occur after filtered rename/column changes.
+- Archive-browser extraction can publish a late progress update after completion.
+  The new ZIP context-menu extraction flow passed its separate completion checks.
+
+MultiExplorer 2.0.19
+File operations and application menu: 16 December 2026
+
+Highlights
+- Restore minimized file-operation progress from its taskbar button while
+  copying, moving or deleting continues. Open subsequent operations normally.
+- Distinguish file operations from the main application with a dedicated
+  cyan-and-amber transfer-arrows icon in the taskbar and window title bar.
+- Keep replacement and per-file review prompts above the main window, including
+  when progress is hidden or minimized, while allowing other applications above.
+- Distinguish the right-hand application menu with a compact ellipsis and
+  down-chevron button, using a solid #272d36 background in dark mode and a pale
+  fill in light mode. Preserve hover, pressed and high-contrast feedback.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.18
+Dialog behavior and shared theme coverage: 16 December 2026
+
+Highlights
+- Keep file-operation progress above MultiExplorer without keeping it above
+  other applications. Keep conflict and confirmation prompts above progress.
+- Preserve file operations when the main window exits with Exit, keep running.
+- Keep the main window usable while Compress to > Additional options is open.
+  Close archive options after successful creation or cancellation, retaining
+  the selected source files and remembered destination behavior.
+- Apply dark scrollbar rendering to overflowing panels and other scrollable
+  containers, including the compact Create archive dialog during compression.
+- Theme slider tracks and thumbs while preserving native keyboard and mouse
+  input, light-theme rendering and high-contrast behavior.
+- Extend shared theme regression coverage across control states, live theme
+  changes and compact layouts at 100%, 150%, 200% and 250% scaling.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.17
+Folder backgrounds and navigation reliability: 15 December 2026
+
+Highlights
+- Match empty local folders and native folder views to the application's dark
+  background (#1e232b), with DirectX rendering either enabled or disabled.
+- Consolidate folder-loading presentation so stale navigation results cannot
+  replace the current folder and retained frames are released on cancellation.
+- Share theme registration across the application and operation dialogs, keeping
+  controls themed when they are added, moved or recreated.
+- Give built-in viewer appearance one owner for live theme changes and cleanup
+  between previews, preserving authored document and image colors.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.16
+Application and built-in viewer theming: 15 December 2026
+
+Highlights
+- Apply the selected light or dark theme to built-in viewer controls, text/code
+  previews and generated Markdown, including syntax colors, line numbers and
+  scrollbar gutters. Update open previews when the application theme changes.
+- Preserve authored document and image colors, including PDF pages and rich text.
+- Improve dark rendering throughout application dialogs: checkbox/radio states,
+  dropdown hover colors, scrollbar corners, numeric controls, tooltips, progress
+  indicators and confirmation/error prompts.
+- Show Find Files Summary scrollbars only when needed and theme both axes.
+- Replace Settings Integration's Diagnostics menu with Open application log and
+  Clear application log buttons. Show Close until settings have unsaved changes,
+  then show Cancel; immediate log actions do not count as unsaved settings.
+- Show the application More commands menu only on the right-hand pane.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.15
+Viewer performance and application reliability: 14 December 2026
+
+Highlights
+- Display the first page of local PDFs and converted Office documents while the
+  full viewer initializes. Prepare shared viewer resources in the background.
+- Extend immediate text previews to larger files and additional code formats.
+- Preserve existing archives when selected inputs are missing or unreadable;
+  failed creation no longer records the destination as a successful output.
+- Keep the tray icon available when an archive notification finishes after the
+  main window has moved to the tray.
+- Keep renamed files and folders in place without rebuilding the file list.
+- Keep file previews running when a renderer diagnostic log is unavailable.
+- Show error details in a responsive, scrollable dialog with readable controls
+  at supported DPI scales and full messages available in tooltips and the log.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.14
+Built-in viewer startup improvements: 14 December 2026
+
+Highlights
+- Display local JPEG/JFIF, PNG and BMP images immediately while the full viewer
+  controls initialize in the background, including the first preview after startup.
+- Preserve photo orientation and PNG transparency, and release the original file
+  before showing the initial image. Keep the image visible if the renderer fails.
+- Reuse the prepared renderer between files and after closing a preview, avoiding
+  repeated startup work while retaining recovery from failed renderer processes.
+- Preserve the installer progress details, immediate launch checkbox and Repair flow.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.13 - installer update
+Installer display simplification: 14 December 2026
+
+- Remove the inaccurate time-remaining estimate and stray 0/1 status messages.
+- Retain the progress bar, current step, file details and immediate launch checkbox.
+- Restore the Repair option when launching an updated installer for the same version.
+- Reuse the unchanged 2.0.13 application payload and Office-source companion.
+
+MultiExplorer 2.0.13
+Installer progress and completion-page improvements: 14 December 2026
+
+Highlights
+- Keep the current installation phase visible alongside file and folder details.
+- Show more setup and cleanup steps, a Windows Installer time estimate, and an
+  explanation when Windows pauses the progress bar while completing work.
+- Display the Launch MultiExplorer checkbox as soon as the completion page opens.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.12
+Network appearance and folder-navigation stability release installer: 14 December 2026
+
+Highlights
+- Improve the dark-mode background and column-header styling in the Network view.
+- Prevent an unhandled ListView exception when opening OneDrive or switching folders
+  while the file list is loading.
+- Keep displayed values aligned with their columns after changing the visible column
+  set, including cached rows in large folders.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.11
+Copy progress estimate stability release installer: 11 December 2026
+
+Highlights
+- Fix the "Time remaining" estimate in the file-operation progress window swinging
+  between very low and very high values when copying many files and folders of
+  differing sizes.
+- Estimate remaining time from a longer, smoother rate window while keeping the live
+  speed graph responsive; a stalled operation still shows "Calculating…" again.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.10
+Built-in viewer and copy stability release installer: 11 December 2026
+
+Highlights
+- Fix the built-in viewer sometimes showing plain text without syntax highlighting after
+  the first file; renderer plug-ins are initialized cleanly per preview and failed renders
+  no longer leave stale state behind.
+- Make file and folder copying more sustained by adapting copy concurrency to the path and
+  payload (same-volume, cross-volume, network, and many-small-file cases) to reduce
+  speed swings.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.9
+File-list column resizing release installer: 10 December 2026
+
+Highlights
+- Fix column resizing in the Files and Folders list snapping back to the minimum width
+  when the separator was dragged to the minimum and then dragged wider in the same
+  gesture.
+- Keep the minimum column width enforced during and after resizing.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.8
+File-operation progress window position release installer: 10 December 2026
+
+Highlights
+- The file-operation progress window now stays where you move it. Previously it jumped
+  back to the centre of the main window whenever another copy, move or delete was added
+  or an operation finished.
+- The window still opens centred on the main window until you move it, and it is kept
+  fully on screen when it grows to show more operations.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.7
+Installer reliability release installer: 9 December 2026
+
+Highlights
+- Fix upgrades failing with Windows Installer error 2349 (after error 1304 while
+  replacing MultiExplorer.Identity.msix).
+- Stop installing and registering the Start-menu identity package. Windows now refuses
+  to register it unsigned for a per-user install (error 0x80073D2B). As a result, Pin to
+  Start for folders is no longer available.
+- Install and uninstall remove any identity registration and identity package file left
+  by an earlier version.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.6
+Network drive theming, column resizing and fast exit release installer: 9 December 2026
+
+Highlights
+- Network drives opened from the navigation pane now show the themed file list in dark
+  mode instead of the Windows Shell's own list.
+- Switching tabs and navigating between network and local folders keeps the themed list on
+  screen while the new folder loads, without flashing the Shell's list.
+- Columns on network drives can be resized down to the same 99-pixel minimum as local
+  folders; previously they could not be made narrower than their starting width.
+- Closing the application no longer waits for Windows to unregister folder-change
+  notifications. Exit completes in about one second instead of up to 30 seconds, and the
+  "Windows Shell did not finish releasing the detached folder views" warning is no longer
+  logged on exit.
+- Remove unused code across the application and tests.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.5
+Column minimum width and responsive sizing release installer: 7 December 2026
+
+Highlights
+- Set a 99-pixel minimum width for the Name, Date modified, Type and Size columns and
+  enforce it while resizing.
+- Stop resizing columns to fit the pane, which caused flickering; a horizontal scrollbar
+  appears when the columns are wider than the pane.
+- Apply the themed scrollbars to the Compare and Binary comparison dialogs in dark and
+  light mode.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.4
+Home/End and Ctrl+Home/Ctrl+End keyboard navigation release installer: 7 December 2026
+
+Highlights
+- Implement proper Home and End key behavior: when nothing is selected, navigate to
+  first/last item and select it. When items are selected, deselect all and move to
+  first/last item.
+- Implement Ctrl+Home and Ctrl+End to navigate to the top or bottom of the list while
+  preserving the current selection. Scroll to show the navigated position without
+  deselecting any files or folders.
+- File operations dialog no longer displays an icon in the Windows taskbar.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.3
+File operations taskbar icon and keyboard shortcuts release installer: 7 December 2026
+
+Highlights
+- Hide the file operations dialog from the Windows taskbar to reduce visual clutter
+  during copy, move and delete operations.
+- Add Ctrl+Home keyboard shortcut to move selected files/folders to the first position
+  in the current list.
+- Add Ctrl+End keyboard shortcut to move selected files/folders to the last position
+  in the current list.
+- Automatically scroll to show the moved items and maintain their selection after
+  reordering.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.2
+Keyboard shortcuts for file reordering release installer: 7 December 2026
+
+Highlights
+- Add Ctrl+Home to move selected files/folders to the first position in the list.
+- Add Ctrl+End to move selected files/folders to the last position in the list.
+- Reorder selected items without affecting other files in the list.
+- Automatically scroll to display the moved items.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
+
+MultiExplorer 2.0.1
+File-list scrollbar responsiveness release installer: 5 December 2026
+
+Highlights
+- Keep the themed vertical and horizontal file-list scrollbars in sync during
+  wheel, keyboard, ensure-visible and smooth scrolling, including the corner
+  between them.
+- Avoid repeated native scrollbar geometry queries and redundant repaint
+  requests during hover, capture and idle updates.
+- Provide a signed self-contained Release MSI and matching Office-source
+  companion.
+
+MultiExplorer 1.8.172
+Home folder shortcut release installer: 1 December 2026
+
+Highlights
+- Type ~ in the PathBar to open your home folder, or ~\Documents (also
+  ~/Documents) to open a folder inside it. Search Look in accepts the same form.
+  Names such as ~temp and a ~ later in a path are left unchanged.
+- Provide a signed self-contained Release MSI and matching Office-source
+  companion. Remove older installer versions.
+
+MultiExplorer 1.8.171
+Fast first text preview release installer: 30 November 2026
+
+Highlights
+- Display small source, configuration and plain-text files immediately while
+  the built-in syntax renderer prepares, including Directory.Build.props.
+- Keep the text readable if the renderer times out, and allow closing a preview
+  while background renderer startup is still pending.
+- Retain renderer progress in the application log when a preview request times out.
+- Provide a signed self-contained Release MSI and matching Office-source
+  companion. Preserve the tested standard Debug build.
+
+MultiExplorer 1.8.170
+Tray restoration and keyboard shortcuts release installer: 30 November 2026
+
+Highlights
+- Keep tray restoration responsive while Windows folder views recover after
+  hibernation, with cancellable recovery feedback and foreground-focus protection.
+- Bound native browser shutdown waits and prevent idle path-poll backlogs.
+- Open searchable keyboard shortcuts with Ctrl+Shift+K and dismiss with Escape.
+  Prepare the popup for fast opening and remember its monitor, position and size.
+- Match shortcut and navigation scrollbar backgrounds to the shared dark palette.
+- Use the MultiExplorer title icon for keyboard shortcuts and the copy, move and
+  delete progress window.
+- Provide a signed self-contained Release MSI and matching Office-source
+  companion. Preserve the tested standard Debug build.
+
+MultiExplorer 1.8.167
+High-DPI settings and operation lifecycle release installer: 29 November 2026
+
+Highlights
+- Fix the Settings dialog at 250% scaling so the Explorer and Integration options
+  remain fully visible without clipping their labels.
+- Keep the operation manager's single-active-instance state from surviving a
+  MainForm test host that exits before its asynchronous shutdown completes.
+- Retain the existing copy, move and delete defaults and the mixed-copy safety
+  behavior from 1.8.166.
+- Provide a signed self-contained Release MSI and matching Office-source
+  companion. Preserve the standard Debug 1.8.166 build for comparison.
+
+MultiExplorer 1.8.166
+Mixed-copy performance and safety release installer: 24 November 2026
+
+Highlights
+- Package the tested mixed-copy improvements: eligible ordinary files use the
+  fast copy pipeline while Windows handles special items, with separate small
+  and large file scheduling within the existing worker limits.
+- Include the replacement-safety fixes from Debug 1.8.165: stage Shell copies
+  before committing replacements, preserve destination compression and file
+  permissions, and retain recoverable old data if a commit fails.
+- Keep Shell error and File In Use dialogs owned by the operation progress
+  window so the existing popup ordering protection recognises them.
+- Provide a signed self-contained Release MSI and matching Office-source
+  companion. Preserve the standard Debug 1.8.165 build for comparison.
+
+MultiExplorer 1.8.165
+Mixed-copy replacement safety and prompt ownership: 24 November 2026
+
+Highlights
+- Copy mixed-operation Shell items into private staging folders before committing
+  them. Cancellation or a native-worker failure keeps in-progress replacements'
+  existing destinations intact, including files inside merged special folders.
+- Preserve destination compression and file permissions during replacement.
+  Keep recovery files outside temporary cleanup locations if a commit fails.
+- Give Shell error and File In Use dialogs the operation progress window as
+  owner, retaining the existing popup ordering protection.
+- Retain fast ordinary copying, small/large scheduling, reviewed copy choices
+  and mixed-operation pause/cancel. Deliver Debug for user testing; no new MSI.
+
+MultiExplorer 1.8.164
+Mixed-file copy performance Debug preview: 24 November 2026
+
+Highlights
+- Keep eligible ordinary files on the fast copy pipeline when a batch also
+  contains special items. Copy those items or subtrees through Windows with
+  the same reviewed destinations and one combined progress record.
+- Schedule small and large files separately within the existing worker limits,
+  so waiting large transfers do not occupy workers needed by small files.
+- Retain fresh traversal, conflict review, timestamps, alternate streams,
+  protected native replacements, pause/cancel and directory finalization.
+- Record engine counts and preparation, transfer and finalization timings in
+  operation diagnostics. Mixed-engine copies have no Windows Undo record.
+- Deliver the standard Debug build for testing; no new installer is included.
+
+MultiExplorer 1.8.163
+Fluent Polish release installer: 20 November 2026
+
+Highlights
+- Package the tested Fluent Polish refresh, including toolbar icons that blend
+  into the bar, a unified white light-mode canvas and clearly defined tabs.
+- Include the Find a folder popup fixes: complete corner outlines, one flat
+  selection highlight and standard Windows folder icons.
+- Retain the dark theme and the fix keeping delete confirmations above ongoing
+  file-operation progress.
+
+MultiExplorer 1.8.162
+Find a folder popup fixes: 20 November 2026
+
+Highlights
+- Complete the popup outline around both bottom corners, including where
+  the content panel covers the form's border.
+- Use one flat selection highlight without a second native background or
+  outline, with readable text in light and dark themes.
+- Replace the custom folder drawing with the standard Windows Shell folder
+  icon, cached for the popup's display scale.
+
+MultiExplorer 1.8.161
+Light-mode tab definition Debug preview: 20 November 2026
+
+Highlights
+- Outline light-mode folder tabs and give the selected tab a pale blue fill
+  so tabs remain distinct against the shared white background.
+- Retain the focused pane's blue tab underline, existing rollover feedback,
+  white navigation and file areas, and the dark-mode tab appearance.
+
+MultiExplorer 1.8.160
+Unified light theme Debug preview: 20 November 2026
+
+Highlights
+- Use one white canvas for light-mode navigation, file views and pane headers,
+  removing the contrasting grey navigation background.
+- Retain clear separators, dark labels, blue selection and rollover feedback.
+- Preserve the dark-mode palette.
+
+MultiExplorer 1.8.159
+Fluent Polish refinement: 20 November 2026
+
+Highlights
+- Blend toolbar icons into the command bar at rest, retaining rollover and
+  pressed feedback in both themes.
+- Strengthen the light theme with clearer separators, darker labels and a
+  richer blue accent and selection, while retaining the white file canvas.
+
+MultiExplorer 1.8.158
+Fluent Polish Debug preview: 20 November 2026
+
+Highlights
+- Introduce calmer light and dark surfaces, softer separators, neutral folder
+  tabs and a blue underline identifying the active pane.
+- Put each pane's command bar above its address bar, retaining independent
+  navigation, file commands, tab dragging and keyboard shortcuts.
+- Use soft blue file selections with readable text in standard and Direct3D
+  views, archives, filtering, search, comparison and sharing dialogs.
+- Refine address-bar typography and rounded outlines, navigation backgrounds,
+  folder icons and the pane divider. Retain standard and compact row spacing.
+
+MultiExplorer 1.8.157
+Release installer update: 19 November 2026
+
+Highlights
+- Release the deletion-confirmation fix as a new product version for upgrading
+  from 1.8.156. Keep confirmation dialogs above ongoing file-operation progress.
+- Retain the tested folder-loading, scrolling, performance and preview behaviour.
+
+MultiExplorer 1.8.156
+Release installer update: 19 November 2026
+
+- Keep deletion confirmations above the file-operation progress window while
+  ongoing copies, moves or deletions continue. Restore normal progress ordering
+  after the confirmation closes.
+- Package the latest folder-loading, scrolling and performance improvements
+  from Debug 1.8.155 in a fresh optimized Release build.
+- Keep a captured folder viewport during navigation and reveal completed rows
+  with a short transition. Retain the independent Smooth scrolling setting.
+- Retain larger recent-folder caches, virtual grouped and checkbox lists,
+  cached item counts and background filesystem checks and watcher startup.
+- Preserve all preview formats and the Ctrl+B / Ctrl+Shift+B navigation shortcuts.
+
+MultiExplorer 1.8.155
+Optimized Debug and scalable folder views: 19 November 2026
+
+- Enable compiler optimization in Debug for the application and operation helper,
+  retaining symbols and Debug diagnostics.
+- Retain up to twelve recent local folders and 400,000 prepared entries per pane;
+  bound retained inactive snapshots as well as prepared rows.
+- Keep large grouped and checkbox lists virtual. Draw group headings and checks
+  on demand, preserving file-only selection, sorting, keyboard navigation and rename.
+- Share cached item-count results and stop redundant native file-selection queries
+  while the managed list owns selection. Navigation-tree queries remain available.
+- Start filesystem watchers and validate local navigation on workers. Remove disk
+  checks from Details positioning, drag targeting and rename setup; create new
+  folders on a worker without blocking the interface.
+- Preserve the captured-frame transitions and independent smooth scrolling option.
+
+MultiExplorer 1.8.154
+Debug prepared-frame transitions and navigation speed: 19 November 2026
+
+- Keep a captured viewport visible while a different folder is prepared, then
+  blend to its completed contents over a short 120 ms reveal. Support both
+  standard and DirectX drawing without showing an empty loading list.
+- Remove access to old paths while their captured frame is displayed. New
+  input ends the reveal immediately; folder contents are usable as soon as ready.
+- Prepare and sort ordinary folder rows in the same background pass. Keep
+  virtual lists alive when returning to small folders, avoiding repeated
+  native window and graphics-device recreation at the 512-item boundary.
+- Retain recent-folder caching and smooth scrolling. Folder fades follow the
+  Smooth scrolling preference; the prepared-frame handoff remains when disabled.
+
+MultiExplorer 1.8.153
+Debug folder-loading presentation rollback: 19 November 2026
+
+- Revert 1.8.152's empty managed Details loading surface and temporary layout
+  fallback after the user reported worse folder-navigation flicker.
+- Keep the previous rows intact until their replacements are prepared, and
+  show the managed Details overlay only when the requested folder has loaded.
+- Retain smooth scrolling, its Appearance setting, recent-folder preparation,
+  cached rows and column-width reuse.
+
+MultiExplorer 1.8.152
+Debug navigation and scrolling polish: 19 November 2026
+
+- Keep the Details file-list surface visible while a new folder is loading,
+  avoiding a flash of the underlying Windows file list before the rows appear.
+- Prepare requested local folders alongside navigation and reuse valid recent
+  rows, sort order and measured column widths for faster repeat visits.
+- Ease mouse-wheel movement in file lists, navigation trees, overflowing tabs
+  and breadcrumbs, text views, grids and scrolling dialogs. DirectX Details
+  views use finer pixel motion. Add Smooth scrolling in Settings > Appearance,
+  enabled by default independently of Windows animations. Preserve high contrast and
+  interrupt motion when keyboard or scrollbar input takes over.
+- Preserve live folder updates, selection and scroll anchors during refreshes.
+  First visits still require reading the directory; native view modes and
+  third-party previews retain their own scrolling capabilities.
+
+MultiExplorer 1.8.151
+Release installer update: 19 November 2026
+
+- Package the user-tested navigation shortcuts from Debug 1.8.150: Ctrl+B
+  collapses or restores the active explorer's navigation pane; Ctrl+Shift+B
+  collapses or restores both sides together.
+- Keep the per-explorer View > Show > Navigation pane checkmark and Ctrl+B
+  shortcut display. Update Help with focusing and mixed-visibility examples.
+- Include the 45.4 MiB viewer payload reduction while retaining every preview
+  plug-in, Windows x64 decoder, Office engine, rendering font and source bundle.
+
+MultiExplorer 1.8.150
+Debug navigation shortcut update: 19 November 2026
+
+- Use Ctrl+B to collapse or restore the active left or right explorer's
+  navigation pane independently.
+- Use Ctrl+Shift+B to collapse or restore both navigation panes together.
+- Show Ctrl+B beside View > Show > Navigation pane and document both shortcuts
+  in the menu tooltip and Help. Keep the checkmark specific to that explorer.
+
+MultiExplorer 1.8.149
+Debug navigation shortcut and installed-size reduction: 18 November 2026
+
+- Add Ctrl+B to show or hide both navigation panes for the active folder tabs.
+  If either navigation pane is visible, hide both; otherwise show both.
+
+- Exclude unused 32-bit video filters and Linux/macOS 3D libraries from the
+  Windows x64 viewer, reducing the runtime payload by about 45 MiB.
+- Retain every preview plug-in, Windows x64 decoder, Office rendering engine,
+  font, licence and source archive. Apply the selection to stale build outputs.
+
+MultiExplorer 1.8.148
+Release installer update: 18 November 2026
+
+- Package the more compact pathbar folder dropdown from Debug 1.8.147.
+- Retain the current dropdown styling, font, icons and DPI scaling.
+
+MultiExplorer 1.8.147
+Debug folder dropdown update: 18 November 2026
+
+- Make folder rows in the pathbar chevron dropdown more compact while retaining
+  the current font, folder icons, rounded highlights and DPI scaling.
+
+MultiExplorer 1.8.146
+Release installer update: 18 November 2026
+
+- Show the checked Launch MultiExplorer option as soon as the completion dialog
+  opens, so Finish cannot be clicked before the launch choice is visible.
+- Retain the launch choice after successful installs, upgrades and repairs,
+  and hide it after uninstalling.
+- Package the tested executable icon and startup-navigation fixes from 1.8.145.
+
+MultiExplorer 1.8.145
+Debug icon and startup fixes: 18 November 2026
+
+- Embed the MultiExplorer icon in the file-operation helper executable, matching
+  the main application and installer icon at every supplied resolution.
+- Complete rejected initial Shell navigation requests immediately instead of
+  waiting for a callback that may never arrive and delaying the other pane.
+- Record each pane's startup state if the 30-second watchdog still expires,
+  and ignore timeout notifications after startup has completed.
+
+MultiExplorer 1.8.144
+Release installer update: 17 November 2026
+
+- Package the optional multiple-window built-in viewer and the 1.8.143 audit fixes.
+- Retain recovery copies after metadata failures, preserve protected permissions
+  during archive overwrites, and bound Markdown snapshot and navigation resources.
+- Include honest optional-test outcomes and verified stale-code/test cleanup.
+
+MultiExplorer 1.8.143
+Debug audit fixes: 17 November 2026
+
+- Keep the previous destination's recovery copy if file attributes cannot be
+  restored after an overwrite, and preserve protected permissions during archive extraction.
+- Bound Markdown snapshot files and navigation registrations; retain the active
+  page while another preview loads and recreate evicted pages during navigation.
+- Report optional diagnostics, benchmarks and fixture tests as skipped when their
+  prerequisites are absent. Categorize them for explicit runs.
+- Remove the unused startup form, obsolete smoothing code and unused menu helpers.
+  Keep shortcut coverage on the application's active shortcut resolver.
+
+MultiExplorer 1.8.142
+Debug viewer update: 17 November 2026
+
+- Add Settings > Integration > Allow multiple built-in viewer windows (off by default).
+- With the option enabled, each Space preview opens a separate window; existing
+  windows stay available. Turn it off to reuse the first viewer for later previews.
+- Extra windows use additional renderer memory. Closing an extra window stops its
+  renderer and cleans its temporary files; the first renderer stays warm as before.
+- Keep the shared Office conversion engine and wait for all viewers during exit.
+
+MultiExplorer 1.8.141
+Release installer update: 16 November 2026
+
+- Package the 1.8.140 startup safeguard for mapped network drives in This PC.
+- Preserve startup/folder arguments, prevent repeated desktop-session relaunches,
+  and retain elevated execution for the explicit long-path configuration command.
+- Keep remembered folder views; choose View > Tiles in This PC for drive-capacity
+  bars and free-space text.
+
+MultiExplorer 1.8.140
+Debug mapped-drive update: 16 November 2026
+
+- When a normal application launch inherits administrator permissions, reopen
+  through the same user's desktop Shell so This PC and file operations see
+  the desktop session's mapped network drives.
+- Preserve startup and folder arguments, prevent repeated relaunches and keep
+  the explicit long-path configuration command elevated.
+- For Explorer-style capacity bars and free-space text in This PC, choose
+  View > Tiles. The existing per-folder view preference is retained.
+
+MultiExplorer 1.8.139
+Release installer update: 16 November 2026
+
+- Package the 1.8.138 centred blue viewer loading ring and copy-preparation speed
+  correction, together with background broker polling, incremental folder rows
+  and progress graph allocation/timer improvements.
+- Retain existing copy, permissions, cancellation and replacement safeguards.
+
+MultiExplorer 1.8.138
+Debug viewer and copy-preparation update: 16 November 2026
+
+- Centre a larger blue animated loading ring and loading text over the preview
+  canvas. Keep it centred when resizing and hide it when the preview is ready.
+- Restore the faster framework metadata enumeration for copy preparation,
+  prioritising elapsed time over the allocation savings in the 1.8.137 trial.
+- Retain live transfer checks, conflict/cancellation handling, background polling,
+  incremental folder rows and graph improvements.
+
+MultiExplorer 1.8.137
+Debug performance and viewer testing update: 16 November 2026
+
+- Read operation requests and progress on one background worker, avoiding repeated
+  reads of active requests and keeping the progress window responsive.
+- Reuse unchanged prepared folder rows, merge small changes into cached sort order,
+  and refresh virtual rows in place when their positions are unchanged.
+- Use enumeration metadata directly during copy checks and transfers. Retain live
+  transfer enumeration, conflict handling and all existing safety checks.
+- Reuse progress graph drawing buffers and suspend hidden or paused graph timers.
+- Show an animated busy indicator while the built-in viewer starts, converts Office
+  files or loads preview content; stop it on completion, failure and closure.
+
+MultiExplorer 1.8.136
+Release installer update and application cleanup: 16 November 2026
+
+- Package the tested 1.8.135 progress graph, speed measurement and remaining-time fixes.
+- Remove obsolete viewer symbols, unused 32-bit/ARM64 libraries and Office crash dumps
+  from older application folders; keep them out of future published payloads.
+- Omit Release viewer and installer debug symbols, retaining all preview engines,
+  x64 decoders, Office rendering fonts, licences and corresponding source.
+
+MultiExplorer 1.8.135
+Debug testing update: 16 November 2026
+
+- Measure copy, move and delete rates using worker report times and a full
+  two-second averaging window, including irregular updates and stalled work.
+- Label estimated Windows copy speeds and remaining byte counts as approximate.
+- Calculate time remaining from the measured rate after an initial sample window,
+  independently of graph animation; reset estimates when Windows revises its workload.
+- Make the speed curve respond sooner while retaining the full operation history.
+
+MultiExplorer 1.8.134
+Release installer update: 13 November 2026
+
+- Package the 1.8.133 background operation-status reads, direct metadata
+  enumeration for Search and Sync, and incremental local folder refreshes.
+- Retain full-scan fallbacks, periodic reconciliation, cancellation and Sync
+  checksum safeguards, along with the earlier viewer, archive and copy fixes.
+
+MultiExplorer 1.8.133
+Debug testing update: 13 November 2026
+
+- Read and reconcile operation status on one background worker, keeping progress
+  and completion notifications on the main window's UI thread.
+- Use enumeration metadata directly during file search and Sync folder scans,
+  retaining date filters, link handling, cancellation and checksum safeguards.
+- Refresh small local folder changes from changed-entry metadata. Retain full
+  rescans for F5, watcher errors, large bursts, ambiguous changes and periodic checks.
+- Reconcile active operations before an early exit during initial discovery.
+
+MultiExplorer 1.8.132
+Release installer update: 13 November 2026
+
+- Package the tested 1.8.131 viewer startup and preview fixes, including the
+  source-rebuilt bundled renderer and on-demand plug-in loading.
+- Include safe cancelled replacement copies, preserved destination permissions,
+  live pause/cancel controls and awaited F1 Help shutdown.
+- Include quick navigation-tree ZIP, 7z and TAR creation below protected parents.
+
+MultiExplorer 1.8.131
+Debug testing update: 13 November 2026
+
+- Load relevant bundled preview plug-ins on demand through their declared entry
+  points, isolate individual failures, and report renderer startup timeouts clearly.
+- Rebuild the pinned bundled preview engine and retain the existing CLR trust policy.
+- Preserve the previous destination when a streamless replacement copy is cancelled.
+- Retain custom destination permissions during fast replacement copies, including
+  read-only source files and compressed destinations.
+- Keep pause and cancellation markers while their operation host is still running.
+- Wait for the F1 Help renderer to finish shutting down when closing MultiExplorer.
+- Include the protected-parent navigation-tree archive fix from 1.8.130.
+
+MultiExplorer 1.8.130
+Debug testing update: 13 November 2026
+
+- Create quick ZIP, 7z and TAR archives inside a selected navigation-tree folder
+  when its parent denies file creation, including folders directly under C:\.
+- Preserve the usual output location when writable, existing archives, source
+  contents and the separate Additional options destination preference.
+
+MultiExplorer 1.8.129
+Release installer update: 12 November 2026
+
+- Open F1 Help in MultiExplorer's bundled HTML viewer instead of handing the
+  page to Windows' default .html application.
+
+MultiExplorer 1.8.128
+Release installer update: 12 November 2026
+
+- Render referenced local SVG images in Markdown and embedded HTML in both
+  QuickLook and the built-in viewer, with the correct SVG image media type.
+- Refresh cached previews when referenced SVG contents change, are removed
+  or are recreated. Preserve the original Markdown and image files.
+- Improve hover contrast for application theme options in dark mode.
+- Calculate recursive folder sizes on demand in each pane with Alt+Shift+Enter.
+
+MultiExplorer 1.8.126
+Debug testing update: 11 November 2026
+
+- Support HTML file links and images embedded in Markdown with the selected
+  preview provider. Preserve code examples containing closing textarea tags,
+  literal HTML entities and Unicode text.
+- Keep heading destinations when following Markdown links in QuickLook.
+  Cancel and finish pending preview work before cleaning up its resources.
+- Reuse unchanged Markdown preparation within a bounded cache, while checking
+  the original content for edits on every request.
+- Open Network's View device webpage command in the default browser for devices
+  with an HTTP/HTTPS presentation address, including printers and routers.
+  Retain the device's other native menu commands and the current Network view.
+
+MultiExplorer 1.8.125
+Release installer update: 10 November 2026
+
+- Follow Markdown file links inside the selected preview provider: QuickLook
+  stays in QuickLook, and the built-in viewer displays the linked document in
+  the same preview window. The Open button still launches the associated app.
+- Add Back and Forward controls to the built-in viewer. Preserve the current
+  document when a linked file is missing, and resolve nested links from each
+  document's own folder.
+
+MultiExplorer 1.8.124
+Debug testing update: 10 November 2026
+
+- Resolve relative Markdown file links from the original document's folder in
+  both QuickLook and the built-in viewer. Links such as Original summary in
+  PERFORMANCE_INDEX.md now point to PERFORMANCE_REPORT.txt in the same folder.
+- Use temporary preview copies and preserve the original documents. Keep
+  heading/web links, code examples, rich formatting and local images working.
+
+MultiExplorer 1.8.123
+Debug testing update: 10 November 2026
+
+- In Sync files, skipping a folder also skips all files and subfolders below it,
+  including hidden result rows. Preserve unrelated folders and action choices.
+- Enforce folder exclusions during action review and plan validation so a
+  descendant action cannot bypass a skipped folder.
+
+MultiExplorer 1.8.122
+Release installer update: 10 November 2026
+
+- Keep all built-in previews while reducing the installed viewer payload.
+  Supply complete LibreOffice source archives as a separate companion download
+  beside the installer. Keep source availability, licences and vendor notices.
+- Omit unused x86/ARM64 viewer libraries and vendor debugging symbols from this
+  x64 application. Clean excluded files from older build and publish folders.
+- Verify matching source archives separately during packaging. Office previews
+  remain local and offline, with all preview engines and rendering fonts retained.
+
+MultiExplorer 1.8.121
+Release installer update: 10 November 2026
+
+- Reuse an existing, correctly configured Windows logon task instead of rewriting
+  it at every launch. Avoid access-denied warnings when the task is readable but
+  was created with permissions that prevent the normal user from updating it.
+- Continue to create missing tasks and update changed registrations. Keep real
+  query, update and removal failures visible rather than treating them as success.
+
+MultiExplorer 1.8.120
+Release installer update: 10 November 2026
+
+- Speed up Keep both name preparation when many selected files or folders have
+  the same name. Reuse the next available suffix within each destination and
+  operation, preserving existing files, planned names and cancellation.
+- Avoid unnecessary source-path lookups during stream-policy checks when the
+  destination already preserves file streams. Retain directory-stream checks
+  and checks for destinations that cannot preserve streams.
+- Retain existing transfer-worker limits after verified local NVMe measurements
+  of small-file, folder-heavy, large-file and mixed copies.
+
+MultiExplorer 1.8.119
+Debug testing update: 10 November 2026
+
+- Reduce folder-scan allocations by reading Windows enumeration metadata
+  directly. Details, filtering and item counts share the improved snapshots.
+- Reuse unchanged metadata sort orders and skip repeated row comparisons,
+  preserving selection, scroll position, rename behavior and stable sort ties.
+- Coalesce bursts of filesystem notifications before posting to the UI thread.
+- Reduce filename-matching and progress-counter allocations during searches,
+  preserving search syntax, results, statistics, cancellation and progress.
+
+MultiExplorer 1.8.118
+Debug testing update: 9 November 2026
+
+- Remove the corrupt-CD/DVD recovery experiment and its reopen-retry changes.
+  Remove the recovery setting, isolated reader, zero-fill engine and reporting.
+  Optical files again use the original Windows Shell copy path.
+- Ignore saved recovery flags from withdrawn versions while retaining other
+  preferences. Existing partial files and reports are left untouched.
+- Retain the 1.8.115 performance improvements and 1.8.114 startup/compression fixes.
+
+MultiExplorer 1.8.115
+Release installer update: 9 November 2026
+
+- Calculate large local selections with one drive check per drive for each
+  calculation and reuse each selected file's current metadata read. Refresh
+  drive mappings on the next calculation; continue to skip network locations.
+- Accelerate text and binary detection during content searches with vectorized
+  scans, read directly into the scan window, and reuse excerpt normalization
+  for literal and regular-expression hits.
+- Buffer search-hit records and reuse their UTF-8 writer to reduce allocations
+  and stream writes in searches with many matches. Release completed write
+  buffers while keeping every hit available for paging.
+- Resolve previous row positions once when metadata ties need them,
+  preserving the existing ordering of tied rows.
+- Avoid repeated scans of the destination list when checking fast-copy eligibility
+  for large requests that copy files to many separate folders.
+
+MultiExplorer 1.8.114
+Debug testing update: 9 November 2026
+
+- Fix startup when saved left or right tab lists contain null. Restore the pane's
+  saved folder while keeping other settings and valid tabs intact.
+- Retain an existing destination file's NTFS compression when fast copying
+  replaces it, including files whose compression differs from their folder.
+  Prepare compression before copying the replacement data; keep the previous
+  destination intact if copying is cancelled or fails.
+
+MultiExplorer 1.8.112
+Debug testing update: 6 November 2026
+
+- Add Use fast copying into NTFS-compressed folders in Settings > Performance.
+  It is enabled by default and can be turned off independently of ordinary fast
+  copying. Turning it off uses Windows copying for compressed destinations.
+- Save the choice for new copy operations without restarting. Running copies
+  retain their original setting. Destination compression stays enabled in
+  either mode, and the main fast-copy switch controls availability.
+
+MultiExplorer 1.8.111
+Debug testing update: 6 November 2026
+
+- Use concurrent fast copying into NTFS-compressed destination folders instead
+  of unnecessarily falling back to Windows copying. Support new files, folder
+  merges and approved replacements while retaining destination compression.
+- Preserve progress, pause/resume, cancellation, timestamps, alternate streams
+  and existing safeguards for special source items and protected destinations.
+
+MultiExplorer 1.8.110
+Debug testing update: 6 November 2026
+
+- Extract unencrypted 7z archives containing empty files without requesting a
+  password. This also applies to archives already created by MultiExplorer.
+- Keep password prompts and retries for genuinely encrypted archive contents
+  and encrypted headers.
+
+MultiExplorer 1.8.109
+Debug testing update: 6 November 2026
+
+- Use Esc to dismiss the built-in viewer. Space opens or activates a preview
+  and remains available for text entry and normal controls inside it.
+- Accept quoted search-folder paths containing semicolons. Preserve quotes
+  when opening search, adding folders, repeating searches and reusing history.
+- Reuse the main window's warmed Office renderer and document cache for search
+  previews. Closing search keeps the shared engine and cache available.
+
+MultiExplorer 1.8.108
+Debug testing update: 5 November 2026
+
+- Restore Always alongside Just once in Open with > Choose another app by
+  invoking the original Windows Shell command for the captured selection.
+- Preserve dynamic submenu command IDs and handle cancellation without retrying.
+
+MultiExplorer 1.8.107
+Debug testing update: 5 November 2026
+
+- Fix Open with > Choose another app doing nothing. Show the Windows app
+  chooser for the captured file instead of re-querying a live Shell selection.
+- Preserve named application entries in Open with and handle cancellation once.
+
+MultiExplorer 1.8.106
+Debug testing update: 5 November 2026
+
+- Preserve Space input in PDF password fields and normal keyboard activation of
+  viewer buttons. Keep Space/Esc closing from the preview surface.
+- Remove the preview's keyboard filter during direct disposal as well as normal
+  closing, preventing later Space/Esc input from reaching a disposed window.
+- Coalesce pending resize updates and send the latest viewport dimensions.
+- Hash Office documents while copying their snapshots, avoiding a second full
+  read while preserving content-based cache invalidation and cancellation.
+
+MultiExplorer 1.8.105
+Debug testing update: 5 November 2026
+
+- Add Settings > Integration > Diagnostics with Open/Clear application log.
+  Clear existing entries while the application continues recording new events.
+- Remove routine viewer connected/ready messages from app.log. Avoid shutdown
+  writes to failed renderers and dispose the writer before closing its pipe.
+- Prevent automatic media stop/restart during preview embedding and layout;
+  keep playback and cleanup under the media plug-in's explicit control.
+
+MultiExplorer 1.8.104
+Debug testing update: 5 November 2026
+
+- Copy as path in file and folder context menus now copies paths without double
+  quotes, including names with spaces and multiple selections (one path per line).
+- Use the same plain path format as the toolbar and Ctrl+Shift+C command.
+- Select only the file basename when delayed mouse-click rename starts, matching
+  F2. Keep visible extensions outside the selection and select full folder names.
+
+MultiExplorer 1.8.103
+Debug testing update: 5 November 2026
+
+- Remove an unnecessary keyboard-input activation during native navigation that
+  could stall folder-tree startup for about two seconds per pane.
+- Recognize Shell locations such as Recycle Bin, display their native contents
+  instead of the previous folder's managed rows, and preserve navigation back.
+- Show Recycle Bin by name in the tab and address bar. Keep native Shell startup
+  serialized and retain the existing dark-theme protection.
+
+MultiExplorer 1.8.102
+Debug testing update: 4 November 2026
+
+- Reduce installer file operations by omitting 6,242 unused LibreOffice Help,
+  disabled extension and duplicate installer font files (95.5 MB).
+- Keep all 135 document-rendering fonts byte-for-byte, plus the common font,
+  document engines, Unicode and locale data. Office format support is retained.
+- Clean stale optional resources from Debug, test and published runtime folders
+  so incremental builds also use the smaller viewer payload.
+
+MultiExplorer 1.8.101
+Debug testing update: 4 November 2026
+
+- Reduce the private Office renderer to English interface resources and English
+  dictionaries, removing 8,095 non-English language files (832 MB).
+- Preserve fonts, Unicode and shared locale/number-format data for document
+  fidelity. Office support and the viewer's 589-extension catalogue are retained.
+- Remove stale non-English resources from Debug, test and published output so
+  an incremental build also receives the smaller runtime.
+- Document the English runtime in Help and expand actual Office preview checks
+  to OpenDocument text, spreadsheets, presentations and drawings.
+
+MultiExplorer 1.8.100
+Debug testing update: 4 November 2026
+
+- Add the built-in viewer's complete catalogue of 589 named file extensions to
+  Help, grouped by preview type, with six special filenames and eight compound
+  suffixes listed separately.
+- Explain content-detected text/media support, extension aliases, decoder limits
+  and the difference between rendered documents, archive listings, embedded
+  thumbnails and file information. This update documents existing capabilities.
+MultiExplorer 1.8.99
+Debug testing update: 4 November 2026
+
+- Prevent Windows Explorer's delayed folder-change notification cleanup from
+  holding application exit indefinitely once native browser windows are detached.
+- Continue to await built-in viewer, Office engine and document-cache cleanup.
+- Keep Close responsive while native folder views are busy by deferring window
+  disabling until detachment and suppressing input during shutdown.
+- Correct startup test watchdog teardown so it does not check window visibility
+  while the test itself is disposing the main window.
+
+MultiExplorer 1.8.98
+Debug testing update: 4 November 2026
+
+- Stop and replace a content renderer after a timeout, disconnection or invalid
+  response so pressing Space can retry with a healthy private process.
+- Bound renderer shutdown writes and waits, and keep content-renderer processes
+  in an application-owned lifetime job.
+- Await viewer and Office-cache cleanup before application exit, including
+  viewers from already-closing search windows.
+
+MultiExplorer 1.8.97
+Debug testing update: 4 November 2026
+
+- Recover from a lost or failed Office preview engine by restarting its private
+  process and retrying the same document once. Cancellation does not retry.
+- Press Space again after a failed preview to retry the file immediately.
+- Keep document caching, page-width previews and protection of original files.
+- Report engine failures without incorrectly describing the document as damaged,
+  and avoid logging an already-reported conversion failure as a cancellation.
+
+MultiExplorer 1.8.96
+Release: 3 November 2026
+
+- Clarify viewer requirements in Help: .NET Framework 4.6.2 or later for the
+  built-in viewer and WebView2 Runtime for HTML/Markdown previews. The MSI
+  includes .NET 8, Office rendering and LAV media decoders; separate Office,
+  LibreOffice, Python or Windows codec-pack installations are normally unnecessary.
+  Explain the separate side Preview pane's dependence on installed preview handlers.
+
+- Choose QuickLook, Built-in viewer or Disabled using radio buttons under
+  Settings > Integration. Press Space to preview and Space/Esc to close.
+- Built-in previews use MultiExplorer's own window and bundled rich-format
+  renderers, including formatted Markdown and dedicated PDF rendering.
+- Preview Word, Excel, PowerPoint and supported Visio/OpenDocument files without
+  Microsoft Office or installed Office preview handlers.
+- Keep a fixed light #fafafa viewer background in both application themes,
+  including readable PowerShell and other source-code highlighting.
+- Report installed-but-stopped QuickLook copies as not running.
+
+- Prepare one private Office engine in the background after the main window loads
+  and reuse it across both panes. Convert documents directly through UNO.
+- Cache up to eight unchanged documents (64 MiB total) for this application session;
+  validate the document contents before reusing a preview and clear on exit.
+- Start Office conversion alongside viewer startup. Keep cancellation and original
+  document protection, with native child processes tied to the application lifetime.
+- Open Office previews at page width and rerender PDF text at the increased zoom.
+- Keep the active pane's private viewer ready between previews, unloading each
+  document and closing its window without restarting the renderer every time.
+- Update Help, README, third-party notices and the installer payload to include
+  the bundled viewers, Office support, keyboard controls and preview behaviour.
+
+MultiExplorer 1.8.95
+Debug testing update: 3 November 2026
+
+- Add a private bundled LibreOffice renderer for Word, Excel, PowerPoint and
+  supported Visio/OpenDocument files. Microsoft Office and installed Office
+  preview handlers are not required. Documents are rendered locally to PDF.
+- Convert temporary snapshots with separate profiles and Very High macro
+  security. Keep Open linked to the original file and cancel conversion on Close.
+- The built-in viewer always uses light colors and a #fafafa canvas, independently
+  of the application theme. Use light syntax highlighting for readable code.
+- Include the renderer's original licences, notices and matching source archives.
+
+MultiExplorer 1.8.94
+Debug testing update: 3 November 2026
+
+- Built-in viewer now opens MultiExplorer's own WinForms preview window, clearly
+  identified in its title and toolbar, with Open and Close controls.
+- Embed the rich-format renderer content inside that window rather than reusing
+  QuickLook's preview window. Do not initialise QuickLook's application, shortcuts,
+  tray, public pipe or native selection bridge.
+- Preserve rendered Markdown, PDF and other bundled formats. Resize the content
+  with the application window and maintain Space/Esc dismissal.
+- Show loading/errors in the built-in window. Ignore repeated Space requests
+  during startup; built-in failures never fall back to external QuickLook.
+
+MultiExplorer 1.8.93
+Debug testing update: 3 November 2026
+
+- Integration settings now offer QuickLook, Built-in viewer and Disabled as
+  mutually exclusive radio buttons, preserving existing preferences.
+- Replace the limited built-in preview with a bundled, separate QuickLook-based
+  renderer and all 25 upstream renderer projects. Markdown renders formatted
+  content; PDF uses the dedicated PDF engine with zoom and DPI-aware rendering.
+- Keep Space to preview and Space/Esc to dismiss. A separate QuickLook
+  installation is not required for the built-in option.
+- Recognise installed but stopped QuickLook copies, including installations whose
+  registry entry does not provide an executable location, and report not running.
+- Include the GPL licence, matching source, build inputs and format list.
+
+MultiExplorer 1.8.92
+Debug testing update: 3 November 2026
+
+- Choose Disabled, Built-in viewer or QuickLook under Settings > Integration.
+- Press Space to preview a selected file in either pane or file-search results.
+  Space and Esc close the built-in viewer; typing during a rename is preserved.
+- The built-in viewer displays common images, text/source files and PDF pages
+  without QuickLook, with Windows preview handlers for other supported formats.
+- Built-in image, text and PDF reads run in the background, cancel when
+  superseded or closed, and release file handles. Existing QuickLook preferences
+  are preserved.
+
+MultiExplorer 1.8.91
+Release date: 2 November 2026
+
+- Refresh This PC network locations when their local shortcut records change.
+- Follow the saved target.lnk destination when opening a network location,
+  including from the This PC breadcrumb menu, using normal network availability checks.
+- Remove the 1.8.90 assumption that missing local metadata proves a location was
+  deleted. Keep saved locations and leave unresolved items with the Windows Shell.
+
+MultiExplorer 1.8.90
+Debug testing update: 2 November 2026
+
+- Cancel navigation to removed local Network Shortcuts entries before the Shell
+  displays an unavailable-location dialog, and request a navigation-tree refresh.
+- Keep the current folder and leave existing/offline network shortcuts unchanged.
+
+MultiExplorer 1.8.89
+Debug testing update: 2 November 2026
+
+Highlights
+----------
+
+- Search local file contents with up to two bounded readers. Keep regex and
+  network searches serial, retaining pause, cancellation and complete hit storage.
+- Refresh local Shell selection snapshots immediately on input/navigation and
+  use a ten-second idle fallback instead of querying on every path poll.
+- Apply themes with one drawing-cache clear and one final subtree invalidation.
+
+MultiExplorer 1.8.88
+Release date: 2 November 2026
+
+Highlights
+----------
+
+- Make disabled control captions readable in Dark mode, including labels,
+  checkboxes, radio buttons, buttons, text fields and dropdowns.
+- Share disabled-state styling with file-operation dialogs and retain normal
+  input availability, light-mode and Windows high-contrast rendering.
+
+MultiExplorer 1.8.87
+Release date: 2 November 2026
+
+Highlights
+----------
+
+- Use Up/Down while editing an address to select a recent path. The selected
+  path appears in the editor; Enter navigates and Escape cancels.
+- Keep text editing and history highlighting in sync, and retain keyboard
+  selection if an arrow is pressed before the history popup appears.
+
+MultiExplorer 1.8.86
+Release date: 2 November 2026
+
+Highlights
+----------
+
+- Add a This PC dropdown before the drive breadcrumb to choose Windows' top-level
+  filesystem folders and drives without including This PC in the editable path.
+- Add a trailing chevron to open the current folder's subfolder dropdown,
+  including at a drive root. Reuse the searchable, asynchronous folder picker.
+
+MultiExplorer 1.8.85
+Release date: 2 November 2026
+
+Highlights
+----------
+
+- Narrow the comparison overview from 32 to 20 logical pixels and reduce its
+  left margin, preserving both change tracks and overview navigation.
+- Show a whole-file difference overview for text and binary comparisons, with
+  click, drag and keyboard navigation to changes beyond the visible rows.
+- Speed up Sync folder scans, binary comparisons and file-list preparation
+  while retaining cancellation and file-integrity checks.
+- Document all 50 JSON settings and their nested values in Help, including
+  defaults, supported values and a complete default settings example.
+
+MultiExplorer 1.8.84
+Debug testing update: 2 November 2026
+
+Highlights
+----------
+
+- Add a compact whole-file difference overview beside the side-by-side viewer.
+  Red marks changes in the left file; green marks changes in the right file.
+- Click or drag the overview to jump to a change or another part of either file.
+  The outline tracks the visible rows; keyboard navigation is also available.
+- Cover the complete binary file across pages and update the text overview after
+  merge edits, Undo/Redo and file changes. Support light/dark themes and DPI scaling.
+
+MultiExplorer 1.8.83
+Debug testing update: 2 November 2026
+
+Highlights
+----------
+
+- Speed up Sync folder scanning by reusing metadata supplied by directory
+  enumeration. Retain checksum validation, entry limits and reparse-point rules.
+- Compare equal binary blocks together and inspect individual bytes only in
+  differing blocks, preserving byte counts and change navigation.
+- Reduce row-preparation allocations when browsing and filtering large folders.
+  Share repeated type/size labels within each pass and sort lightweight indexes
+  while retaining culture-aware ordering and stable ties.
+
+MultiExplorer 1.8.82
+Release date: 30 October 2026
+
+Highlights
+----------
+
+- Remove the navigation collapse/expand controls and native viewport adjustments
+  introduced in 1.8.80 and 1.8.81, at the user's request.
+- Restore the original View > Show > Navigation pane behavior. Retain the main
+  left/right pane collapse controls and all earlier review fixes.
+- Preserve intervening file versions and report a conflict when an external save
+  races with saving or restoring a text merge.
+- Recheck selected archive entries before extraction to detect an archive that
+  changed after it was opened.
+- Bound and combine network availability checks to prevent stalled providers
+  from creating an unbounded queue of checks.
+
+MultiExplorer 1.8.81
+Debug testing update: 30 October 2026
+
+Highlights
+----------
+
+- Move the navigation collapse button to the right of the tree, between
+  navigation and the file list. Keep the expand control available when collapsed.
+- Reserve space inside the navigation column so the full-size arrow does not
+  cover the scrollbar or file list. Keep native resizing available above and
+  below the button, and preserve independent pane/tab and View-menu state.
+
+MultiExplorer 1.8.80
+Debug testing update: 30 October 2026
+
+Highlights
+----------
+
+- Add independent navigation collapse/expand arrows to each explorer pane.
+  Use the narrow strip at the left edge of navigation; the expand arrow stays
+  available when navigation is collapsed.
+- Keep the arrows synchronized with the active tab's View > Show > Navigation
+  pane option. Preserve existing keyboard traversal and menu access.
+- Reserve strip space beside the native host, preserving navigation scrollbars
+  and resizing. Hide the strip for filtering and archive views; scale it for DPI
+  and apply the current light/dark theme.
+
+MultiExplorer 1.8.79
+Debug testing build: 30 October 2026
+
+Highlights
+----------
+
+- Validate the file actually displaced by merge Save and Restore. On a concurrent
+  external save, report a conflict, attempt atomic recovery and retain intervening
+  versions in sibling recovery files. Finish recovery even if cancellation arrives.
+- Revalidate selected archive entry names and metadata before writing destinations,
+  including replacements that preserve the archive's length and modified time.
+- Coalesce network availability probes and cap outstanding provider calls at four.
+  Timed-out calls retain their slot until the underlying operation finishes;
+  additional distinct probes do not build an unbounded waiting queue.
+- Fix the dialog theme test's STA cleanup ordering and add regression coverage.
+
+MultiExplorer 1.8.78
+Release date: 30 October 2026
+
+Highlights
+----------
+
+- Add a short hint above Sync results: double-click a file name to compare
+  source and destination.
+- Compare binary files in a read-only hex/ASCII view instead of rejecting them
+  as unsupported text. Highlight differing bytes, show byte offsets and counts,
+  and navigate change regions or pages. Support files up to 128 MB each.
+- Choose text merging or binary comparison automatically, including when moving
+  between paired files. Preserve text drafts, Save, Undo/Redo and backup restore.
+- Allow closing the viewer while loading to cancel reading/comparison.
+
+MultiExplorer 1.8.77
+Release date: 30 October 2026
+
+Highlights
+----------
+
+- Dismiss the Sync files Actions menu when clicking elsewhere in the dialog
+  or clicking its button again, using the same click-away handling as Difference.
+- Preserve the clicked control's input and current sync choices. Escape closes
+  either menu; Enter still selects an action in Actions and dismisses Difference
+  without changing its categories.
+
+MultiExplorer 1.8.76
+Release date: 30 October 2026
+
+Highlights
+----------
+
+- Remove Open backups from Compare & merge. Keep automatic file backups and
+  Restore backup, with a tooltip explaining how to undo a saved merge.
+- Make enabled and disabled rounded buttons easier to distinguish in dark mode:
+  clear enabled outlines and text, subdued disabled outlines and readable grey
+  labels. Preserve light-mode styling and use system colours in high contrast.
+
+MultiExplorer 1.8.75
+Release date: 30 October 2026
+
+Highlights
+----------
+
+- Enable Compare & merge by default for paired files. Remove the experimental
+  checkbox and ignore the obsolete saved preference.
+- Simplify Sync files: one command row, copy/Skip choices in an Actions menu,
+  Show all categories inside Difference, and a compact checksum/counts row.
+- Keep filtering, all sync actions, side-by-side comparison, merge drafts,
+  Undo/Redo, explicit Save and recoverable file backups.
+
+MultiExplorer 1.8.74
+Release date: 30 October 2026
+
+Highlights
+----------
+
+- Opt into experimental Compare & merge inside Sync files for paired text files.
+  Inspect aligned source lines and highlighted changes; navigate the filtered
+  file pairs and copy individual change blocks into a left or right draft.
+- Undo/Redo draft changes and save explicitly, preserving destination encoding
+  and line endings. Refuse saves when either file has changed externally.
+- Back up every saved destination and restore it from the comparison window,
+  including after reopening. Refuse restoration over newer external edits.
+- Refresh merged Sync rows and set them to Skip, preserving other actions and
+  category filters. Disable the experimental checkbox to return to normal Sync.
+
+MultiExplorer 1.8.73
+Release date: 29 October 2026
+
+Highlights
+----------
+
+- Use the same visible progress window for Extract all, Extract selected and
+  archive drag-and-drop, with current file, item counts, elapsed time and Cancel.
+- Refresh destination panes during extraction and after completion or cancellation
+  for all extraction commands. Keep the destination dialog's overwrite choice.
+
+MultiExplorer 1.8.72
+Release date: 29 October 2026
+
+Highlights
+----------
+
+- Keep the existing destination intact when a fast-copy replacement is
+  cancelled or fails. Promote the staged replacement only after copying succeeds.
+- Queue Shell commands and browser shutdown so a busy native browser does not
+  hold up the main window. Wait asynchronously before recreating a browser.
+- Restore explicitly saved hotkeys, including Win+Ctrl+Alt+M, unchanged.
+- Report every TAR file start so progress shows the actual current file.
+- Keep archive Create and Cancel buttons visible at high DPI, with a scrollable
+  options area when the dialog has insufficient vertical space.
+
+MultiExplorer 1.8.71
+Release date: 29 October 2026
+
+Highlights
+----------
+
+- Show a progress window immediately when using quick ZIP, 7z or TAR
+  compression, with the destination, current item, elapsed time and Cancel.
+- Display writer-reported ZIP/7z percentages and TAR item progress. Show
+  activity during preparation and finalization rather than an estimated percent.
+- Keep compression in the background, preserve quick-command naming and
+  destination preferences, and keep the original files when cancelled.
+
+MultiExplorer 1.8.70
+Release date: 29 October 2026
+
+Highlights
+----------
+
+- Show an extraction progress window immediately after an archive drop, with
+  source and destination paths, the current file, item counts, elapsed time,
+  and Cancel. Show activity while the first large file is being extracted.
+- Update destination panes automatically during extraction and on completion,
+  cancellation or failure. Keep the current folder and filter; no manual
+  Refresh is required to see extracted files.
+- Keep CRC/password validation and ordinary extraction cancellation behavior.
+
+MultiExplorer 1.8.69
+Release date: 29 October 2026
+
+Highlights
+----------
+
+- Drag multiple selected archive files or folders into the opposite pane's
+  folder list, navigation folders, or a folder in the breadcrumb address bar.
+  Filtered folder lists are supported. Drops extract copies after release;
+  the archive remains unchanged and selected folder structure is preserved.
+- Ask once to replace, skip or cancel when dropped files already exist.
+  Extraction runs in the background with progress and cancellation, using
+  the archive tab's existing password session.
+- Queue native Explorer focus requests so a busy browser thread cannot make
+  the application interface wait. Ignore requests if focus has since moved.
+- Log Windows suspend and resume notifications with the application version
+  and rendering state to help investigate intermittent hibernation hangs.
+
+MultiExplorer 1.8.68
+Release date: 28 October 2026
+
+Highlights
+----------
+
+- Load filter results independently of the synchronization context left by
+  earlier message loops. Dispatch view-state reads and updates directly to
+  the live panel so pending work cannot strand filtering after a rename.
+- Keep identical filter column definitions stable, and apply a changed sort
+  before displaying results instead of discarding a prepared query.
+- Release each completed filter request's cancellation source independently.
+  Debug builds log request starts, snapshot loading and displayed result counts
+  to help diagnose any recurrence.
+
+MultiExplorer 1.8.67
+Release date: 28 October 2026
+
+Highlights
+----------
+
+- Reset merge-related filter state when leaving filtering with Escape. Older
+  cleanup callbacks cannot change results after a new filter is opened.
+- Clear virtual-list selection and focus before removing merged folder rows,
+  so later filtering cannot inherit indexes for rows that no longer exist.
+- Retain filtered rename navigation and merge progress without clearing the
+  active filter or interrupting its next name editor.
+
+MultiExplorer 1.8.66
+Release date: 28 October 2026
+
+Highlights
+----------
+
+- When renaming a folder to an existing folder name, show a merge confirmation
+  with both folders and their creation dates. Yes starts the normal move
+  operation, including progress and Windows prompts for conflicting contents.
+  No leaves both folders unchanged. Remove the original only when empty.
+- Show an informational dialog for conflicting file names and other rename
+  failures, in both the main and filtered lists. Do not replace conflicting
+  files as part of renaming.
+- After double-clicking empty space to go to the parent folder, keep the
+  folder just left selected, focused and visible in the Details list.
+- Apply the selection after the destination rows finish loading, including
+  virtual lists. Preserve it through subsequent refreshes without overriding
+  a later selection or taking keyboard focus from another control.
+
+MultiExplorer 1.8.65
+Release date: 28 October 2026
+
+Highlights
+----------
+
+- Clear leftover selection highlighting to the right of the columns when
+  moving through filtered results with the arrow keys. Repaint the full width
+  of affected rows for selection ranges and hover changes as well.
+- Restore that background during partial cell repaints, including after
+  reordering columns, without refreshing or rebuilding the filtered results.
+
+MultiExplorer 1.8.64
+Release date: 28 October 2026
+
+Highlights
+----------
+
+- While renaming, Shift+Tab commits the current name and edits the previous
+  displayed file or folder. Tab continues forward. Finish at either boundary
+  without wrapping; Enter commits and finishes, and Escape cancels the current
+  edit and finishes.
+- Support the same rename sequence in filtered results. Keep the filter and
+  displayed order open, updating each renamed row in place, even when its new
+  name no longer matches. Reapply the filter to update its matches.
+
+MultiExplorer 1.8.63
+Release date: 28 October 2026
+
+Highlights
+----------
+
+- In the main Details list, press Tab while renaming to commit the current
+  name and edit the next file or folder in the displayed order. Enter commits
+  and finishes; Escape cancels the current edit and finishes. Names already
+  committed with Tab are retained. Tab on the last item finishes.
+- Keep failed renames on the same item for correction. Preserve hidden file
+  extensions, DirectX drawing and the existing row/scroll position behavior.
+
+MultiExplorer 1.8.62
+Release date: 28 October 2026
+
+Highlights
+----------
+
+- Keep DirectX row drawing active during inline rename, so pressing F2 does not
+  change the text spacing or shift values in the other fields.
+- Keep the native name editor above the drawing surface and omit the edited
+  name underneath it. Retain the existing row and scrollbar position behavior.
+
+MultiExplorer 1.8.61
+Release date: 28 October 2026
+
+Highlights
+----------
+
+- Keep a renamed file or folder at the same row and scrollbar position in
+  Details view, including follow-up folder notifications. Defer its new sort
+  and group placement until an explicit refresh, sort or navigation.
+- Avoid forcing an already visible item into view when starting inline rename.
+
+MultiExplorer 1.8.60
+Release date: 28 October 2026
+
+Highlights
+----------
+
+- Keep existing Details rows when opening, committing or cancelling an inline
+  file or folder rename. Update the renamed row and its sorted position without
+  clearing the file list, including large virtual lists and grouped views.
+- Avoid another list rebuild when duplicate folder-change notifications arrive
+  after a rename, and keep background updates from closing the name editor.
+
+MultiExplorer 1.8.59
+Release date: 27 October 2026
+
+Highlights
+----------
+
+- Submit Sync files copies as one batch across subfolders and both directions,
+  so one existing-file decision applies to all selected copies. Replace, Skip,
+  per-file review and cancellation retain their usual behavior.
+
+MultiExplorer 1.8.58
+Release date: 27 October 2026
+
+Highlights
+----------
+
+- Explicitly dismiss the Sync files Difference menu when clicking elsewhere in
+  the dialog, including mouse input delivered outside the usual menu loop.
+- Close the menu with Escape or Enter without changing a category or starting
+  an operation. Clicking the filter button again also closes the menu.
+
+MultiExplorer 1.8.57
+Release date: 27 October 2026
+
+Highlights
+----------
+
+- Restore normal click-away and Escape dismissal of the Sync files Difference
+  menu while allowing multiple category selections.
+- Omit categories with zero entries and count only categories present in the
+  comparison. Unchecked categories remain available to show their entries again.
+
+MultiExplorer 1.8.56
+Release date: 27 October 2026
+
+Highlights
+----------
+
+- Keep the disabled SHA-256 comparison checkbox readable in dark mode.
+- Filter Sync files results by Difference category, including a Hide matches
+  shortcut and Show all reset. Keep edited choices when categories are hidden;
+  bulk changes and Review actions apply to the entries currently shown.
+
+MultiExplorer 1.8.55
+Release date: 27 October 2026
+
+Highlights
+----------
+
+- Keep the main window and file lists responsive while Windows Explorer
+  loads navigation after sign-in, by applying native themes on their owning
+  Explorer thread without synchronous waits from the main window.
+- Defer DirectX setup before child windows are created, avoiding unnecessary
+  graphics initialization and teardown before the first folder view is ready.
+- Use consistent checkbox colours throughout Settings in dark mode, and dark
+  backgrounds for the hotkey Key selector and its dropdown scrollbar.
+- Start the main file lists with Date modified sorted newest first, keeping
+  folders above files while retaining column-header sorting choices.
+- Improve large permanent deletions on local NTFS volumes that contain
+  read-only Git files, without changing surviving hard links' attributes.
+
+MultiExplorer 1.8.54
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Refine the subfolder dropdown with a rounded search field, a clear-filter
+  button, parent-folder context, blue folder icons and more comfortable spacing.
+- Use soft hover/selection highlights and a quieter status footer in both
+  themes, retaining background loading and the virtual folder list.
+
+MultiExplorer 1.8.53
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Open breadcrumb subfolder dropdowns immediately while folder names load
+  in the background, including large network folders.
+- Show folders progressively in a scrollable list with a Find a folder filter,
+  without creating a separate menu control for every folder.
+- Cancel pending dropdown work on dismissal or navigation, keep partial
+  results if a connection fails, and report unavailable or inaccessible folders.
+
+MultiExplorer 1.8.52
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Keep generated archive names valid for long folder names, including
+  timestamps, Unicode characters, collision numbers and format changes.
+- Apply Windows long-path changes consistently from accessibility tools
+  and ordinary clicks, retaining the confirmed state during approval.
+- Refresh selection after navigation while keeping network idle polling quiet.
+- Cache breadcrumb layout and draw only visible folders for smoother scrolling
+  through very deep paths, with far fewer temporary allocations.
+
+MultiExplorer 1.8.51
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Sort the Help shortcut table by key sequence, keeping Alt, Ctrl, Shift
+  and Win combinations together and function keys in numeric order.
+
+MultiExplorer 1.8.50
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Remove the beginning/end buttons from the folder path bar. Drag its
+  scrollbar, click the track or use wheel/trackpad gestures to reach any
+  folder along a deep path. Keyboard scrolling remains available.
+- Enable or disable Windows long file and folder paths directly from a
+  checkbox in Settings > Explorer Options. The checkbox shows the confirmed
+  Windows state; cancelling administrator approval leaves it unchanged.
+  Restart MultiExplorer after changing this Windows setting.
+
+MultiExplorer 1.8.49
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Add a draggable horizontal scrollbar below overflowing breadcrumbs. Drag
+  its thumb or click the track to reach any part of a deep path, including
+  folders in the middle. Folder clicks stay aligned while scrolling.
+- Make the Windows long-path action usable in every state. When Windows
+  already has long paths enabled, show that explicitly and provide an active
+  Check status button. When disabled, offer Enable with administrator approval.
+
+MultiExplorer 1.8.48
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Jump to the beginning or deepest folder of an overflowing path with one
+  click. Distinct rounded arrow-and-stop buttons replace the scroll chevrons;
+  the chevrons between folders continue to open subfolder menus.
+- Add Windows long paths to Settings > Explorer Options. Enable the Windows
+  setting through its administrator prompt and show its actual status. Restart
+  MultiExplorer after enabling it; Windows may also require a restart. The app
+  now declares long-path awareness, as its operation helper already does.
+- Stop periodically querying the Shell for network folder paths and selections
+  while idle. Navigation and input continue to refresh them, and network
+  availability checks remain active.
+
+MultiExplorer 1.8.47
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Keep the deepest folder visible when a long breadcrumb path overflows the
+  address bar. Scroll through its folders using rounded arrow buttons, the
+  mouse wheel or a horizontal trackpad gesture. Faded edges indicate hidden
+  folders, and hovering a folder shows its full path.
+- Use Left/Right and Home/End while the address bar is focused to scroll.
+  Keep folder clicks and subfolder menus aligned with the visible path.
+
+MultiExplorer 1.8.46
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Add Append date and time to archive names in Settings > Explorer Options.
+  The setting is enabled by default and saved for both panes. Turn it off to
+  suggest names without the timestamp in quick compression and Additional
+  options. Existing archives remain protected by collision numbering.
+
+MultiExplorer 1.8.45
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Refresh Windows Undo/Redo availability after activity and when returning to
+  the app, instead of rebuilding Shell menus repeatedly while idle. Defer
+  background history checks while a modal dialog is open.
+- Name new archives parentfoldername-yyyymmdd-hhmmss using local date and
+  24-hour time. Apply this to ZIP, 7z, TAR and compressed TAR variants in
+  quick commands and Additional options, retaining collision protection.
+
+MultiExplorer 1.8.44
+Release date: 26 October 2026
+
+Highlights
+----------
+
+- Give the Application theme dropdown in Settings > Appearance a dark
+  background when MultiExplorer uses dark mode, including the closed field.
+
+MultiExplorer 1.8.43
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Keep the Launch MultiExplorer checkbox available after successful setup and
+  repair, including when setup closes a running instance. Leave it checked to
+  start MultiExplorer when you click Finish, or clear it to leave the app closed.
+  The launch option is hidden after uninstalling.
+
+MultiExplorer 1.8.42
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Drop folders from Windows File Explorer onto either pane's tab bar to open
+  them as new tabs at the insertion marker. Multiple folders are supported
+  within the pane's tab limit, with folder checks running in the background.
+
+MultiExplorer 1.8.41
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Add a Performance tab in Settings for fast copying and fast same-drive
+  moves. Both options retain their current values and Windows Undo notices.
+
+MultiExplorer 1.8.40
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Keep Preview and Help together in a separate group immediately after New
+  folder, with a vertical separator before the group. These icons now stay
+  beside the folder commands as the pane widens.
+- Add a vertical separator between Windows Settings and More commands in
+  the main command bar.
+
+MultiExplorer 1.8.39
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Keep the More commands menu beside the other command-bar icons instead of
+  pinning it to the pane's far-right edge. The menu follows the last visible
+  command and remains accessible when other commands enter the overflow menu.
+
+MultiExplorer 1.8.38
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Prevent green flashes at the outer edge of an active pane during divider
+  dragging. Keep the pane background neutral and paint the green focus
+  indicator only in the strip beside the central divider, below the tabs.
+- Preserve the indicator's scaled width, inactive colour and theme changes
+  without recolouring the entire pane whenever keyboard focus changes.
+
+MultiExplorer 1.8.37
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Keep DirectX file-list text at its original pixel size during divider dragging,
+  preventing the previous frame from stretching as a pane grows or shrinks.
+- Combine GPU buffer resizing into the next paint instead of reallocating for
+  each intermediate layout notification. Fill newly exposed space with the
+  current pane background until the resized frame is ready.
+- Let the compositor replace obsolete file-list frames during resizing without
+  requiring each intermediate frame to remain for a full refresh interval.
+
+MultiExplorer 1.8.36
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Keep the file list aligned with the current pane size during divider dragging,
+  preserving native borders while the embedded Explorer view catches up.
+- Keep only the latest pending native resize and notify the pane when it finishes,
+  so old sizes do not build up or require a later path poll to correct the display.
+- Avoid invalidating the complete native window tree for every divider movement.
+  Preserve immediate header redraws and queue a complete file-list frame.
+- Skip unchanged column widths and shrink columns before expanding others to
+  reduce redundant scrollbar recalculation and intermediate redraws.
+
+MultiExplorer 1.8.35
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Make pane-divider dragging smoother by repainting only the headers, borders
+  and divider immediately. Let file-list paints combine between input messages,
+  avoiding repeated full-pane redraws while retaining the header artefact fix.
+- Combine file-list column resize updates after pane layout and refresh the
+  DirectX surface at the resulting size, without changing selection or scrolling.
+
+MultiExplorer 1.8.34
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Add an opt-in fast same-drive move setting for ordinary local files and
+  folders. It avoids the Shell history-update delay after large moves; Windows
+  Undo is unavailable for these moves. Conflicts and special locations retain
+  normal Windows handling. Pause, resume and cancel remain available.
+- Finish repainting both panes after the divider changes their bounds, so
+  old tab edges and focus-divider lines do not linger during continuous dragging.
+  Unchanged layout passes retain their existing repaint behavior.
+
+MultiExplorer 1.8.33
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Smooth the file-operation graph and completion shading between progress
+  reports, using fractional progress and pixel positions instead of whole
+  percentage jumps. Both graph edges remain aligned with the shading.
+- Animate more frequently and sample speed history at fixed time intervals,
+  reducing uneven motion when timer delivery varies. Preserve the full history.
+
+
+MultiExplorer 1.8.32
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Refresh the complete file-list display after keyboard paging and scrolling.
+  Repeated Shift+Page Down or Shift+Page Up selections no longer need mouse
+  movement to refresh rows when DirectX rendering is enabled.
+
+
+MultiExplorer 1.8.31
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Keep the beginning of the copy/move speed graph visible throughout the
+  transfer. The graph spans the full history, with its start anchored to the
+  left of the progress shading and its newest point at the completion edge.
+- Combine older speed samples as long transfers continue, keeping memory and
+  drawing work bounded without scrolling the beginning out of view.
+
+
+MultiExplorer 1.8.30
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Scale the file-operation speed graph to the shaded completion area. Its
+  leading edge now follows the displayed percentage, with the recorded history
+  expanding horizontally as progress advances, including during short operations.
+
+
+MultiExplorer 1.8.29
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Prevent periodic file-list vertical scrollbar flicker, including in network
+  source panes during copying. Unchanged layout checks preserve the order of
+  the file list and its scrollbar instead of repeatedly raising both controls.
+- Preserve the source-pane refresh fix and copy concurrency from earlier builds.
+
+
+MultiExplorer 1.8.28
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Copy completion refreshes affected destination folders without reloading
+  the source pane. This avoids an unnecessary network-folder refresh when
+  copying from a share to a local folder.
+- Moves and deletions continue to refresh affected source folders. Cancelled
+  and failed operations refresh the folders where partial changes may remain.
+
+
+MultiExplorer 1.8.27
+Release date: 23 October 2026
+
+Highlights
+----------
+
+- Fast local copies use up to sixteen file workers, scaled to the available
+  logical processors, with up to four large files transferring at once.
+  These settings are available for testing following the local NVMe benchmark.
+  Network copying retains its existing limits.
+
+
+MultiExplorer 1.8.26
+Release date: 22 October 2026
+
+Highlights
+----------
+
+- Faster copying for ordinary local files and network shares, with bounded
+  concurrent transfers and the existing conflict choices. Fast copying is
+  enabled by default and can be changed in Settings. Fast copies do not enter
+  Windows shared Undo/Redo history.
+- Folder metadata finishes during copying, reducing the long pause at the end
+  of large folder copies. Progress reports remaining folders when necessary.
+- Large permanent deletions on local fixed drives avoid the long pause at 99%.
+  Progress counts files and folders, and Pause/Cancel remain available.
+  Recycle Bin deletion and unsupported selections continue through Windows.
+
+
+MultiExplorer 1.8.25
+Release date: 22 October 2026
+
+Highlights
+----------
+
+- Dark-mode tray restores repaint the tab bar, path bar, command band,
+  scrollbars and status rows before revealing the window, preserving selections
+  and scroll positions, including with DirectX rendering enabled.
+- Restoring from the system tray repairs navigation-tree colours after
+  hibernation, preserving the open folders and selections in dark mode.
+- Properties now includes every selected item in filtered results.
+- Filtering respects Show hidden items and updates when that setting changes.
+- Select all, Select none and Invert selection follow the displayed file list
+  after navigation-tree selection. Native Select all refreshes command state.
+- Navigating immediately after opening a new tab keeps the requested folder.
+- File commands now recognize folders selected in the navigation tree. Cut,
+  Copy, Copy as path, Rename, Delete and Properties use that folder, including
+  after opening a toolbar menu. File-list input switches commands back to the
+  list. Paste uses the selected folder when clipboard content is available;
+  Undo and Redo continue to follow the available Windows operation history.
+- Settings are organized into five tabs: Explorer Option, Appearance, Hotkey,
+  Startup and window behaviour, and Integration, with light/dark styling and
+  layouts that remain readable at higher display scaling.
+- The startup greeting closes after two seconds. Its notification setting is
+  available only when automatic sign-in startup is enabled; turning automatic
+  startup off also unchecks and disables the notification option.
+- Faster folder revisits and more responsive filtering in Details view, with
+  background result preparation and bounded reuse of prepared rows.
+- DirectX rendering reuses text layouts and column calculations to reduce
+  repeated work while drawing file lists.
+- Fixed the brief white command-band flash when navigating folders in dark mode.
+- File and folder context menus now show Alt+Enter beside Properties.
+- Compress to and Additional options default to the parent folder's name.
+  Selections from drive or network-share roots retain the item-name default.
+
+
+MultiExplorer 1.8.24
+Release date: 21 October 2026
+
+Highlights
+----------
+
+- Network folders in Details view refresh automatically when their contents
+  change. Existing rows remain visible while a refresh loads.
+- Automatic and manual network refreshes preserve column configuration and
+  sorting instead of resetting them to the native Shell view's settings.
+- Repeated status and command updates reuse unchanged selections, improving
+  responsiveness when many files are selected.
+- File-preview activation, rendering, resizing and cleanup run away from the
+  main UI thread. Changing selections cancels obsolete queued previews.
+- Bounded directory, icon and pin-state caches reduce memory retention.
+  Watcher disposal and partial DirectX initialization now release resources
+  reliably, including after failures.
+
+
+MultiExplorer 1.8.23
+Release date: 20 October 2026
+
+Highlights
+----------
+
+- Local folders and network shares now use consistent Details row spacing,
+  including Compact view and high-DPI displays.
+- Quick Compress to ZIP, 7z and TAR commands run without a dialog and create
+  the archive in the current folder. Click the pane's progress text to cancel.
+- Additional options remembers its last successful output folder across both
+  panes and restarts. Quick commands neither use nor change that preference.
+  All generated formats can now be browsed and extracted as
+  folders, including TAR with Gzip, BZip2, xZ or Zstandard compression.
+- Added Compress to for selected files and folders: ZIP, 7z, TAR and Additional
+  options for the destination, compression method and Faster-to-Smaller level.
+  Includes background creation, cancellation and safe replacement of existing
+  archives. ZIP supports Store/Deflate; 7z supports Store, Deflate, BZip2,
+  LZMA1, LZMA2 and PPMd; TAR supports no compression, BZip2, Gzip, xZ and Zstandard.
+- Archive creation now creates missing destination folders automatically and
+  keeps dialog labels and the destination readable during compression in dark mode.
+
+
+MultiExplorer 1.8.22
+Release date: 19 October 2026
+
+Highlights
+----------
+
+- Fixed pauses when scrolling after selecting many files: selection updates
+  now read the selected rows in one pass, including in filtered views.
+- Double-click empty space in an archive list to go up one folder, or close
+  the archive when at its root, matching the Up button.
+- Fixed start with Windows showing an empty main window instead of staying in
+  the notification area: with a saved Maximized window state, the hidden tray
+  startup window was silently re-shown while its handle was recreated. The
+  window now stays hidden until you open MultiExplorer from the tray.
+- Fixed the prompt asking to open Advanced options and select Repair after
+  installing an update: the application identity package is now registered
+  with a clean re-registration that removes the previous registration first,
+  retries transient failures and verifies the result.
+
+
+MultiExplorer 1.8.21
+Release date: 19 October 2026
+
+Highlights
+----------
+
+- Added browsing and extraction for TAR (.tar) archives, including archives
+  created with ./ paths. Extract selected files/folders or the entire archive.
+- Fixed an intermittent password-retry failure with older encrypted RAR files.
+- Fixed uneven spacing between Windows, extension and application commands in
+  dark file and folder context menus, with consistent row heights at each DPI.
+  Menu icons no longer override the row height chosen by the dark renderer.
+  Use compact native menu sizing so dark menus stay as short as light menus.
+- Added password prompts for encrypted ZIP, 7z and RAR archives, including
+  encrypted filenames. Retry incorrect passwords or cancel; passwords remain
+  only in the open archive session and are never saved in settings.
+- Prevent white navigation and command-band backgrounds during dark-mode startup.
+- Removed the duplicate New folder button from the main command bar; use the
+  Explorer command band beside Open or Ctrl+Shift+N.
+- Reserve navigation space during startup and expose the tree as soon as Windows
+  creates it, without waiting for the file list to finish loading.
+- Show local file lists as soon as their rows are ready while Windows Shell
+  navigation trees finish initializing. File-type icons no longer open the first
+  file of each type during list construction.
+- Defer DirectX initialization until after the initial file list is displayed,
+  then switch rendering automatically without changing the saved setting.
+- Added Ctrl+M to give both panes equal width and reopen a collapsed pane.
+- Kept the More commands menu at the far right of narrow panes, with a matching
+  flat, themed overflow chevron immediately to its left.
+- Fixed pale button backgrounds in the Hidden commands popup in Dark mode.
+- Fixed reopening on a secondary monitor: restore the saved window position on
+  its monitor, with a visible fallback if the monitor is disconnected.
+- Reduced startup waiting: both panes prepare their file lists together, and
+  restoring navigation-tree selection no longer delays displaying ready content.
+- Added optional ZIP, 7z, RAR and TAR browsing in the current pane and tab. Enable
+  "Browse ZIP, 7z, RAR and TAR archives as folders" in Settings > Explorer.
+- Browse archive folders, open temporary copies of files, and extract selected
+  files and folders or the entire archive to a chosen destination. Existing
+  files are skipped unless replacement is selected; extraction can be cancelled.
+- Archives remain read-only. Solid archives and RAR5 are supported;
+  multi-part archives and link entries are not supported.
+- Archive selections now use the same active and inactive colours as the normal
+  file lists, including readable selected text in Dark mode.
+- Fixed stale selection highlights in the empty area to the right of archive
+  columns when the selection changes or rows are partially repainted.
+- Fixed Extract selected remaining disabled after selecting multiple archive
+  entries with Shift-click or other virtual-list range selections.
+- The active sort column now has a blue underline and an ascending/descending
+  arrow in normal, filtered and archive lists, in both Light and Dark modes.
+- Fixed repeated column-header repainting losing the sort-direction indicator.
+- Updated Help with archive browsing, extraction and column sort indicators.
+
+
 MultiExplorer 1.8.20
 Release date: 18 October 2026
 
 Highlights
 ----------
 
+- Fixed click-to-rename with DirectX rendering enabled: the name editor now
+  suspends GPU row drawing, and rendering resumes after saving or cancelling.
+- Fixed F2 rename in the navigation tree when opening a folder transfers
+  keyboard focus to the embedded Explorer view.
+- Fixed bottom-row clipping with DirectX rendering when the horizontal
+  scrollbar is visible.
+- Faster DirectX repainting after Select All in large folders: selection
+  checks now cover only the rows being drawn.
 - New optional GPU-accelerated row rendering: in Settings → Appearance, enable
   "Use DirectX rendering for the file list (GPU-accelerated rows)" to draw the
   Details rows of both panes' main file lists with DirectX 11. It is off by
@@ -728,3 +2982,4 @@ Installation notes
   available AppX deployment service; the core application installs without it.
 - The start-with-Windows option is disabled by default and can be changed at any time
   from either pane's More (...) menu.
+

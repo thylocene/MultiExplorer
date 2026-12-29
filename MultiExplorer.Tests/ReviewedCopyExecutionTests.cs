@@ -8,9 +8,10 @@ namespace MultiExplorer.Tests;
 public sealed class ReviewedCopyExecutionTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task KeepBoth_TypeConflictsCopySubtreesUnderNumberedNamesAsync(bool streamless)
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task KeepBoth_TypeConflictsCopySubtreesUnderNumberedNamesAsync(int engine)
     {
         string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
             "MultiExplorer.ReviewedCopy.Tests", Guid.NewGuid().ToString("N"))).FullName;
@@ -36,7 +37,7 @@ public sealed class ReviewedCopyExecutionTests
             selection.SelectAll(true, true);
             selection.SelectAll(false, true);
             Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, Path.Combine(root, "operations"));
-            Host.FileOperationState state = await ExecuteAsync(request, selection.CreatePlan(), streamless);
+            Host.FileOperationState state = await ExecuteAsync(request, selection.CreatePlan(), engine);
             Assert.True(state.Status == Host.FileOperationStatus.Completed, $"{state.Status}: {state.FailureStage}: {state.Error}");
             Assert.Equal("original file", await File.ReadAllTextAsync(Path.Combine(destination, "archive.v1")));
             Assert.Equal("original child", await File.ReadAllTextAsync(Path.Combine(destination, "blocked", "original.txt")));
@@ -53,9 +54,10 @@ public sealed class ReviewedCopyExecutionTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MixedChoices_CopyOnlySelectedVersionsAndPreserveNumberedFilesAsync(bool streamless)
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task MixedChoices_CopyOnlySelectedVersionsAndPreserveNumberedFilesAsync(int engine)
     {
         string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
             "MultiExplorer.ReviewedCopy.Tests", Guid.NewGuid().ToString("N"))).FullName;
@@ -71,6 +73,8 @@ public sealed class ReviewedCopyExecutionTests
             {
                 await File.WriteAllTextAsync(Path.Combine(source, name), "source " + name);
                 await File.WriteAllTextAsync(Path.Combine(destination, name), "target " + name);
+                File.SetLastWriteTimeUtc(Path.Combine(source, name), new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc));
+                File.SetLastWriteTimeUtc(Path.Combine(destination, name), new DateTime(2021, 2, 3, 4, 5, 6, DateTimeKind.Utc));
             }
             await File.WriteAllTextAsync(Path.Combine(source, "new", "child.txt"), "new child");
             await File.WriteAllTextAsync(Path.Combine(destination, "both (2).txt"), "existing numbered copy");
@@ -93,7 +97,7 @@ public sealed class ReviewedCopyExecutionTests
             }
             Host.CopyPlan reviewed = selection.CreatePlan();
             Environment.SetEnvironmentVariable(FileOperationStore.DirectoryOverrideEnvironmentVariable, Path.Combine(root, "operations"));
-            Host.FileOperationState state = await ExecuteAsync(request, reviewed, streamless);
+            Host.FileOperationState state = await ExecuteAsync(request, reviewed, engine);
             Assert.True(state.Status == Host.FileOperationStatus.Completed, $"{state.Status}: {state.FailureStage}: {state.Error}");
             Assert.Equal("source replace.txt", await File.ReadAllTextAsync(Path.Combine(destination, "replace.txt")));
             Assert.Equal("target skip.txt", await File.ReadAllTextAsync(Path.Combine(destination, "skip.txt")));
@@ -119,8 +123,14 @@ public sealed class ReviewedCopyExecutionTests
         }
     }
 
-    private static Task<Host.FileOperationState> ExecuteAsync(Host.FileOperationRequest request, Host.CopyPlan plan, bool streamless)
+    private static async Task<Host.FileOperationState> ExecuteAsync(Host.FileOperationRequest request, Host.CopyPlan plan, int engine)
     {
+        if (engine == 2)
+        {
+            var state = new Host.FileOperationState { Id = request.Id, Kind = request.Kind };
+            await Host.FastFileOperation.CopyAsync(request, plan, Host.CopyConflictChoice.ChoosePerFile, state);
+            return state;
+        }
         var completion = new TaskCompletionSource<Host.FileOperationState>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
@@ -128,7 +138,7 @@ public sealed class ReviewedCopyExecutionTests
             try
             {
                 Marshal.ThrowExceptionForHR(result);
-                if (streamless)
+                if (engine == 1)
                 {
                     // Exercise the WSL copy engine against an isolated local tree.
                     // This verifies decisions without requiring a WSL distribution.
@@ -151,7 +161,7 @@ public sealed class ReviewedCopyExecutionTests
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        return completion.Task;
+        return await completion.Task;
     }
 
     [DllImport("ole32.dll")] private static extern int OleInitialize(IntPtr reserved);

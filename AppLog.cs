@@ -65,7 +65,8 @@ public static class AppLog
     // Entries are enqueued by callers and drained in batches by the writer
     // thread; SemaphoreSlim carries the wake-up so the writer sleeps for free
     // between batches instead of polling.
-    private static readonly ConcurrentQueue<LogEntry> _pendingEntries = new();
+    private sealed record LogWriteRequest(LogEntry? Entry, TaskCompletionSource? Clear = null);
+    private static readonly ConcurrentQueue<LogWriteRequest> _pendingEntries = new();
     private static readonly SemaphoreSlim _pendingSignal = new(0);
     private static readonly object _writerGate = new();
     private static Task? _writerTask;
@@ -80,6 +81,17 @@ public static class AppLog
     public static event Action<LogEntry>? MessageLogged;
 
     public static string LogFilePath => _logPath;
+
+    /// <summary>Clears the log on its writer thread, ordered with pending entries.</summary>
+    public static async Task ClearAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingEntries.Enqueue(new(null, completed));
+        EnsureWriter();
+        _pendingSignal.Release();
+        await completed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     internal static LogEntry? TakeLatestUserMessage() =>
         Interlocked.Exchange(ref _latestUserMessage, null);
@@ -133,7 +145,7 @@ public static class AppLog
 
         // Hand the entry to the background writer; file I/O must never run on
         // the calling thread.
-        _pendingEntries.Enqueue(entry);
+        _pendingEntries.Enqueue(new(entry));
         EnsureWriter();
         _pendingSignal.Release();
 
@@ -171,20 +183,41 @@ public static class AppLog
                 {
                     // Opening failed earlier (e.g. a transient lock) — retry,
                     // but at most once per OpenRetryInterval.
-                    if (DateTime.UtcNow - _lastOpenAttemptUtc >= OpenRetryInterval)
+                    if (DateTime.UtcNow - _lastOpenAttemptUtc >= OpenRetryInterval
+                        || _pendingEntries.Any(request => request.Clear is not null))
                         writer = TryOpenWriter(out writtenLength);
                     if (writer is null)
                     {
                         DropPendingEntries();
+                        if (_stopping) break;
                         continue;
                     }
                 }
 
                 try
                 {
-                    while (_pendingEntries.TryDequeue(out LogEntry? entry))
+                    while (_pendingEntries.TryDequeue(out LogWriteRequest? request))
                     {
-                        string line = entry + Environment.NewLine;
+                        if (request.Clear is { } completed)
+                        {
+                            try
+                            {
+                                // Append-mode streams cannot seek behind their
+                                // starting position. Reopen before clearing.
+                                StreamWriter previous = writer;
+                                writer = null;
+                                writer = ClearLogWriter(previous, _logPath);
+                                writtenLength = 0;
+                                completed.TrySetResult();
+                            }
+                            catch (Exception ex)
+                            {
+                                completed.TrySetException(ex);
+                                throw;
+                            }
+                            continue;
+                        }
+                        string line = request.Entry + Environment.NewLine;
                         writer.Write(line);
                         writtenLength += Encoding.UTF8.GetByteCount(line);
                     }
@@ -205,6 +238,11 @@ public static class AppLog
                 {
                     System.Diagnostics.Debug.WriteLine(
                         $"AppLog file write failed: {ioEx}");
+                    StreamWriter? failedWriter = writer;
+                    writer = null;
+                    try { failedWriter?.Dispose(); }
+                    catch (Exception closeError) when (closeError is IOException or ObjectDisposedException)
+                    { System.Diagnostics.Debug.WriteLine($"AppLog writer cleanup failed: {closeError}"); }
                 }
 
                 // Swallow the signals the batch above already satisfied, but
@@ -218,7 +256,10 @@ public static class AppLog
         }
         finally
         {
-            writer?.Dispose();
+            try { writer?.Dispose(); }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            { System.Diagnostics.Debug.WriteLine($"AppLog final flush failed: {ex}"); }
+            DropPendingEntries();
         }
     }
 
@@ -235,11 +276,7 @@ public static class AppLog
             writtenLength = File.Exists(_logPath)
                 ? new FileInfo(_logPath).Length
                 : 0;
-            return new StreamWriter(_logPath, append: true,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
-            {
-                AutoFlush = false,
-            };
+            return OpenLogWriter(_logPath);
         }
         catch (Exception ioEx)
         {
@@ -247,6 +284,21 @@ public static class AppLog
                 $"AppLog could not open the log file: {ioEx}");
             return null;
         }
+    }
+
+    internal static StreamWriter OpenLogWriter(string path, bool truncate = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        return new StreamWriter(path, append: !truncate,
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = false };
+    }
+
+    internal static StreamWriter ClearLogWriter(StreamWriter writer, string path)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        writer.Dispose();
+        return OpenLogWriter(path, truncate: true);
     }
 
     private static StreamWriter? TrimAndReopen()
@@ -267,7 +319,8 @@ public static class AppLog
 
     private static void DropPendingEntries()
     {
-        while (_pendingEntries.TryDequeue(out _)) { }
+        while (_pendingEntries.TryDequeue(out LogWriteRequest? request))
+            request.Clear?.TrySetException(new IOException("The application log is not writable."));
     }
 
     private static void StopAndFlushWriter()

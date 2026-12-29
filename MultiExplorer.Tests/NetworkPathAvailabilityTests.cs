@@ -2,13 +2,87 @@ namespace MultiExplorer.Tests;
 
 public sealed class NetworkPathAvailabilityTests
 {
+    [Fact]
+    public async Task TimedOutRequestsReuseTheSameOutstandingProviderCall()
+    {
+        var scheduler = new NetworkProbeScheduler(2);
+        using var release = new ManualResetEventSlim();
+        int calls = 0;
+        bool Probe(string _) { Interlocked.Increment(ref calls); return release.Wait(TimeSpan.FromSeconds(5)); }
+        const string path = @"\\availability-fixture\same";
+        Task<bool> work = scheduler.TryStart(path, Probe)!;
+        try
+        {
+            for (int index = 0; index < 8; index++)
+                Assert.False(await NetworkPathAvailability.CheckAsync(path, directoryExists: Probe,
+                    timeout: TimeSpan.FromMilliseconds(25), scheduler: scheduler));
+            Assert.Equal(1, Volatile.Read(ref calls));
+        }
+        finally { release.Set(); await work.WaitAsync(TimeSpan.FromSeconds(2)); }
+    }
+
+    [Fact]
+    public async Task BlockedProvidersHaveABoundedCountAndNoWaitingQueue()
+    {
+        var scheduler = new NetworkProbeScheduler(2);
+        using var release = new ManualResetEventSlim();
+        int calls = 0;
+        bool Probe(string _) { Interlocked.Increment(ref calls); return release.Wait(TimeSpan.FromSeconds(5)); }
+        Task<bool>[] work = [scheduler.TryStart(@"\\availability-fixture\one", Probe)!,
+            scheduler.TryStart(@"\\availability-fixture\two", Probe)!];
+        try
+        {
+            for (int index = 0; index < 20; index++)
+                Assert.False(await NetworkPathAvailability.CheckAsync($@"\\availability-fixture\extra-{index}",
+                    directoryExists: Probe, scheduler: scheduler));
+        }
+        finally { release.Set(); await Task.WhenAll(work).WaitAsync(TimeSpan.FromSeconds(2)); }
+        Assert.Equal(2, calls);
+        Assert.True(await NetworkPathAvailability.CheckAsync(@"\\availability-fixture\after", directoryExists: _ => true,
+            scheduler: scheduler));
+    }
+
+    [Fact]
+    public async Task CancellingOneWaiterDoesNotCancelTheSharedProbe()
+    {
+        var scheduler = new NetworkProbeScheduler(1);
+        using var release = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource();
+        int calls = 0;
+        bool Probe(string _) { Interlocked.Increment(ref calls); return release.Wait(TimeSpan.FromSeconds(5)); }
+        const string path = @"\\availability-fixture\shared";
+        Task<bool> work = scheduler.TryStart(path, Probe)!;
+        try
+        {
+            Task<bool> cancelled = NetworkPathAvailability.CheckAsync(path, cancellation.Token, Probe, scheduler: scheduler);
+            Task<bool> surviving = NetworkPathAvailability.CheckAsync(path.ToUpperInvariant() + "\\", directoryExists: Probe,
+                scheduler: scheduler);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+            release.Set();
+            Assert.True(await surviving);
+            Assert.Equal(1, calls);
+        }
+        finally { release.Set(); await work.WaitAsync(TimeSpan.FromSeconds(2)); }
+    }
+
+    [Fact]
+    public async Task FailedProviderReleasesItsCapacity()
+    {
+        var scheduler = new NetworkProbeScheduler(1);
+        Assert.False(await NetworkPathAvailability.CheckAsync(@"\\availability-fixture\failed",
+            directoryExists: _ => throw new IOException("Simulated provider failure."), scheduler: scheduler));
+        Assert.True(await NetworkPathAvailability.CheckAsync(@"\\availability-fixture\healthy",
+            directoryExists: _ => true, scheduler: scheduler));
+    }
+
     [Theory]
-    [InlineData(@"\\192.168.1.116", true)]
-    [InlineData(@"\\192.168.1.116\", true)]
+    [InlineData(@"\\192.0.2.116", true)]
+    [InlineData(@"\\192.0.2.116\", true)]
     [InlineData(@"\\server", true)]
     [InlineData(@"\\?\UNC\server", true)]
     [InlineData(@"\\?\unc\server\", true)]
-    [InlineData(@"\\192.168.1.116\storage_sdb", false)]
+    [InlineData(@"\\192.0.2.116\sample-share", false)]
     [InlineData(@"\\server\share\folder", false)]
     [InlineData(@"\\?\UNC\server\share", false)]
     [InlineData(@"\\?\C:\", false)]
@@ -25,7 +99,7 @@ public sealed class NetworkPathAvailabilityTests
     }
 
     [Theory]
-    [InlineData(@"\\192.168.1.116")]
+    [InlineData(@"\\192.0.2.116")]
     [InlineData(@"\\server\")]
     [InlineData(@"\\?\UNC\server")]
     public async Task CheckAsync_ServerRootDefersToShellWithoutProbingFileSystem(string path)

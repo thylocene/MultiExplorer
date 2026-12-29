@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.18362.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.18362.0</TargetFramework>
     <WindowsSdkPackageVersion>10.0.22621.42</WindowsSdkPackageVersion>
     <UseWindowsForms>true</UseWindowsForms>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -10,12 +10,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MultiExplorer</AssemblyName>
     <RootNamespace>MultiExplorer</RootNamespace>
+    <DefaultItemExcludes>$(DefaultItemExcludes);ThirdParty\LibreOffice\**</DefaultItemExcludes>
     <ApplicationIcon>MultiExplorer-Installer.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- PerMonitorV2 matches Windows Explorer's own DPI awareness context.
          Using SystemAware causes the embedded Explorer content to be rendered
          at the wrong scale because the two processes' DPI contexts don't agree. -->
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <Optimize Condition="'$(Configuration)' == 'Release'">true</Optimize>
+    <Optimize Condition="'$(Configuration)' == 'Debug'">true</Optimize>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
 
@@ -59,8 +62,12 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(SelfContained)' == 'true'">
+    <!-- Pin the shared desktop runtime as well as its profiles: the SDK
+         resolves the runtime pack through the unprofiled reference. -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" RuntimeFrameworkVersion="$(SelfContainedRuntimeVersion)" />
     <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="$(SelfContainedRuntimeVersion)" />
     <FrameworkReference Update="Microsoft.WindowsDesktop.App.WindowsForms" RuntimeFrameworkVersion="$(SelfContainedRuntimeVersion)" />
+    <FrameworkReference Update="Microsoft.WindowsDesktop.App.WPF" RuntimeFrameworkVersion="$(SelfContainedRuntimeVersion)" />
   </ItemGroup>
 
   <ItemGroup>
@@ -75,19 +82,24 @@
 
   <ItemGroup>
     <Compile Remove="MultiExplorer.Tests\**" />
+    <Compile Remove="ThirdParty\**" />
+    <EmbeddedResource Remove="ThirdParty\**" />
     <Compile Remove="MultiExplorer.OperationHost\**" />
+    <Compile Remove="MultiExplorer.ViewerHost\**" />
     <Compile Remove="MultiExplorer.ShareHost\**" />
     <Compile Remove="tools\NetFrameworkShareDiagnostic\**" />
     <Compile Remove="tools\MultiExplorer.MenuDiagnostic\**" />
     <Compile Remove="tmp\**" />
     <EmbeddedResource Remove="MultiExplorer.Tests\**" />
     <EmbeddedResource Remove="MultiExplorer.OperationHost\**" />
+    <EmbeddedResource Remove="MultiExplorer.ViewerHost\**" />
     <EmbeddedResource Remove="MultiExplorer.ShareHost\**" />
     <EmbeddedResource Remove="tools\NetFrameworkShareDiagnostic\**" />
     <EmbeddedResource Remove="tools\MultiExplorer.MenuDiagnostic\**" />
     <EmbeddedResource Remove="tmp\**" />
     <None Remove="MultiExplorer.Tests\**" />
     <None Remove="MultiExplorer.OperationHost\**" />
+    <None Remove="MultiExplorer.ViewerHost\**" />
     <None Remove="MultiExplorer.ShareHost\**" />
     <None Remove="tools\NetFrameworkShareDiagnostic\**" />
     <None Remove="tools\MultiExplorer.MenuDiagnostic\**" />
@@ -96,30 +108,25 @@
 
   <ItemGroup>
     <ProjectReference Include="MultiExplorer.OperationHost\MultiExplorer.OperationHost.csproj" ReferenceOutputAssembly="false" AdditionalProperties="SelfContained=$(SelfContained)" />
+    <!-- Copy this private runtime only through the BuiltInViewer targets below.
+         Transitive content copying otherwise also places its engines at app root. -->
+    <ProjectReference Include="MultiExplorer.ViewerHost\MultiExplorer.ViewerHost.csproj" ReferenceOutputAssembly="false" Private="false" SkipGetTargetFrameworkProperties="true" AdditionalProperties="SelfContained=false" />
   </ItemGroup>
 
   <ItemGroup>
     <Content Include="MultiExplorer-Installer.ico" />
+    <EmbeddedResource Include="Assets\ArchiveCreation.ico" LogicalName="MultiExplorer.ArchiveCreation.ico" />
     <None Update="MultiExplorer.Help.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="release_notes.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="ThirdPartyNotices.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="ThirdParty\7-Zip\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Markdig" Version="1.6.0" />
+    <PackageReference Include="SharpCompress" Version="0.50.5" />
     <PackageReference Include="Vortice.Direct2D1" Version="3.8.3" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
-    <!-- SharpGen.Runtime (a transitive Vortice dependency) declares
-         System.Text.Json 9.x. In a self-contained publish, NuGet wins over the
-         runtime pack whenever its version is higher, so the .NET 9 assemblies
-         overwrite the pinned 8.0.x copies in the publish output. The operation
-         host is published into this same directory and shares the install
-         folder, so the .NET 8 host then loads a .NET 9 System.Text.Json and
-         dies silently — file operations are never acknowledged. Neither
-         Vortice nor SharpGen references System.Text.Json or
-         System.IO.Pipelines, so the whole family is excluded entirely and the
-         framework's own copies are used instead. -->
-    <PackageReference Include="System.Text.Json" Version="9.0.1" ExcludeAssets="all" />
-    <PackageReference Include="System.Text.Encodings.Web" Version="9.0.1" ExcludeAssets="all" />
-    <PackageReference Include="System.IO.Pipelines" Version="9.0.1" ExcludeAssets="all" />
   </ItemGroup>
 
   <Target Name="CopyOperationHostForBuild" AfterTargets="Build">
@@ -138,6 +145,22 @@
     <Copy SourceFiles="@(_OperationHostFiles)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
   </Target>
 
+  <Target Name="CopyViewerHostForBuild" AfterTargets="Build">
+    <MSBuild Projects="MultiExplorer.ViewerHost\MultiExplorer.ViewerHost.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);SelfContained=false" RemoveProperties="TargetFramework;RuntimeIdentifier">
+      <Output TaskParameter="TargetOutputs" ItemName="_ViewerHostTargetPath" />
+    </MSBuild>
+    <PropertyGroup>
+      <_ViewerHostDirectory>@(_ViewerHostTargetPath->'%(RootDir)%(Directory)')</_ViewerHostDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <_ViewerHostFiles Include="$(_ViewerHostDirectory)**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ViewerHostFiles)" DestinationFiles="@(_ViewerHostFiles->'$(TargetDir)BuiltInViewer\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="PublishViewerHost" AfterTargets="Publish" DependsOnTargets="CopyViewerHostForBuild">
+    <Copy SourceFiles="@(_ViewerHostFiles)" DestinationFiles="@(_ViewerHostFiles->'$(PublishDir)BuiltInViewer\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 
   <Target Name="PublishOperationHost" AfterTargets="Publish">
     <PropertyGroup>
@@ -147,4 +170,6 @@
     <MSBuild Projects="$(MSBuildProjectDirectory)\MultiExplorer.OperationHost\MultiExplorer.OperationHost.csproj" Targets="Publish" Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=$(SelfContained);PublishDir=$(_OperationHostPublishDir);Version=$(Version);FileVersion=$(FileVersion)" />
   </Target>
 
+  <Import Project="MultiExplorer.OfficeRenderer\EnglishRuntime.targets" />
+  <Import Project="MultiExplorer.ViewerHost\ViewerPayload.targets" />
 </Project>

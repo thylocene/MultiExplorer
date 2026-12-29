@@ -71,15 +71,15 @@ public sealed class ComInteropTests
             allowSelectedFallback: true));
 
     [Theory]
-    [InlineData(0x0201, true, false, true)]
-    [InlineData(0x0100, true, true, false)]
-    [InlineData(0x0202, true, true, false)]
-    [InlineData(0x000F, true, false, false)]
-    [InlineData(0x0201, false, false, false)]
-    public void SelectionSnapshot_ExcludesNavigationTreeInput(
-        int message, bool isBrowserInput, bool isNavigationTree, bool expected)
+    [InlineData(0x0201, true, true)]
+    [InlineData(0x0100, true, true)]
+    [InlineData(0x0202, true, true)]
+    [InlineData(0x000F, true, false)]
+    [InlineData(0x0201, false, false)]
+    public void SelectionSnapshot_RefreshesAfterBrowserSelectionInput(
+        int message, bool isBrowserInput, bool expected)
         => Assert.Equal(expected, ExplorerHost.ShouldRefreshSelectionSnapshot(
-            message, isBrowserInput, isNavigationTree));
+            message, isBrowserInput));
 
     [Theory]
     [InlineData(@"C:\Old", @"C:\Target", @"C:\Target", false)]

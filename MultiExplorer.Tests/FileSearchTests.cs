@@ -71,6 +71,24 @@ public sealed class FileSearchTests
     }
 
     [Fact]
+    public void FolderNormalization_QuotedRootsPreserveSemicolonsAndRoundTrip()
+    {
+        string[] folders = [@"C:\Finance;Archive", @"D:\Logs", @"C:\Finance;Archive\child"];
+        string formatted = SearchFolders.Format(folders);
+        Assert.Equal("\"C:\\Finance;Archive\";D:\\Logs;\"C:\\Finance;Archive\\child\"", formatted);
+        Assert.Equal(folders, SearchFolders.Normalize(" ; " + formatted + "; ;", recursive: false));
+        Assert.Equal(folders[..2], SearchFolders.Normalize(formatted, recursive: true));
+        Assert.Equal([folders[0]], SearchFolders.Normalize("\"C:\\Finance;Archive\";\"c:\\Finance;Archive\"", false));
+    }
+
+    [Theory]
+    [InlineData("\"C:\\Finance;Archive")]
+    [InlineData("\"C:\\Data\"tail")]
+    [InlineData("C:\\Da\"ta")]
+    public void FolderNormalization_RejectsMalformedQuoting(string expression) =>
+        Assert.Throws<ArgumentException>(() => SearchFolders.Normalize(expression, false));
+
+    [Fact]
     public async Task ContentSearch_CountsFilesBytesAndAllHitsAcrossLines()
     {
         using var tree = new SearchTree();
@@ -112,6 +130,48 @@ public sealed class FileSearchTests
             Assert.Equal("work document", hit.Preview.Substring(hit.MatchStart, hit.MatchLength), ignoreCase: true));
         var (caseStats, _, _) = await SearchAsync(tree.Path, "*", "WORK", matchCase: true);
         Assert.Equal(1, caseStats.Found);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(8000)]
+    public async Task ContentSearch_DirectWindowReadsKeepBoundaryMatchesAndTheirLineNumbers(int termLength)
+    {
+        using var tree = new SearchTree();
+        string term = new('z', termLength);
+        string prefix = new('x', FileSearchService.ReadBufferSize - Math.Min(termLength - 1, 3));
+        await tree.WriteAsync("boundary.txt", prefix + term + "\r\n" + term);
+
+        var (stats, results, _) = await SearchAsync(tree.Path, "*", term);
+        Assert.Equal(2, stats.TextHits);
+        FileSearchResult result = Assert.Single(results);
+        Assert.Equal(new[] { 1L, 2L }, result.Hits.Select(hit => hit.Line));
+        Assert.All(result.Hits, hit => Assert.Equal(new string('z', hit.MatchLength),
+            hit.Preview.Substring(hit.MatchStart, hit.MatchLength)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ContentSearch_NormalizesSpilledUnicodePreviewsWithoutMovingHighlights(bool regex)
+    {
+        using var tree = new SearchTree();
+        await tree.WriteAsync("unicode-hits.txt", string.Concat(Enumerable.Repeat(
+            "\tCaf\u00e9 \u6771\u4eac \ud83d\ude00 needle\t\"quoted\" \\path\r\n", 1000)));
+        var (stats, results, _) = await SearchAsync(tree.Path, "*", "needle", useRegex: regex);
+        Assert.Equal(1000, stats.TextHits);
+        using SearchHitArchive archive = Assert.IsType<SearchHitArchive>(Assert.Single(results).HitArchive);
+        int count = 0;
+        await foreach (SearchHit hit in archive.ReadAsync(default))
+        {
+            Assert.Equal(++count, hit.Line);
+            Assert.DoesNotContain('\r', hit.Preview);
+            Assert.DoesNotContain('\n', hit.Preview);
+            Assert.DoesNotContain('\t', hit.Preview);
+            Assert.Equal("needle", hit.Preview.Substring(hit.MatchStart, hit.MatchLength));
+        }
+        Assert.Equal(1000, count);
     }
 
     [Fact]
