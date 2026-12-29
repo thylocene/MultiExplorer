@@ -18,7 +18,7 @@ public sealed partial class CommandBar : KeyboardToolStrip
         NewFolder, NewTab,
         Cut, Copy, CopyPaths, Paste, CopyToOtherPane, MoveToOtherPane,
         Rename, Delete,
-        ViewDetails, ViewList, ViewTiles, ViewIcons, ViewMediumIcons, ViewSmallIcons, ViewContent,
+        ViewDetails, ViewList, ViewTiles, ViewPictures, ViewIcons, ViewMediumIcons, ViewSmallIcons, ViewContent,
         ToggleDetailsPane, TogglePreviewPane,
         ShowNavPane, ShowCompactView, ShowCheckboxes, ShowFileExtensions, ShowHiddenItems,
         ToggleQuickLook,
@@ -34,6 +34,7 @@ public sealed partial class CommandBar : KeyboardToolStrip
     public event EventHandler<ApplicationTheme>? ThemeSelected;
     /// <summary>Fires just before the View dropdown opens so the caller can refresh checkmarks.</summary>
     public event EventHandler?       ViewDropDownOpening;
+    internal event EventHandler<int>? PictureSizeChanged;
 
     // Toolbar button glyphs (Segoe MDL2 Assets / Segoe Fluent Icons)
     private const char GlyphCut       = (char)0xE8C6;
@@ -93,6 +94,9 @@ public sealed partial class CommandBar : KeyboardToolStrip
     private readonly ToolStripButton _more;
     private readonly ToolStripDropDownMenu   _viewMenu;
     private readonly ToolStripDropDownMenu   _showMenu;
+    private readonly ToolStripLabel _pictureSizeLabel;
+    private readonly ZoomTrackBar _pictureSizeSlider;
+    private readonly ToolStripControlHost _pictureSizeHost;
     private MoreMenuPopup? _morePopup;
     private AppearanceMenuPopup? _appearancePopup;
 
@@ -168,6 +172,7 @@ public sealed partial class CommandBar : KeyboardToolStrip
         DropItemWithIcon(view, GlyphViewDetails,     "Details",      Cmd.ViewDetails);
         DropItemWithIcon(view, GlyphViewList,        "List",         Cmd.ViewList);
         DropItemWithIcon(view, GlyphViewTiles,       "Tiles",        Cmd.ViewTiles);
+        DropItemWithIcon(view, GlyphViewLargeIcons,  "Pictures",     Cmd.ViewPictures);
         DropItemWithIcon(view, GlyphViewLargeIcons,  "Large icons",  Cmd.ViewIcons);
         DropItemWithIcon(view, GlyphViewMediumIcons, "Medium icons", Cmd.ViewMediumIcons);
         DropItemWithIcon(view, GlyphViewSmallIcons,  "Small icons",  Cmd.ViewSmallIcons);
@@ -211,6 +216,31 @@ public sealed partial class CommandBar : KeyboardToolStrip
         DropItemWithIcon(view, GlyphMirror, "Sync files...", Cmd.ComparePanes, "Ctrl+S");
 
         Items.Add(view);
+
+        _pictureSizeLabel = new ToolStripLabel("Picture size")
+        {
+            Visible = false,
+            Margin = new Padding(8, 0, 2, 0),
+        };
+        _pictureSizeSlider = new ZoomTrackBar
+        {
+            Minimum = 96,
+            Maximum = 512,
+            Value = 96,
+            Width = LogicalToDeviceUnits(120),
+            Height = LogicalToDeviceUnits(24),
+            Visible = false,
+            AccessibleName = "Picture size",
+        };
+        _pictureSizeSlider.ValueChanged += (_, _) =>
+            PictureSizeChanged?.Invoke(this, _pictureSizeSlider.Value);
+        _pictureSizeHost = new ToolStripControlHost(_pictureSizeSlider)
+        {
+            Visible = false,
+            Margin = new Padding(2, 0, 4, 0),
+        };
+        Items.Add(_pictureSizeLabel);
+        Items.Add(_pictureSizeHost);
 
         Items.Add(new ToolStripSeparator());
         IconBtn(GlyphGoUp,   "Go to parent folder", Cmd.GoToParent);
@@ -296,6 +326,14 @@ public sealed partial class CommandBar : KeyboardToolStrip
         ThemeManager.ApplyToolStrip(this);
         RecreateGlyphs();
         Invalidate(true);
+    }
+
+    internal void SetPictureMode(bool enabled, int pictureSize)
+    {
+        _pictureSizeLabel.Visible = enabled;
+        _pictureSizeHost.Visible = enabled;
+        _pictureSizeSlider.Value = Math.Clamp(pictureSize, _pictureSizeSlider.Minimum,
+            _pictureSizeSlider.Maximum);
     }
 
     internal void UpdateCommandState(PaneCommandState state)

@@ -92,9 +92,12 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     private const int WM_XBUTTONDOWN   = 0x020B;
     private const int WM_SETFOCUS      = 0x0007;
 
+    private const uint FVM_ICON = 1;
     private const uint FVM_DETAILS = 4;
+    internal const int PictureTileGap = 6;
 
     private const uint FWF_CHECKSELECT        = 0x00040000;
+    private const uint FWF_HIDEFILENAMES      = 0x00020000;
     private const uint FWF_NOCOLUMNHEADER     = 0x00800000;
     private const uint FWF_NOHEADERINALLVIEWS = 0x01000000;
 
@@ -2140,6 +2143,9 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             finally { Marshal.Release(ppv); }
 
             if (result >= 0)
+                SetPictureFileNameVisibility(visible: true);
+
+            if (result >= 0)
                 UpdateCurrentFolderViewState(viewMode, GetDefaultIconSize(viewMode));
 
             // SetCurrentViewMode alone does not clear a saved
@@ -2152,6 +2158,53 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             }
         }
         catch (Exception ex) { AppLog.Warn(ex, nameof(SetViewMode)); }
+    }
+
+    public void SetPictureViewMode(int iconSize)
+    {
+        if (SwitchToBrowserThread(() => SetPictureViewMode(iconSize))) return;
+        if (_browser == null) return;
+        try
+        {
+            var fv2Id = new Guid("1AF3A467-214F-4298-908E-06B03E0B39F9");
+            if (_browser.GetCurrentView(ref fv2Id, out IntPtr ppv) < 0 || ppv == IntPtr.Zero)
+                return;
+            try
+            {
+                var fv2 = (NativeMethods.IFolderView2)
+                    Marshal.GetObjectForIUnknown(ppv);
+                int result = fv2.SetViewModeAndIconSize(FVM_ICON, iconSize);
+                if (result < 0) return;
+                fv2.SetCurrentFolderFlags(FWF_HIDEFILENAMES, FWF_HIDEFILENAMES);
+                UpdateCurrentFolderViewState(FVM_ICON, iconSize);
+                ApplyPictureTileSpacing(iconSize);
+            }
+            finally
+            {
+                Marshal.Release(ppv);
+            }
+        }
+        catch (Exception ex) { AppLog.Warn(ex, nameof(SetPictureViewMode)); }
+    }
+
+    private void SetPictureFileNameVisibility(bool visible)
+    {
+        if (_browser == null) return;
+        var fv2Id = new Guid("1AF3A467-214F-4298-908E-06B03E0B39F9");
+        if (_browser.GetCurrentView(ref fv2Id, out IntPtr ppv) < 0 || ppv == IntPtr.Zero)
+            return;
+        try
+        {
+            var fv2 = (NativeMethods.IFolderView2)
+                Marshal.GetObjectForIUnknown(ppv);
+            fv2.SetCurrentFolderFlags(FWF_HIDEFILENAMES,
+                visible ? 0 : FWF_HIDEFILENAMES);
+        }
+        catch (Exception ex) { AppLog.Debug(ex, nameof(SetPictureFileNameVisibility)); }
+        finally
+        {
+            Marshal.Release(ppv);
+        }
     }
 
     internal void EnsureColumnHeaders()
@@ -2206,9 +2259,23 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             }
             finally { Marshal.Release(ppv); }
             if (result >= 0)
+            {
                 UpdateCurrentFolderViewState(viewMode, iconSize);
+                if (viewMode == FVM_ICON)
+                    ApplyPictureTileSpacing(iconSize);
+            }
         }
         catch (Exception ex) { AppLog.Warn(ex, nameof(SetViewModeAndIconSize)); }
+    }
+
+    private void ApplyPictureTileSpacing(int iconSize)
+    {
+        IntPtr listView = FindDescendant(Handle, "SysListView32");
+        if (listView == IntPtr.Zero) return;
+        int spacing = iconSize + PictureTileGap;
+        nint value = (nint)(((spacing & 0xFFFF) << 16) | (spacing & 0xFFFF));
+        NativeMethods.SendMessageI(listView, NativeMethods.LVM_SETICONSPACING,
+            IntPtr.Zero, value);
     }
 
     /// <summary>Destroys and recreates the browser to apply the new nav-pane visibility.</summary>
@@ -4442,6 +4509,60 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             return false;
         }
         finally { Marshal.Release(pointer); }
+    }
+
+    internal string? GetPictureNameAtScreenPoint(Point screenLocation)
+    {
+        if (Volatile.Read(ref _currentViewMode) != (int)FVM_ICON)
+            return null;
+
+        IntPtr viewWindow = FindDescendant(Handle, "SysListView32");
+        if (viewWindow != IntPtr.Zero)
+        {
+            var clientPoint = new NativeMethods.POINT(screenLocation.X, screenLocation.Y);
+            if (!NativeMethods.ScreenToClient(viewWindow, ref clientPoint))
+                return null;
+            var hit = new NativeMethods.LVHITTESTINFO { pt = clientPoint };
+            int itemIndex = NativeMethods.SendMessage(viewWindow,
+                NativeMethods.LVM_HITTEST, IntPtr.Zero, ref hit);
+            if (itemIndex < 0 || (hit.flags & NativeMethods.LVHT_ONITEM) == 0)
+                return null;
+
+            const int bufferSize = 32768;
+            IntPtr text = Marshal.AllocHGlobal(bufferSize);
+            try
+            {
+                var item = new NativeMethods.LVITEMW
+                {
+                    mask = NativeMethods.LVIF_TEXT,
+                    iItem = itemIndex,
+                    iSubItem = 0,
+                    pszText = text,
+                    cchTextMax = bufferSize / Marshal.SystemDefaultCharSize,
+                };
+                NativeMethods.SendMessageLv(viewWindow, NativeMethods.LVM_GETITEMTEXT,
+                    (nint)itemIndex, ref item);
+                return Marshal.PtrToStringUni(text);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(text);
+            }
+        }
+
+        viewWindow = FindDescendant(Handle, "UIItemsView");
+        if (viewWindow == IntPtr.Zero)
+            viewWindow = FindDescendant(Handle, "DirectUIHWND");
+        if (viewWindow == IntPtr.Zero)
+            return null;
+
+        var point = new NativeMethods.POINTL
+        {
+            x = screenLocation.X,
+            y = screenLocation.Y,
+        };
+        return GetAutomationItemNameAtPoint(viewWindow, point)
+            ?? GetAccessibleItemNamesAtPoint(viewWindow, point).FirstOrDefault();
     }
 
     private void InstallNavigationTreeContextMenuHook()

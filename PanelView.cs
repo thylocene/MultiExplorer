@@ -42,6 +42,8 @@ public sealed partial class PanelView : UserControl
 {
     internal const string HelpFileName = "MultiExplorer.Help.html";
     private const string HelpResourceName = "MultiExplorer.EmbeddedHelp.html";
+        internal const int MinimumPictureSize = 96;
+        internal const int MaximumPictureSize = 512;
     internal const uint QuickAccessMenuCommandId = 0xE101;
     internal const uint CreateShortcutMenuCommandId = 0xE102;
     internal const uint CopyToOtherPaneMenuCommandId = 0xE103;
@@ -98,6 +100,11 @@ public sealed partial class PanelView : UserControl
     private int _preferredPreviewPaneWidth = AppSettings.DefaultPreviewPaneWidth;
     private int _previewDragStartWidth;
     private readonly ManagedDetailsListView _managedDetailsListView;
+    private readonly System.Windows.Forms.Timer _pictureHoverTimer;
+    private readonly PictureNameOverlay _pictureNameOverlay;
+    private CancellationTokenSource? _pictureHoverLookupCancellation;
+    private int _pictureSize = MinimumPictureSize;
+    private bool _pictureMode;
     private readonly Panel _networkUnavailableOverlay;
     private readonly Label _networkUnavailableMessage;
     private ExplorerHost? _networkRetryHost;
@@ -301,7 +308,12 @@ public sealed partial class PanelView : UserControl
         _tabBar.SizeChanged += (_, _) => Invalidate();
         _pathBar    = new PathBar    { Dock = DockStyle.Top, TabIndex = 1 };
         _commandBar = new CommandBar { Dock = DockStyle.Top, TabIndex = 2 };
+        _commandBar.PictureSizeChanged += (_, size) => SetPictureSize(size);
+        SmoothWheelMessageFilter.PictureSizeWheelRequested += OnPictureSizeWheelRequested;
         _content    = new Panel      { Dock = DockStyle.None, BackColor = ThemeManager.Window, TabIndex = 3 };
+        _pictureNameOverlay = new PictureNameOverlay();
+        _pictureHoverTimer = new System.Windows.Forms.Timer { Interval = 80 };
+        _pictureHoverTimer.Tick += OnPictureHoverTimerTick;
         _itemCountLabel = new ToolStripStatusLabel("Counting…")
         {
             Spring = true,
@@ -797,6 +809,11 @@ public sealed partial class PanelView : UserControl
     {
         if (disposing)
         {
+            SmoothWheelMessageFilter.PictureSizeWheelRequested -= OnPictureSizeWheelRequested;
+            _pictureHoverLookupCancellation?.Cancel();
+            _pictureHoverLookupCancellation?.Dispose();
+            _pictureHoverTimer.Dispose();
+            _pictureNameOverlay.Dispose();
             CancelNavigationFocusRestoration();
             _filePreviewController.Dispose();
             _helpViewerController?.Dispose();
@@ -1497,6 +1514,13 @@ public sealed partial class PanelView : UserControl
             || !ReferenceEquals(host, ActiveHost))
             return;
 
+        if (_pictureMode && state.ViewMode == 1)
+            _pictureSize = Math.Clamp(state.IconSize, MinimumPictureSize, MaximumPictureSize);
+        else
+        {
+            _pictureMode = false;
+            _commandBar.SetPictureMode(false, _pictureSize);
+        }
         _managedDetailsOverlaySuppressed = state.ViewMode != 4;
         if (!_managedDetailsOverlaySuppressed)
             RefreshManagedDetailsView(force: true);
@@ -3899,8 +3923,32 @@ public sealed partial class PanelView : UserControl
         items.Add(item);
     }
 
+    private void OnPictureSizeWheelRequested(object? sender,
+        SmoothWheelMessageFilter.PictureSizeWheelEventArgs e)
+    {
+        if (!_pictureMode || IsDisposed || !Visible || !RectangleToScreen(ClientRectangle)
+                .Contains(Cursor.Position)) return;
+        SetPictureSize(_pictureSize + Math.Sign(e.Delta) * 16);
+        e.Handled = true;
+    }
+
+    private void SetPictureSize(int pictureSize)
+    {
+        int clamped = Math.Clamp(pictureSize, MinimumPictureSize, MaximumPictureSize);
+        if (_pictureSize == clamped && !_pictureMode) return;
+        _pictureSize = clamped;
+        _commandBar.SetPictureMode(_pictureMode, _pictureSize);
+        if (_pictureMode)
+            ActiveHost?.SetPictureViewMode(_pictureSize);
+    }
+
     private void SetManagedBackgroundView(uint viewMode, uint? iconSize)
     {
+        _pictureMode = false;
+        _pictureHoverTimer.Stop();
+        _pictureHoverLookupCancellation?.Cancel();
+        _pictureNameOverlay.HideName();
+        _commandBar.SetPictureMode(false, _pictureSize);
         ExplorerHost? host = ActiveHost;
         if (viewMode == 4)
         {
@@ -3920,6 +3968,64 @@ public sealed partial class PanelView : UserControl
         else
             host?.SetViewMode(viewMode);
         host?.FocusShellView();
+    }
+
+    private void SetPictureView()
+    {
+        _pictureMode = true;
+        _commandBar.SetPictureMode(true, _pictureSize);
+        _managedDetailsOverlaySuppressed = true;
+        _managedDetailsListView.Visible = false;
+        ActiveHost?.SetPictureViewMode(_pictureSize);
+        _pictureHoverTimer.Start();
+        ActiveHost?.FocusShellView();
+    }
+
+    private async void OnPictureHoverTimerTick(object? sender, EventArgs e)
+    {
+        if (!_pictureMode)
+        {
+            _pictureNameOverlay.HideName();
+            return;
+        }
+        try
+        {
+            if (IsDisposed || !Visible)
+            {
+                _pictureNameOverlay.HideName();
+                return;
+            }
+            ExplorerHost? host = ActiveHost;
+            Point cursor = Cursor.Position;
+            if (host is null || host.IsDisposed
+                || !host.RectangleToScreen(host.ClientRectangle).Contains(cursor))
+            {
+                _pictureNameOverlay.HideName();
+                return;
+            }
+
+            _pictureHoverLookupCancellation?.Cancel();
+            _pictureHoverLookupCancellation?.Dispose();
+            var cancellation = new CancellationTokenSource();
+            _pictureHoverLookupCancellation = cancellation;
+            string? name = await Task.Run(() =>
+                host.GetPictureNameAtScreenPoint(cursor), cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (IsDisposed || !_pictureMode) return;
+            if (string.IsNullOrWhiteSpace(name))
+                _pictureNameOverlay.HideName();
+            else
+                _pictureNameOverlay.ShowName(FindForm(), name, cursor);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug(ex, nameof(OnPictureHoverTimerTick),
+                "Could not resolve the hovered picture name.");
+            if (!IsDisposed) _pictureNameOverlay.HideName();
+        }
     }
 
     private void OpenTerminalInCurrentFolder()
@@ -5309,6 +5415,9 @@ public sealed partial class PanelView : UserControl
             case CommandBar.Cmd.ViewTiles:
                 SetManagedBackgroundView(6, null); // FVM_TILE
                 break;
+            case CommandBar.Cmd.ViewPictures:
+                SetPictureView();
+                break;
             case CommandBar.Cmd.ViewIcons:
                 SetManagedBackgroundView(1, 96); // FVM_ICON
                 break;
@@ -5833,5 +5942,65 @@ public sealed partial class PanelView : UserControl
 
         dialog.Shown += (_, _) => ThemeManager.ApplyNativeWindow(dialog.Handle);
         dialog.ShowDialog(owner);
+    }
+
+    private sealed class PictureNameOverlay : Form
+    {
+        private readonly Label _label;
+        private string _currentName = string.Empty;
+
+        internal PictureNameOverlay()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            BackColor = Color.Black;
+            TransparencyKey = BackColor;
+            Opacity = 0.9;
+            AutoScaleDimensions = new SizeF(96f, 96f);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            _label = new Label
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = false,
+                ForeColor = Color.White,
+                BackColor = Color.FromArgb(160, 32, 32, 32),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Padding = new Padding(8, 4, 8, 4),
+            };
+            Controls.Add(_label);
+        }
+
+        internal void ShowName(IWin32Window? owner, string name, Point cursor)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            if (_currentName != name)
+            {
+                _currentName = name;
+                _label.Text = name;
+            }
+            using Graphics graphics = CreateGraphics();
+            Size textSize = TextRenderer.MeasureText(graphics, name, Font,
+                new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            ClientSize = new Size(textSize.Width + LogicalToDeviceUnits(16),
+                textSize.Height + LogicalToDeviceUnits(8));
+
+            Rectangle workingArea = Screen.FromPoint(cursor).WorkingArea;
+            Point location = new(cursor.X + LogicalToDeviceUnits(12),
+                cursor.Y + LogicalToDeviceUnits(12));
+            location.X = Math.Min(location.X, workingArea.Right - Width);
+            location.Y = Math.Min(location.Y, workingArea.Bottom - Height);
+            Location = location;
+            if (!Visible)
+                Show(owner);
+        }
+
+        internal void HideName()
+        {
+            if (Visible) Hide();
+            _currentName = string.Empty;
+        }
     }
 }
