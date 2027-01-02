@@ -197,8 +197,8 @@ internal sealed partial class TextCompareDialog
         btnUseChange = new RoundedButton { Name = "btnUseChange", Text = "Use left change →", AutoSize = true, MinimumSize = new Size(165, 38) };
         btnUndo = new RoundedButton { Name = "btnUndo", Text = "Undo", AutoSize = true, MinimumSize = new Size(80, 38) };
         btnRedo = new RoundedButton { Name = "btnRedo", Text = "Redo", AutoSize = true, MinimumSize = new Size(80, 38) };
-        btnSave = new RoundedButton { Name = "btnSave", Text = "Save right", AutoSize = true, MinimumSize = new Size(105, 38), UseDangerBackground = true };
-        btnRestoreBackup = new RoundedButton { Name = "btnRestoreBackup", Text = "Restore backup…", AutoSize = true, MinimumSize = new Size(155, 38), UseDangerBackground = true };
+        btnSave = new RoundedButton { Name = "btnSave", Text = "Save right", AutoSize = true, MinimumSize = new Size(105, 38) };
+        btnRestoreBackup = new RoundedButton { Name = "btnRestoreBackup", Text = "Restore backup…", AutoSize = true, MinimumSize = new Size(155, 38) };
         btnClose = new RoundedButton { Name = "btnClose", Text = "Close", AutoSize = true, MinimumSize = new Size(85, 38) };
         pnlActions.Controls.AddRange([btnUseChange, btnUndo, btnRedo, btnSave, btnRestoreBackup, btnClose]);
         tipPaths.SetToolTip(btnRestoreBackup,

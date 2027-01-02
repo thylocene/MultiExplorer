@@ -1,6 +1,5 @@
 using System.Drawing;
 using System.Diagnostics;
-using System.ComponentModel;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -867,8 +866,7 @@ internal sealed class OperationCommandButton : Control
     private OperationCommandIcon _command;
     private bool _hovered;
 
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal OperationCommandIcon Command
     {
         get => _command;
@@ -985,8 +983,7 @@ internal sealed class OperationDetailsToggle : Control
     private bool _expanded;
     private bool _hovered;
 
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool Expanded
     {
         get => _expanded;

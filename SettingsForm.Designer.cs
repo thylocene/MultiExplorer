@@ -553,7 +553,6 @@ internal sealed partial class SettingsForm
         btnClearLog.Padding = new Padding(12, 5, 12, 5);
         btnClearLog.Margin = new Padding(0, 0, 0, 8);
         btnClearLog.TabIndex = 1;
-        btnClearLog.UseDangerBackground = true;
         flpLogActions.Controls.Add(btnOpenLog);
         flpLogActions.Controls.Add(btnClearLog);
         lblLogStatus.Name = "lblLogStatus";

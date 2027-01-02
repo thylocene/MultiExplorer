@@ -412,6 +412,44 @@ public sealed class ShellContextCommandBarTests
         }
     }
 
+    [Fact]
+    public void RequestedMenuItems_AreRemovedFromTheShellMenu()
+    {
+        IntPtr menu = NativeMethods.CreatePopupMenu();
+        Assert.NotEqual(IntPtr.Zero, menu);
+
+        try
+        {
+            Assert.True(NativeMethods.AppendMenu(menu,
+                NativeMethods.MF_STRING, 1, "View"));
+            Assert.True(NativeMethods.AppendMenu(menu,
+                NativeMethods.MF_STRING, 2, "Sort by"));
+            Assert.True(NativeMethods.AppendMenu(menu,
+                NativeMethods.MF_STRING, 3, "Properties"));
+
+            ShellContextMenu.RemoveMenuItems(menu, "View");
+
+            var labels = new List<string>();
+            for (int position = 0;
+                 position < NativeMethods.GetMenuItemCount(menu);
+                 position++)
+            {
+                var label = new System.Text.StringBuilder(64);
+                if (NativeMethods.GetMenuString(menu, (uint)position, label,
+                        label.Capacity, NativeMethods.MF_BYPOSITION) > 0)
+                    labels.Add(label.ToString());
+            }
+
+            Assert.DoesNotContain("View", labels);
+            Assert.Contains("Sort by", labels);
+            Assert.Contains("Properties", labels);
+        }
+        finally
+        {
+            NativeMethods.DestroyMenu(menu);
+        }
+    }
+
     [Theory]
     [InlineData("simple", "simple")]
     [InlineData("two words", "\"two words\"")]

@@ -1,5 +1,4 @@
 using System.Drawing;
-using System.ComponentModel;
 using System.Windows.Forms;
 
 namespace MultiExplorer;
@@ -12,8 +11,7 @@ internal sealed class OperationPreparationProgress : Control
     private int _animationSpeed = 30;
     private long _animationStarted = Environment.TickCount64;
 
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal int MarqueeAnimationSpeed
     {
         get => _animationSpeed;

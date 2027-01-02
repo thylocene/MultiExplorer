@@ -88,8 +88,9 @@ internal sealed class DeleteConfirmationDialog : Form
             Text = operation == FileOperationKind.DeletePermanently
                 ? "Delete permanently"
                 : "Delete",
-            UseDangerBackground = true,
             DialogResult = DialogResult.OK,
+            Destructive = operation == FileOperationKind.DeletePermanently
+                || !recycleBinAvailable,
             AutoSize = false,
             Size = operation == FileOperationKind.DeletePermanently
                 ? new Size(150, 32)

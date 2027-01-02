@@ -15,9 +15,6 @@ internal sealed partial class ArchiveExtractDialog : Form
         ThemeManager.ApplyTo(this);
     }
 
-    private void chkOverwrite_CheckedChanged(object? sender, EventArgs e) =>
-        btnExtract.UseDangerBackground = chkOverwrite.Checked;
-
     private void btnBrowse_Click(object? sender, EventArgs e)
     {
         using var dialog = new FolderBrowserDialog { Description = "Choose an extraction folder",

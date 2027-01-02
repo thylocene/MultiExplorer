@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -90,11 +89,9 @@ public sealed partial class TabBar : UserControl, ISmoothWheelTarget
     internal event EventHandler<FolderTabDropRequestedEventArgs>? FolderDropRequested;
     internal event Action<int, PanelView, bool>? TabDroppedOnPaneRequested;
     internal event Action<int, Point>? TabDroppedOutsideRequested;
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool OpenExplorerWhenTabDroppedOutside { get; set; }
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal int MaximumTabs
     {
         get => _maximumTabs;
@@ -379,16 +376,6 @@ public sealed partial class TabBar : UserControl, ISmoothWheelTarget
                        ? ThemeManager.ActiveTabBackground
                        : isHovered ? ThemeManager.Hover : BackColor))
                 g.FillPath(br, path);
-
-            // Only the pane owning input receives a blue selected-tab underline.
-            if (isActive && _hasPaneFocus)
-            {
-                int thickness = LogicalToDeviceUnits(2);
-                var accentR = new Rectangle(tabR.X + Radius, tabR.Bottom - thickness,
-                    Math.Max(1, tabR.Width - Radius * 2), thickness);
-                using var br = new SolidBrush(ThemeManager.ActivePaneIndicator);
-                g.FillRectangle(br, accentR);
-            }
 
             // Light tabs need an edge against the shared white pane surface.
             if (!ThemeManager.IsDark || SystemInformation.HighContrast)

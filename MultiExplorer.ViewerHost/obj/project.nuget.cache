@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "dgSpecHash": "g/l2MFTgSkE=",
+  "success": true,
+  "projectFilePath": "C:\\Projects\\MultiExplorer\\MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\asus\\.nuget\\packages\\microsoft.netframework.referenceassemblies\\1.0.3\\microsoft.netframework.referenceassemblies.1.0.3.nupkg.sha512",
+    "C:\\Users\\asus\\.nuget\\packages\\microsoft.netframework.referenceassemblies.net462\\1.0.3\\microsoft.netframework.referenceassemblies.net462.1.0.3.nupkg.sha512"
+  ],
+  "logs": []
+}

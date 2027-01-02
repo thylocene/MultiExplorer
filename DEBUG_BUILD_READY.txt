@@ -1,0 +1,28 @@
+MULTIEXPLORER 1.8.155 OPTIMIZED DEBUG - READY FOR USER TESTING
+Built: 19 November 2026
+
+C:\Projects\MultiExplorer\bin\Debug\net8.0-windows10.0.18362.0\MultiExplorer.exe
+
+- Compiler optimization is enabled for the Debug application and operation helper.
+  Symbols and DEBUG diagnostics are retained; JIT optimization is verified.
+- Recent local caches retain up to twelve folders and 400,000 prepared entries
+  per pane, with an inactive watched-snapshot budget and normal invalidation.
+- Large grouped and checkbox lists stay virtual. Group headings are excluded
+  from file paths and operations; selection, checks, sorting and rename remain.
+- Cached snapshot counts are shared, and redundant native file-selection queries
+  are suppressed while the managed list owns selection. Tree queries remain.
+- Watcher startup and local navigation checks run on workers. Hot Details layout,
+  drag targeting and rename setup use known metadata. New-folder creation is async.
+- Existing captured-frame transitions and smooth scrolling are retained.
+
+The final standard Debug build has zero warnings and errors. A 193-case expanded
+regression run passed. Painting inspection then found a missing subitem array in
+virtual headings; the correction passed 30 final checks against the exact Debug
+assembly, including grouped painting, checkbox interaction at four simulated DPI
+scales, cache, selection, sorting and transitions. Group and checkbox captures
+were visually inspected. No ExplorerBrowser/MainForm or live shares were launched.
+Live dual-pane visual acceptance remains with the user.
+
+The installed application is separate; run this exact Debug executable.
+Debug 1.8.155 is preserved. Latest signed Release MSI is now 1.8.156.
+

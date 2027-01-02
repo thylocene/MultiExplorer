@@ -94,6 +94,18 @@ public sealed class AppSettings
     public ExplorerContentLayout? LeftExplorerContentLayout { get; set; }
     public ExplorerContentLayout? RightExplorerContentLayout { get; set; }
 
+    /// <summary>Whether the navigation pane shared by both explorers is shown.</summary>
+    public bool SharedNavigationPaneVisible { get; set; } = true;
+
+    /// <summary>Shared navigation pane width in 96-DPI units; 0 selects the default.</summary>
+    public int SharedNavigationPaneWidth { get; set; }
+
+    /// <summary>Folders shown in picture mode.</summary>
+    public List<string> PictureModeFolders { get; set; } = [];
+
+    /// <summary>Picture-mode tile width in 96-DPI units; 0 selects the default.</summary>
+    public int PictureModeTileWidth { get; set; }
+
     /// <summary>Visual Details column order, stored independently for each pane.</summary>
     public List<string> LeftDetailsColumnOrder { get; set; } = [];
     public List<string> RightDetailsColumnOrder { get; set; } = [];

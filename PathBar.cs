@@ -262,15 +262,6 @@ public sealed partial class PathBar : UserControl, ISmoothWheelTarget
         using (var pen = new Pen(SystemInformation.HighContrast && focused
             ? ThemeManager.ActivePaneIndicator : ThemeManager.NavigationBorder))
             g.DrawPath(pen, outline);
-        if (focused)
-        {
-            int inset = LogicalToDeviceUnits(6);
-            int thickness = LogicalToDeviceUnits(2);
-            g.SmoothingMode = SmoothingMode.None;
-            using var accent = new SolidBrush(ThemeManager.ActivePaneIndicator);
-            g.FillRectangle(accent, inset, Height - thickness - 1,
-                Math.Max(1, Width - inset * 2), thickness);
-        }
         g.SmoothingMode = previousMode;
 
         _binHit = Rectangle.Empty;

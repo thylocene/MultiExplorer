@@ -52,6 +52,7 @@ internal static class ShellContextMenu
 
             PrepareCanonicalCommands(menu, contextMenu);
             customizeMenu?.Invoke(menu);
+            RemoveMenuItems(menu, "View");
             RemoveStartPinCommands(menu);
             IReadOnlyDictionary<ShellContextCommand, uint> shellCommands =
                 new Dictionary<ShellContextCommand, uint>();
@@ -329,6 +330,33 @@ internal static class ShellContextMenu
             throw new ArgumentException("A menu handle is required.", nameof(menu));
 
         RemoveStartPinCommandsRecursive(menu);
+        RemoveRedundantSeparators(menu);
+    }
+
+    internal static void RemoveMenuItems(IntPtr menu, params string[] labels)
+    {
+        if (menu == IntPtr.Zero)
+            throw new ArgumentException("A menu handle is required.", nameof(menu));
+        ArgumentNullException.ThrowIfNull(labels);
+
+        var normalizedLabels = labels
+            .Select(NormalizeMenuLabel)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var label = new StringBuilder(128);
+        for (int position = NativeMethods.GetMenuItemCount(menu) - 1;
+             position >= 0;
+             position--)
+        {
+            label.Clear();
+            if (NativeMethods.GetMenuString(menu, (uint)position, label,
+                    label.Capacity, NativeMethods.MF_BYPOSITION) <= 0)
+                continue;
+
+            if (normalizedLabels.Contains(NormalizeMenuLabel(label.ToString())))
+                NativeMethods.DeleteMenu(menu, (uint)position,
+                    NativeMethods.MF_BYPOSITION);
+        }
+
         RemoveRedundantSeparators(menu);
     }
 

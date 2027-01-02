@@ -82,10 +82,10 @@ public class MainFormLayoutTests
     }
 
     [Fact]
-    public void GetApplicationShortcut_MapsCtrlShiftBToBothNavigationPanes()
+    public void GetApplicationShortcut_LeavesCtrlShiftBUnmapped()
     {
-        Assert.Equal(CommandBar.Cmd.ToggleNavigationPanes,
-            MainForm.GetApplicationShortcut(0x0100, (IntPtr)Keys.B,
+        // One navigation pane serves both explorers; Ctrl+B toggles it.
+        Assert.Null(MainForm.GetApplicationShortcut(0x0100, (IntPtr)Keys.B,
                 Keys.Control | Keys.Shift));
         Assert.Null(MainForm.GetApplicationShortcut(0x0101, (IntPtr)Keys.B,
             Keys.Control | Keys.Shift));
@@ -98,6 +98,34 @@ public class MainFormLayoutTests
             MainForm.GetApplicationShortcut(
                 0x0100,
                 (IntPtr)Keys.N,
+                Keys.Control | Keys.Shift));
+    }
+
+    [Fact]
+    public void GetApplicationShortcut_MapsCtrlShiftPToPictureMode()
+    {
+        Assert.Equal(CommandBar.Cmd.ViewPictures,
+            MainForm.GetApplicationShortcut(
+                0x0100,
+                (IntPtr)Keys.P,
+                Keys.Control | Keys.Shift));
+    }
+
+    [Theory]
+    [InlineData(Keys.D1, CommandBar.Cmd.ViewExtraLargeIcons)]
+    [InlineData(Keys.D2, CommandBar.Cmd.ViewIcons)]
+    [InlineData(Keys.D3, CommandBar.Cmd.ViewMediumIcons)]
+    [InlineData(Keys.D4, CommandBar.Cmd.ViewSmallIcons)]
+    [InlineData(Keys.D5, CommandBar.Cmd.ViewList)]
+    [InlineData(Keys.D6, CommandBar.Cmd.ViewDetails)]
+    [InlineData(Keys.D7, CommandBar.Cmd.ViewTiles)]
+    [InlineData(Keys.D8, CommandBar.Cmd.ViewContent)]
+    public void GetApplicationShortcut_MapsViewModeShortcuts(Keys key, CommandBar.Cmd command)
+    {
+        Assert.Equal(command,
+            MainForm.GetApplicationShortcut(
+                0x0100,
+                (IntPtr)key,
                 Keys.Control | Keys.Shift));
     }
 
@@ -128,7 +156,6 @@ public class MainFormLayoutTests
     [InlineData((int)Keys.D, Keys.Control | Keys.Shift)]
     [InlineData((int)Keys.I, Keys.Control | Keys.Shift)]
     [InlineData(0x4F, Keys.Control | Keys.Shift)]
-    [InlineData(0x50, Keys.Control | Keys.Shift)]
     [InlineData((int)Keys.Oemcomma, Keys.Control | Keys.Shift)]
     [InlineData(0x4C, Keys.Alt)]
     [InlineData(0x48, Keys.Control)]

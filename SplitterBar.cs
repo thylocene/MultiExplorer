@@ -1,5 +1,4 @@
 using System;
-using System.ComponentModel;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -33,13 +32,11 @@ internal sealed class SplitterBar : Control
     private Rectangle _rightBtnRect;
 
     /// <summary>When true the left arrow draws as ► (expand) rather than ◄ (collapse).</summary>
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool LeftCollapsed  { get; set; }
 
     /// <summary>When true the right arrow draws as ◄ (expand) rather than ► (collapse).</summary>
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool RightCollapsed { get; set; }
 
     // The left  button is only shown when the right panel is not collapsed.

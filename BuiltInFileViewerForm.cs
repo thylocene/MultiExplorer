@@ -9,18 +9,9 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
     private Icon? _previewIcon;
     private bool _messageFilterRegistered;
     private bool _nativePreviewAllowed;
-    private bool _hasPreviousFile;
-    private bool _hasNextFile;
-    private int _lastLoggedHoverState = -1;
-    private bool _imageZoomAvailable;
-    private bool _imageCopyAvailable;
-    private bool _imageInfoAvailable;
-    private bool _suppressZoomNotification;
     internal event EventHandler? ViewportChanged;
-    internal event EventHandler? PreviousFileRequested;
-    internal event EventHandler? NextFileRequested;
-    internal event EventHandler<int>? ZoomRequested;
-    internal event EventHandler<string>? ImageActionRequested;
+    internal event EventHandler? BackRequested;
+    internal event EventHandler? ForwardRequested;
     internal nint PreviewHandle => pnlPreview.Handle;
     internal Size ViewportSize => pnlPreview.ClientSize;
     internal bool IsLoading => spnLoading.Active;
@@ -44,11 +35,7 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _nativePreviewAllowed = true;
-        SetPreviousFileAvailable(false);
-        SetNextFileAvailable(false);
         ClearImagePreview();
-        SetZoomControlsVisible(false);
-        tipImageInfo.Hide(btnImageInfo);
         rtbTextPreview.Visible = false;
         if (rtbTextPreview.IsHandleCreated)
         {
@@ -93,50 +80,7 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
         rtbTextPreview.Text = text;
         rtbTextPreview.Visible = true;
         rtbTextPreview.BringToFront();
-        SetZoomControlsVisible(false);
         SetLoading(false, "Esc closes this preview.");
-    }
-
-    internal void SetImageZoomAvailable(bool available, bool copy = false, bool info = false)
-    {
-        if (IsDisposed || Disposing) return;
-        if (InvokeRequired) { BeginInvoke(new Action(() => SetImageZoomAvailable(available, copy, info))); return; }
-        _imageZoomAvailable = available;
-        _imageCopyAvailable = copy;
-        _imageInfoAvailable = info;
-        SetZoomControlsVisible(available || HasImagePreview);
-    }
-
-    internal void SetImageZoomAvailability(bool available)
-    {
-        if (IsDisposed || Disposing) return;
-        if (InvokeRequired) { BeginInvoke(new Action(() => SetImageZoomAvailability(available))); return; }
-        _imageZoomAvailable = available;
-        SetZoomControlsVisible(available || HasImagePreview);
-    }
-
-    internal void ShowImageInfo(string text)
-    {
-        ArgumentNullException.ThrowIfNull(text);
-        if (IsDisposed || Disposing || string.IsNullOrWhiteSpace(text)) return;
-        if (InvokeRequired) { BeginInvoke(new Action(() => ShowImageInfo(text))); return; }
-        tipImageInfo.ToolTipTitle = "Image information";
-        tipImageInfo.IsBalloon = false;
-        tipImageInfo.Show(text, btnImageInfo, 0, btnImageInfo.Height + 4);
-    }
-
-    internal void DisplayZoomPercent(int percent)
-    {
-        if (IsDisposed || Disposing) return;
-        if (InvokeRequired) { BeginInvoke(new Action(() => DisplayZoomPercent(percent))); return; }
-        percent = Math.Clamp(percent, trkZoom.Minimum, trkZoom.Maximum);
-        _suppressZoomNotification = true;
-        try
-        {
-            trkZoom.Value = percent;
-            btnZoomLevel.Text = $"{percent}% \u25BE";
-        }
-        finally { _suppressZoomNotification = false; }
     }
 
     internal void ShowRenderedPreview()
@@ -145,7 +89,6 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
         if (InvokeRequired) { BeginInvoke(new Action(ShowRenderedPreview)); return; }
         _nativePreviewAllowed = false;
         ClearImagePreview();
-        SetZoomControlsVisible(_imageZoomAvailable);
         if (!HasTextPreview) return;
         // Do not replace text while the user is selecting or copying it.
         if (rtbTextPreview.SelectionLength > 0) return;
@@ -169,11 +112,9 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
         if (!_nativePreviewAllowed) { image.Dispose(); return; }
         ClearImagePreview();
         picImagePreview.Image = image;
-        SetZoomPercent(100);
-        SetZoomControlsVisible(true);
         picImagePreview.Visible = true;
         picImagePreview.BringToFront();
-        SetLoading(false, $"{lblFileName.Text} — {image.Width} x {image.Height}");
+        SetLoading(false, "Esc closes this preview.");
     }
 
     private void ClearImagePreview()
@@ -185,29 +126,12 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
         image?.Dispose();
     }
 
-    internal void SetNextFileAvailable(bool available)
+    internal void SetNavigationState(bool canGoBack, bool canGoForward)
     {
-        _hasNextFile = available;
-        btnNextFile.Enabled = available;
-        if (!available) btnNextFile.Visible = false;
-    }
-
-    internal void SetPreviousFileAvailable(bool available)
-    {
-        _hasPreviousFile = available;
-        btnPreviousFile.Enabled = available;
-        if (!available) btnPreviousFile.Visible = false;
-    }
-
-    private void SetZoomControlsVisible(bool visible)
-    {
-        btnZoomLevel.Visible = visible;
-        btnZoomOut.Visible = visible;
-        btnZoomIn.Visible = visible;
-        trkZoom.Visible = visible;
-        btnImageCopy.Visible = visible && _imageCopyAvailable;
-        btnImageInfo.Visible = visible && _imageInfoAvailable;
-        if (!btnImageInfo.Visible) tipImageInfo.Hide(btnImageInfo);
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired) { BeginInvoke(new Action(() => SetNavigationState(canGoBack, canGoForward))); return; }
+        btnBack.Enabled = canGoBack;
+        btnForward.Enabled = canGoForward;
     }
 
     internal static Color ViewerBackground => ThemeManager.IsDark ? ThemeManager.Window : Color.FromArgb(250, 250, 250);
@@ -218,11 +142,6 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
         if (IsDisposed || Disposing) return;
         if (InvokeRequired) { BeginInvoke(new Action(ApplyTheme)); return; }
         ThemeManager.ApplyViewerControls(this);
-        ThemeManager.ApplyToolStrip(cmsZoomLevel);
-        btnZoomLevel.Font = SystemFonts.MessageBoxFont ?? Font;
-        tlpNavigation.BackColor = ThemeManager.Surface;
-        lblStatus.ForeColor = ThemeManager.Text;
-        lblStatus.BackColor = ThemeManager.Surface;
         ApplyPreviewPalette(pnlPreview);
         ApplyPreviewPalette(rtbTextPreview);
         ApplyPreviewPalette(picImagePreview);
@@ -252,12 +171,10 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
             Application.AddMessageFilter(this);
             _messageFilterRegistered = true;
         }
-        tmrNavigationHover.Start();
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        tmrNavigationHover.Stop();
         RemoveMessageFilter();
         base.OnFormClosed(e);
     }
@@ -271,128 +188,18 @@ internal sealed partial class BuiltInFileViewerForm : Form, IMessageFilter
 
     public bool PreFilterMessage(ref Message message)
     {
-        if (IsDisposed || Disposing || !IsHandleCreated) return false;
-        bool isViewerChild = message.HWnd == Handle || NativeMethods.IsChild(Handle, message.HWnd);
-        if (message.Msg == 0x200)
-        {
-            if (isViewerChild) UpdateHoverNavigation(Control.MousePosition);
-            else HideHoverNavigation();
-            return false;
-        }
-        if (message.Msg != 0x100 || ModifierKeys != Keys.None
+        if (IsDisposed || Disposing || !IsHandleCreated
+            || message.Msg != 0x100 || ModifierKeys != Keys.None
             || message.WParam.ToInt64() != 0x1B
-            || !isViewerChild) return false;
+            || message.HWnd != Handle && !NativeMethods.IsChild(Handle, message.HWnd)) return false;
         if ((message.LParam.ToInt64() & (1L << 30)) == 0) Close();
         return true;
     }
 
-    protected override void OnDeactivate(EventArgs e)
-    {
-        HideHoverNavigation();
-        base.OnDeactivate(e);
-    }
-
-    private void UpdateHoverNavigation(Point screenPosition)
-    {
-        Point point = pnlPreviewContainer.PointToClient(screenPosition);
-        bool inside = pnlPreviewContainer.ClientRectangle.Contains(point);
-        int centerY = pnlPreviewContainer.ClientSize.Height / 2;
-        bool centered = inside && Math.Abs(point.Y - centerY) <= Math.Max(70, centerY / 3);
-        int edgeWidth = Math.Min(120, Math.Max(82, pnlPreviewContainer.ClientSize.Width / 12));
-        bool showPrevious = centered && point.X <= edgeWidth;
-        bool showNext = centered && point.X >= pnlPreviewContainer.ClientSize.Width - edgeWidth;
-        int hoverState = (showPrevious ? 1 : 0) | (showNext ? 2 : 0);
-        if (hoverState != _lastLoggedHoverState)
-        {
-            _lastLoggedHoverState = hoverState;
-            AppLog.Debug(nameof(BuiltInFileViewerForm),
-                $"Navigation hover state={hoverState}; available previous={_hasPreviousFile}, next={_hasNextFile}; " +
-                $"preview point=({point.X},{point.Y}), size={pnlPreviewContainer.ClientSize.Width}x{pnlPreviewContainer.ClientSize.Height}.");
-        }
-        btnPreviousFile.Visible = showPrevious && _hasPreviousFile;
-        btnNextFile.Visible = showNext && _hasNextFile;
-        const int scrollbarInset = 24;
-        btnPreviousFile.Location = new Point(scrollbarInset + 1,
-            Math.Max(0, (pnlPreviewContainer.ClientSize.Height - btnPreviousFile.Height) / 2));
-        btnNextFile.Location = new Point(
-            pnlPreviewContainer.ClientSize.Width - btnNextFile.Width - scrollbarInset - 1,
-            Math.Max(0, (pnlPreviewContainer.ClientSize.Height - btnNextFile.Height) / 2));
-        if (btnPreviousFile.Visible) btnPreviousFile.BringToFront();
-        if (btnNextFile.Visible) btnNextFile.BringToFront();
-    }
-
-    private void HideHoverNavigation()
-    {
-        btnPreviousFile.Visible = false;
-        btnNextFile.Visible = false;
-    }
-
-    private void tmrNavigationHover_Tick(object? sender, EventArgs e)
-    {
-        if (!Visible || IsDisposed || Disposing) return;
-        UpdateHoverNavigation(Control.MousePosition);
-    }
-
     private void pnlPreview_Resize(object? sender, EventArgs e) => ViewportChanged?.Invoke(this, EventArgs.Empty);
-    private void pnlPreviewContainer_Resize(object? sender, EventArgs e)
-    {
-        const int scrollbarInset = 24;
-        btnPreviousFile.Location = new Point(scrollbarInset + 1,
-            Math.Max(0, (pnlPreviewContainer.ClientSize.Height - btnPreviousFile.Height) / 2));
-        btnNextFile.Location = new Point(
-            pnlPreviewContainer.ClientSize.Width - btnNextFile.Width - scrollbarInset - 1,
-            Math.Max(0, (pnlPreviewContainer.ClientSize.Height - btnNextFile.Height) / 2));
-    }
     private void btnClose_Click(object? sender, EventArgs e) => Close();
-    private void btnPreviousFile_Click(object? sender, EventArgs e) => PreviousFileRequested?.Invoke(this, EventArgs.Empty);
-    private void btnNextFile_Click(object? sender, EventArgs e) => NextFileRequested?.Invoke(this, EventArgs.Empty);
-
-    private void trkZoom_ValueChanged(object? sender, EventArgs e)
-    {
-        ApplyZoomPercent(trkZoom.Value, notify: !_suppressZoomNotification);
-    }
-
-    private void btnZoomOut_Click(object? sender, EventArgs e) => StepZoom(-10);
-    private void btnZoomIn_Click(object? sender, EventArgs e) => StepZoom(10);
-    private void btnZoomLevel_Click(object? sender, EventArgs e) => cmsZoomLevel.Show(btnZoomLevel, 0, btnZoomLevel.Height);
-    private void btnImageCopy_Click(object? sender, EventArgs e) => ImageActionRequested?.Invoke(this, "copy");
-    private void btnImageInfo_Click(object? sender, EventArgs e) => ImageActionRequested?.Invoke(this, "info");
-
-    private void BuildZoomLevelMenu()
-    {
-        cmsZoomLevel.Items.Clear();
-        foreach (int percent in new[] { 10, 25, 50, 75, 100, 125, 150, 200, 300, 400, 600, 800 })
-        {
-            var item = new ToolStripMenuItem($"{percent}%") { Tag = percent };
-            item.Click += (_, _) => SetZoomPercent(percent);
-            cmsZoomLevel.Items.Add(item);
-        }
-        ThemeManager.ApplyToolStrip(cmsZoomLevel);
-    }
-
-    private void StepZoom(int delta)
-    {
-        int next = Math.Clamp((int)Math.Round(trkZoom.Value / 10d) * 10 + delta, trkZoom.Minimum, trkZoom.Maximum);
-        SetZoomPercent(next);
-    }
-
-    private void SetZoomPercent(int percent)
-    {
-        percent = Math.Clamp(percent, trkZoom.Minimum, trkZoom.Maximum);
-        if (trkZoom.Value != percent)
-        {
-            trkZoom.Value = percent;
-            return;
-        }
-        ApplyZoomPercent(percent);
-    }
-
-    private void ApplyZoomPercent(int percent, bool notify = true)
-    {
-        picImagePreview.Zoom = percent / 100d;
-        btnZoomLevel.Text = $"{percent}% \u25BE";
-        if (notify) ZoomRequested?.Invoke(this, percent);
-    }
+    private void btnBack_Click(object? sender, EventArgs e) => BackRequested?.Invoke(this, EventArgs.Empty);
+    private void btnForward_Click(object? sender, EventArgs e) => ForwardRequested?.Invoke(this, EventArgs.Empty);
 
     private void btnOpen_Click(object? sender, EventArgs e)
     {

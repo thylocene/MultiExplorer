@@ -110,12 +110,7 @@ Write-Host "   Build date : $BuildDate"
 Write-Host "   File version: $BinaryFileVersion"
 
 # ── 1. Publish the application ────────────────────────────────────────────────
-[xml]$MainProject = Get-Content -LiteralPath $MainCsproj
-$TargetFramework = [string]($MainProject.Project.PropertyGroup | Where-Object { $_.TargetFramework } | Select-Object -First 1).TargetFramework
-if ([string]::IsNullOrWhiteSpace($TargetFramework)) {
-    throw "Could not determine TargetFramework from $MainCsproj"
-}
-$PublishDir = Join-Path $Root "bin\Release\$TargetFramework\win-x64\publish"
+$PublishDir = Join-Path $Root "bin\Release\net10.0-windows10.0.18362.0\win-x64\publish"
 $PublishExe = Join-Path $PublishDir "MultiExplorer.exe"
 
 if (-not $SkipPublish) {
@@ -124,7 +119,7 @@ if (-not $SkipPublish) {
     # Start from an empty, validated publish directory so WiX cannot harvest stale
     # files left by an older packaging layout or a diagnostic run.
     $publishFull = [IO.Path]::GetFullPath($PublishDir)
-    $expectedParent = [IO.Path]::GetFullPath((Join-Path $Root "bin\Release\$TargetFramework\win-x64"))
+    $expectedParent = [IO.Path]::GetFullPath((Join-Path $Root "bin\Release\net10.0-windows10.0.18362.0\win-x64"))
     if ([IO.Path]::GetDirectoryName($publishFull) -ne $expectedParent) {
         throw "Refusing to clean unexpected publish directory: $publishFull"
     }

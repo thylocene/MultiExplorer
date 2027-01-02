@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.ComponentModel;
 
 namespace MultiExplorer;
 
@@ -406,8 +405,7 @@ internal sealed class ListViewScrollBar : NativeWindow, IDisposable
             Visible = false;
         }
 
-        [Browsable(false)]
-        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         internal bool Dark
         {
             get => _dark;

@@ -38,7 +38,6 @@ internal sealed partial class CopyConflictDialog
         var btnReplace = new RoundedButton
         {
             Name = "btnReplace", Text = "Replace existing files", DialogResult = DialogResult.OK,
-            UseDangerBackground = true,
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
             MinimumSize = new Size(440, 42), Padding = new Padding(12, 7, 12, 7),
             Margin = new Padding(0, 0, 0, 8), BackColor = ThemeManager.Surface, ForeColor = ThemeManager.Text,

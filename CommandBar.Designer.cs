@@ -12,7 +12,7 @@ public sealed partial class CommandBar
             TextRenderer.MeasureText(_more.Text, _more.Font).Width + LogicalToDeviceUnits(24));
         _more.Padding = new Padding(10, 0, 10, 0);
         _miNavPane.ShortcutKeyDisplayString = "Ctrl+B";
-        _miNavPane.ToolTipText = "Show or hide this explorer's navigation pane. Ctrl+Shift+B toggles both sides.";
+        _miNavPane.ToolTipText = "Show or hide the navigation pane shared by both explorers.";
         sepMoreMenu = new ToolStripSeparator();
         sepMoreMenu.Name = "sepMoreMenu";
         Items.Add(sepMoreMenu);

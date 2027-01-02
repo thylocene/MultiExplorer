@@ -87,7 +87,7 @@ internal sealed partial class ArchiveBrowserControl
                         $"{conflicts:N0} file(s) already exist in:\n{destination}\n\n"
                         + "Replace these files? Yes replaces all; No keeps the existing files; Cancel stops extraction.",
                         "Extract archive files", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
-                        MessageBoxDefaultButton.Button2, dangerResult: DialogResult.Yes), lifetimeToken).ConfigureAwait(false);
+                        MessageBoxDefaultButton.Button2), lifetimeToken).ConfigureAwait(false);
                 if (choice == DialogResult.Cancel) { summary = "Extraction cancelled."; SetStatus(summary); return; }
                 replace = choice == DialogResult.Yes;
             }

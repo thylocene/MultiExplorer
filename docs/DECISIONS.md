@@ -1,52 +1,19 @@
 # MultiExplorer — Decision Log
-## 2026-12-28 - Release .NET 10 upgrade as 2.0.29
 
-- Advance the shared version, Help footer and release notes from 2.0.28 to
-  2.0.29. Include the main application, operation host and test project upgrade
-  to .NET 10, while retaining the separate .NET Framework 4.6.2 viewer host.
-- Use the pinned .NET 10.0 runtime servicing version for self-contained Release
-  builds and retain the existing installer, signing and upgrade conventions.
-- Validate the packaged payload, release metadata, embedded notes, signature
-  and installer behavior without installing, repairing or removing the app.
+## 2027-01-02 - Release View and Picture Mode improvements as 2.0.30
 
-## 2026-12-28 - Release built-in viewer status actions as 2.0.28
-
-- Advance the shared version, Help footer and release notes from 2.0.27 to
-  2.0.28. Include built-in image copy as file-copy clipboard payload,
-  themed image-information and status-bar presentation, and refined hover
-  previous/next navigation for zoomed image previews.
-- Keep the existing Release-only installer convention, pinned runtime,
-  upgrade family, monotonic binary file versions and self-signed certificate.
-- Validate the packaged payload, release metadata, embedded notes, signature
-  and installer behavior without installing, repairing or removing the app.
-
-## 2026-12-24 - Release viewer navigation and picture zoom as 2.0.27
-
-- Advance the shared version, Help footer and release notes to 2.0.27. Describe
-  same-extension previous/next navigation for every preview type, hover arrows
-  that remain visible but disabled at folder boundaries, and picture zoom controls.
+- The user requests an updated version, release notes and MSI after testing the
+  Debug View-menu and Picture Mode changes. Advance the shared version, Help
+  footer and release notes to 2.0.30.
+- Include removal of the duplicate context-menu View submenu, View-mode keyboard
+  shortcuts and labels, the requested menu order, persistent non-picture names
+  in Picture Mode and centered name text.
 - Build Release only and preserve the tested standard Debug output. Retain the
-  pinned self-contained runtime, existing certificate/trust, upgrade family and
-  monotonic binary file versions. Use the existing self-signed certificate.
-- Validate the packaged payload, release metadata, embedded notes, signature and
-  installer behavior without installing, repairing or removing the application.
-  Keep one versioned MSI with its matching verified Office-source ZIP; remove
-  older MSI artifacts only after the new package passes verification.
-
-## 2026-12-24 - Add same-type navigation and image zoom to the built-in viewer
-
-- On any file preview, show centered previous/next affordances on hover at the
-  left/right edges when another file with the same extension exists in the
-  current folder. Order candidates by filename, navigate through the existing
-  viewer session. Keep both arrows visible on hover and disable the direction
-  when it has no neighboring file.
-- Provide image-only zoom controls in the viewer footer: slider, percentage,
-  plus and minus. Keep the image fitted at the default zoom and scale it around
-  the viewport center. Text and rendered document previews keep their current UI.
-- Keep navigation and zoom controls in the existing viewer window and shared
-  theme registration, with the layout remaining responsive to window resizing.
-  Remove the footer Back and Forward buttons; those represented preview history,
-  while the hover arrows represent adjacent files of any type in the folder.
+  pinned self-contained runtime, upgrade family, increasing binary file versions,
+  existing MultiExplorer signing certificate and its trust configuration.
+- Verify the fresh package payload, embedded notes, version metadata and signature
+  without installing or repairing. Keep one versioned MSI with its matching
+  verified Office-source ZIP.
 
 ## 2026-12-16 - Release operation-window and menu improvements as 2.0.19
 
@@ -775,27 +742,92 @@
   Keep one versioned MSI with its matching verified Office-source ZIP; retain
   superseded packages and diagnostics under a unique local TEMP folder.
 
-## 2026-12-29 - Use quiet borders on application buttons
+## 2026-12-23 - Subtle button borders and a danger fill for irreversible actions
 
-- Give RoundedButton and themed toolbar buttons dedicated low-contrast outlines
-  instead of structural Border or bright fixed gray values, including softer
-  default-action and disabled outlines. Keep high-contrast system colors and the
-  default-action cue without the heavier two-pixel outline in normal themes.
-- Apply the same quiet light-palette outline to always-light viewer buttons.
-- Verify rendered enabled, default, disabled, light-palette and hovered toolbar
-  borders in both themes and deliver the standard Debug build for testing.
+- RoundedButton outlines use ThemeManager.ButtonBorder, a quieter tone than the
+  structural Border colour. Default buttons keep their accent outline.
+- Buttons that confirm irreversible actions set RoundedButton.Destructive and paint
+  #f07a8c with black text (darker red when pressed, lighter when hovered). The
+  permanent-delete confirmation, including network deletes that bypass the Recycle
+  Bin, uses it. High-contrast mode keeps system colours.
 
-## 2026-12-29 - Mark dangerous dialog actions with a red button fill
+## 2027-01-01 - One navigation pane shared by both explorers
 
-- Any dialog button that performs a potentially dangerous operation uses the
-  shared danger fill `#e26e80` through `RoundedButton.UseDangerBackground`,
-  including delete, overwrite or replace, folder merge and sync, backup restore,
-  clear log, save over a destination file, and cancel-then-exit while operations
-  are running. Conditional actions such as archive extraction apply the danger
-  fill only while overwrite is selected.
-- Themed confirmation prompts mark the destructive choice with the same fill via
-  `ThemedMessageBox`/`ThemedMessageDialog`'s `dangerResult`. Hover, pressed and
-  disabled states derive from the requested fill and keep readable foreground
-  contrast in light and dark themes; high contrast retains system colors.
-- Verify rendered state fills, danger dialog choices and the archive overwrite
-  toggle in tests, and deliver the standard Debug build for testing.
+- ExplorerBrowser no longer shows its own navigation tree in any tab. A single
+  standalone NamespaceTreeControl (SharedNavigationTree), on its own STA thread,
+  sits inside the left explorer below its bars.
+- The tree highlights the active explorer's folder and opens folders there.
+  Changing the active explorer or tab only moves the highlight, so nothing
+  navigates or is rebuilt. Single left clicks and Enter open folders; arrow keys
+  only move the highlight.
+- Ctrl+B and either View menu toggle the shared pane; Ctrl+Shift+B is unmapped. Its
+  visibility and width (96-DPI units) are saved as SharedNavigationPaneVisible and
+  SharedNavigationPaneWidth. The pane hides with a collapsed left explorer.
+
+## 2027-01-01 - Rounded orange outline marks the active explorer
+
+- The active explorer is outlined by a thin (1px at 96 DPI) rounded rectangle in
+  #fb923c (ThemeManager.ActivePaneBorder), running from above its tabs to its
+  bottom edge. It replaces the blue tab underline, address-bar underline and
+  divider strip. High-contrast mode uses the system highlight colour.
+- Each explorer keeps a uniform inner margin for the outline and an extra outer
+  margin: left and bottom for the left explorer, right and bottom for the right.
+
+## 2027-01-01 - Package the shared navigation pane and active outline as 2.0.27
+
+- The user requests a new version, release notes and MSI after testing the Debug
+  changes. Advance the shared version, Help footer and release notes to 2.0.27,
+  covering the shared navigation pane, the orange active-pane outline and margins,
+  the removed file-view border, subtler button borders and the danger button fill.
+- Build Release only and preserve the tested standard Debug output. Retain the
+  pinned self-contained runtime, upgrade family, increasing binary file versions,
+  the existing MultiExplorer signing certificate and its trust configuration.
+
+## 2027-01-01 - Upgrade the application to .NET 10
+
+- The user approved moving from .NET 8 to .NET 10 as a separate change before
+  picture mode. The application, operation host, tests and menu diagnostic now
+  target net10.0; SelfContainedRuntimeVersion pins 10.0.16. The ViewerHost stays
+  on net462.
+- The standard Debug output is now bin\Debug\net10.0-windows10.0.18362.0\ and the
+  Release publish path follows the same framework folder; AGENTS.md, README.md,
+  Build-Installer.ps1 and the WiX project use the new paths.
+- The System.Text.Json, Encodings.Web and Pipelines exclusions were removed: on
+  .NET 10 the framework copies are newer, so NuGet prunes those packages.
+- Code-only control properties carry DesignerSerializationVisibility.Hidden to
+  satisfy the WinForms WFO1000 analyzer.
+
+## 2027-01-01 - End the process without native teardown after PDF previews
+
+- A debugger capture showed the recurring exit crash (access violation in the
+  NVIDIA driver, surfacing as exception 0x87a) comes from Windows.Data.Pdf's
+  DLL-detach destructor releasing its static Direct3D device after the driver has
+  been torn down during ExitProcess.
+- After the UI has closed, settings are saved and AppLog is flushed, Program ends
+  the process with TerminateProcess when Windows.Data.Pdf.dll is loaded, so no
+  DLL-detach destructors run. Processes that never loaded it exit normally.
+
+## 2027-01-01 - Picture mode
+
+- Picture mode (View > Picture mode, and the managed background View menu) shows a
+  folder as same-width tiles in a masonry layout: aspect ratio preserved, shortest
+  column first, 3-pixel gaps at every display scale. Names appear only in a translucent strip on hover.
+  Ctrl+mouse wheel sets the tile width (96-512, 96-DPI units); plain wheel scrolls.
+- The choice is remembered per folder (PictureModeFolders, capped at 500) and the
+  width is shared (PictureModeTileWidth). Choosing any other view leaves it.
+- Tiles and dimensions come from the Windows Shell (IShellItemImageFactory and the
+  property store), so any previewable format works. Non-picture items show their
+  Shell icon. Thumbnails load on three background workers into a bounded cache.
+- The keyboard shortcut list tolerates a missing or damaged Help page: it logs a
+  warning and shows no rows instead of failing at startup.
+
+## 2027-01-01 - Package picture mode and the .NET 10 runtime as 2.0.28
+
+- The user requests a new version, release notes and MSI after testing the Debug
+  changes. Advance the shared version, Help footer and release notes to 2.0.28,
+  covering picture mode and its file commands, folder navigation in the viewer,
+  live folder sizes, the exit-crash fix, dark dialog first paint, the Help page
+  fallback and the move to the .NET 10.0.16 self-contained runtime.
+- Build Release only and preserve the tested standard Debug output. Retain the
+  upgrade family, increasing binary file versions, the existing MultiExplorer
+  signing certificate and its trust configuration.

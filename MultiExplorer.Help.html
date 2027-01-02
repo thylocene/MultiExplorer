@@ -259,13 +259,13 @@
         <li><strong>Details pane:</strong> shows the selected item's icon, type, size, and modified date.</li>
         <li><strong>Preview pane:</strong> shows .txt files in a theme-aware text viewer and uses the registered Windows preview handler for other supported file types. Drag the vertical divider at the preview pane's left edge to resize it. The left and right explorer panes remember their preview widths independently.</li>
         <li><strong>Status bar:</strong> shows file and folder totals on the left and the number and combined size of selected files and folders on the right. Selected-folder contents contribute to the size but not the top-level selection count. Sizes use decimal storage units, where 1 KB is 1,000 bytes. Selection details are not calculated for network locations.</li>
-        <li><strong>Show submenu:</strong> controls the navigation pane, compact view, item check boxes, filename extensions, and hidden items for the active tab only. Use <kbd>Ctrl</kbd> + <kbd>B</kbd> to show or hide the active explorer's navigation pane, or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd> to toggle both sides together.</li>
+        <li><strong>Picture mode:</strong> shows the folder as a wall of same-width pictures that keep their shape, with the file name shown when you point at a picture. Hold <kbd>Ctrl</kbd> and turn the mouse wheel to make the pictures larger or smaller. Folders and other files appear as their icons. The usual file commands work, and the choice is remembered for each folder.</li>
+        <li><strong>Show submenu:</strong> controls the navigation pane, compact view, item check boxes, filename extensions, and hidden items for the active tab only. Use <kbd>Ctrl</kbd> + <kbd>B</kbd> to show or hide the navigation pane.</li>
         <li><strong>Quick access:</strong> opening a pinned folder in the navigation pane shows it in the active MultiExplorer tab.</li>
         <li><strong>File viewer:</strong> select the <strong>QuickLook</strong>, <strong>Built-in viewer</strong> or <strong>Disabled</strong> radio button under <strong>Settings → Integration → File viewer (Space)</strong>. Press <kbd>Space</kbd> on a selected file to preview it. Existing QuickLook preferences are preserved.</li>
       </ul>
-      <p>To collapse or restore one navigation pane, click inside the left or right explorer and press <kbd>Ctrl</kbd> + <kbd>B</kbd>. The other explorer keeps its current state. <strong>View → Show → Navigation pane</strong> performs the same action for that explorer, and its checkmark shows whether that navigation pane is open.</p>
-      <p>Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd> to control both navigation panes together. If either is open, both collapse; press the shortcut again to restore both. These changes affect the active folder tabs; inactive tabs keep their own navigation-pane state.</p>
-      <h3>Preview files with Space</h3>
+      <p>One navigation pane, shown in the left explorer, serves both explorers. It highlights the folder of whichever explorer is active and opens the folder you click there. Press <kbd>Ctrl</kbd> + <kbd>B</kbd> to collapse or restore it. <strong>View → Show → Navigation pane</strong> in either explorer does the same, and its checkmark shows whether the pane is open. Drag the pane's right edge to resize it.</p>
+            <h3>Preview files with Space</h3>
       <p>Choose a viewer under <strong>Settings → Integration → File viewer (Space)</strong>:</p>
       <ul>
         <li><strong>QuickLook:</strong> use your separately installed QuickLook application. It must already be running. If it is installed but stopped, start QuickLook and try again.</li>
@@ -798,7 +798,7 @@
           <tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd> while filtering</td><td>Switch focus between the filter text and results, except during filename editing</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>,</kbd></td><td>Open MultiExplorer Settings</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>A</kbd></td><td>Select all items</td></tr>
-          <tr><td><kbd>Ctrl</kbd> + <kbd>B</kbd></td><td>Show or hide the navigation pane in the active explorer</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>B</kbd></td><td>Show or hide the navigation pane shared by both explorers</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>C</kbd></td><td>Copy the selected items</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>D</kbd></td><td>Select none</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Del</kbd> / <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Del</kbd> while filtering</td><td>Delete selected filter results to the Recycle Bin / permanently</td></tr>
@@ -809,9 +809,9 @@
           <tr><td><kbd>Ctrl</kbd> + <kbd>N</kbd> or <kbd>Ctrl</kbd> + <kbd>T</kbd></td><td>Open a new tab in the active pane</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>O</kbd></td><td>Open Windows Explorer options</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>P</kbd></td><td>Show or hide the preview pane in the active file pane</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd></td><td>Show Picture Mode in the active file pane</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Q</kbd></td><td>Exit MultiExplorer</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>S</kbd></td><td>Open Sync files for the two active folders</td></tr>
-          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd></td><td>Show or hide the navigation panes on both sides for the active folder tabs</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>C</kbd></td><td>Copy the selected file and folder paths</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd></td><td>Open keyboard shortcuts</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd></td><td>Create a new folder</td></tr>
@@ -852,7 +852,7 @@
     </section>
   </main>
 
-<footer>MultiExplorer 2.0.29 Help · Updated 28 December 2026</footer>
+<footer>MultiExplorer 2.0.30 Help · Updated 2 January 2027</footer>
 </body>
 </html>
 

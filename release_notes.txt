@@ -1,41 +1,67 @@
+MultiExplorer 2.0.30
+View menu and Picture Mode improvements: 2 January 2027
+
+Highlights
+- Removed the duplicate View submenu from file context menus.
+- Added Ctrl+Shift+1 through Ctrl+Shift+8 shortcuts for the View menu's
+  extra-large, large, medium, small, list, details, tiles and content modes.
+- Reordered View menu items and added keyboard shortcut labels.
+- Folder and non-picture file names now remain visible in Picture Mode, and
+  names are horizontally centered.
+- Provide a signed self-contained Release MSI and matching Office-source companion.
 MultiExplorer 2.0.29
-.NET 10 upgrade and built-in viewer: 28 December 2026
+Picture mode keyboard shortcut: 1 January 2027
 
 Highlights
-- Upgrade the main application, operation host and test project to .NET 10.
-- Retain the separate .NET Framework 4.6.2 viewer host for compatibility.
-- Refine built-in viewer image actions and same-extension previous/next navigation.
-- Include the .NET 10 runtime servicing release in the self-contained application.
-- Provide a signed self-contained Release MSI and matching Office-source companion.
-
+- Ctrl+Shift+P now shows Picture Mode in the active file pane. The same command
+  is available from View > Picture mode and the context menu's View > submenu,
+  both of which now display the shortcut next to the menu item.
 MultiExplorer 2.0.28
-Built-in viewer actions and navigation: 28 December 2026
+Picture mode, .NET 10 and reliability fixes: 1 January 2027
 
 Highlights
-- Add copy and image-information actions to the built-in image viewer status
-  bar and keep those actions in the shared application theme.
-- Copy an image as a file to the clipboard so it can be pasted into Windows
-  Explorer and MultiExplorer.
-- Refine previous/next hover navigation for built-in image previews, including
-  rounded controls, edge clearance for scrollbars, and boundary behavior.
-- Shorten network-theme rebuild fallback handling so genuine network
-  availability failures are reported promptly.
+- New picture mode (View > Picture mode). Pictures appear as same-width tiles
+  that keep their shape, stacked in columns with 3-pixel gaps. The file name
+  appears in a translucent strip when you point at a picture. Ctrl+mouse wheel
+  makes the pictures larger or smaller (96 to 512 pixels). Folders and other
+  files show their icons, and picture mode is remembered for each folder.
+- All file commands work in picture mode: rename (F2), new folder, copy, cut,
+  paste, delete, copy or move to the other pane, properties, select all and
+  invert selection, Space to preview, and drag and drop, including onto folders.
+- The picture viewer's Back and Forward buttons now open the previous or next
+  file in the folder. Pictures step through pictures; other files step through
+  every file.
+- Folder sizes shown with Alt+Shift+Enter stay visible and update while the
+  folder's files change.
+- MultiExplorer no longer crashes as it closes. The Windows PDF preview
+  component is loaded only when a PDF is previewed, and the app now ends
+  without running that component's faulty cleanup.
+- Dialogs such as Settings and the picture viewer no longer flash white when
+  they open in the dark theme.
+- A missing or damaged Help page no longer stops MultiExplorer from starting.
+- MultiExplorer now runs on .NET 10 (runtime 10.0.16).
 - Provide a signed self-contained Release MSI and matching Office-source companion.
-
 MultiExplorer 2.0.27
-Built-in viewer navigation and picture zoom: 24 December 2026
+Shared navigation pane and active-pane outline: 1 January 2027
 
 Highlights
-- Browse previous and next files with the same extension in the current folder
-  using hover arrows at the sides of the built-in viewer. Both arrows remain
-  visible on hover and are disabled when no matching file exists in that direction.
-- Navigate across image, text, code and rendered document previews, including
-  files displayed by the separate preview renderer.
-- Zoom pictures with the viewer's footer slider, percentage and plus/minus controls.
-- Remove the footer Back and Forward controls, which represented preview history
-  rather than adjacent files.
+- One navigation pane now serves both explorers. It sits in the left explorer,
+  highlights the folder of whichever explorer is active and opens folders there.
+  Switching explorers or tabs only moves the highlight, so nothing reloads.
+- Ctrl+B, or View > Show > Navigation pane in either explorer, shows or hides the
+  shared pane. Drag its right edge to resize it. Ctrl+Shift+B is no longer used.
+- The active explorer is marked by a thin, rounded orange outline around its
+  tabs, address bar and files. It replaces the blue tab and address underlines
+  and the divider strip. Each explorer also has a small margin on its outer edges.
+- Remove the dark line that appeared beside each file list.
+- Button borders are thinner and quieter; the default button keeps a softened
+  blue outline.
+- The button that confirms a permanent deletion, including deletion on a network
+  location, now has a pink fill with black text.
+- Known limitation: the shared navigation pane does not yet offer MultiExplorer's
+  own right-click menu, Delete or F2 on its folders, or archive drops onto them.
+  Windows' standard right-click menu is shown instead.
 - Provide a signed self-contained Release MSI and matching Office-source companion.
-
 MultiExplorer 2.0.26
 Network location reliability and scrollbar corner theme: 22 December 2026
 Highlights

@@ -51,15 +51,17 @@ internal static partial class ThemeManager
     // Quiet structural edges are separate from the blue keyboard/focus cues.
     internal static Color Border => _highContrast ? SystemColors.WindowText
         : IsDark ? Color.FromArgb(54, 62, 73) : Color.FromArgb(195, 204, 215);
-    // Button outlines are intentionally quieter than structural separators.
-    internal static Color ButtonBorder => _highContrast ? SystemColors.WindowText
-        : IsDark ? Color.FromArgb(60, 69, 82) : Color.FromArgb(226, 231, 237);
-    internal static Color ButtonBorderDefault => _highContrast ? SystemColors.WindowText
-        : IsDark ? Color.FromArgb(45, 98, 140) : Color.FromArgb(139, 185, 222);
-    internal static Color ButtonBorderDisabled => _highContrast ? SystemColors.GrayText
-        : IsDark ? Color.FromArgb(54, 62, 73) : Color.FromArgb(232, 236, 241);
-    internal static Color LightButtonBorder => Color.FromArgb(228, 228, 228);
-    internal static Color LightButtonBorderDisabled => Color.FromArgb(236, 236, 236);
+    // Push-button outlines sit closer to the button fill than structural edges.
+    internal static Color ButtonBorder => _highContrast ? SystemColors.ControlText
+        : IsDark ? Color.FromArgb(70, 80, 94) : Color.FromArgb(214, 220, 228);
+    // A softened accent marks the default (Enter) button without a heavy frame.
+    internal static Color DefaultButtonBorder => _highContrast ? SystemColors.Highlight
+        : IsDark ? Color.FromArgb(40, 94, 138) : Color.FromArgb(102, 164, 212);
+    // Filled treatment for buttons that confirm irreversible actions.
+    internal static Color DangerButton => Color.FromArgb(240, 122, 140); // #f07a8c
+    internal static Color DangerButtonHover => Color.FromArgb(244, 141, 156);
+    internal static Color DangerButtonPressed => Color.FromArgb(217, 103, 122);
+    internal static Color DangerButtonText => Color.Black;
     internal static Color Hover => _highContrast ? SystemColors.ControlLight
         : IsDark ? Color.FromArgb(48, 57, 70) : Color.FromArgb(237, 240, 245);
     // Keep selected dark-menu rows behind their light glyphs and labels.
@@ -69,24 +71,10 @@ internal static partial class ThemeManager
     internal static Color Pressed => IsDark ? Color.FromArgb(59, 69, 83) : Color.FromArgb(224, 230, 238);
     internal static Color Accent => _highContrast ? SystemColors.Highlight
         : IsDark ? Color.FromArgb(40, 126, 192) : Color.FromArgb(0, 103, 184);
-    // Destructive confirmations use a fixed caution fill in both themes.
-    internal static Color DangerBackground => _highContrast ? SystemColors.Highlight
-        : Color.FromArgb(226, 110, 128); // #e26e80
-    internal static Color DangerBackgroundHover => _highContrast ? SystemColors.Highlight
-        : IsDark ? Color.FromArgb(235, 125, 143) : Color.FromArgb(218, 103, 121);
-    internal static Color DangerBackgroundPressed => _highContrast ? SystemColors.Highlight
-        : IsDark ? Color.FromArgb(240, 144, 160) : Color.FromArgb(213, 95, 113);
-    internal static Color DangerBackgroundDisabled => _highContrast ? SystemColors.Control
-        : IsDark ? Color.FromArgb(84, 52, 62) : Color.FromArgb(244, 207, 213);
-    internal static Color DangerForeground => _highContrast ? SystemColors.HighlightText
-        : Color.FromArgb(23, 27, 34);
-    internal static Color DangerForegroundDisabled => _highContrast ? SystemColors.GrayText
-        : IsDark ? DisabledText : MutedText;
-    internal static Color DangerBorder => _highContrast ? SystemColors.WindowText
-        : Color.FromArgb(201, 87, 108);
-    internal static Color DangerBorderDisabled => _highContrast ? SystemColors.GrayText
-        : IsDark ? Color.FromArgb(112, 78, 89) : Color.FromArgb(224, 169, 179);
     internal static Color ActivePaneIndicator => AccentText;
+    // Rounded outline around the explorer pane that owns input focus.
+    internal static Color ActivePaneBorder => _highContrast ? SystemColors.Highlight
+        : Color.FromArgb(251, 146, 60); // #fb923c
     internal static Color ActiveTabBackground => _highContrast || IsDark
         ? Window : Color.FromArgb(233, 243, 252);
     internal static Color ActiveTabText => Text;

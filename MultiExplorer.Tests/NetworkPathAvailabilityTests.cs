@@ -198,6 +198,9 @@ public sealed class NetworkPathAvailabilityTests
             System.Reflection.BindingFlags.Instance
             | System.Reflection.BindingFlags.NonPublic)!
             .SetValue(host, NetworkPathStatus.Available);
+        // The app hides ExplorerBrowser's own tree; start from the shown state
+        // so the toggle below still exercises hiding it.
+        ShowNativeNavigationPane(host);
 
         host.ToggleNavPane();
         host.RecreateForTheme();
@@ -264,6 +267,7 @@ public sealed class NetworkPathAvailabilityTests
                     Dock = DockStyle.Fill,
                 };
                 form.Controls.Add(host);
+                ShowNativeNavigationPane(host);
                 using var timeout = new System.Windows.Forms.Timer { Interval = 12000 };
                 bool rebuilding = false;
                 int before = 0;
@@ -525,5 +529,13 @@ public sealed class NetworkPathAvailabilityTests
 
         await finished.Task.WaitAsync(TimeSpan.FromSeconds(15));
         await threadExited.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static void ShowNativeNavigationPane(ExplorerHost host)
+    {
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.NonPublic;
+        typeof(ExplorerHost).GetField("_showNavPane", fields)!.SetValue(host, true);
+        typeof(ExplorerHost).GetField("_renderedNavPaneVisible", fields)!.SetValue(host, true);
     }
 }

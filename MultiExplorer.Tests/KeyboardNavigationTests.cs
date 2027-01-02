@@ -264,7 +264,7 @@ public sealed class KeyboardNavigationTests
 
     [Theory]
     [InlineData(true)]
-    public async Task NativePane_TabCrossesBrowserThreadAndLeavesFileView(bool managedDetails)
+    public async Task NativePane_TabMovesFromCommandBandToFilesAndOnToTheNextControl(bool managedDetails)
     {
         DirectoryInfo folder = Directory.CreateTempSubdirectory("MultiExplorer.Keyboard.");
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -286,48 +286,27 @@ public sealed class KeyboardNavigationTests
                         ExplorerHost host = GetField<List<ExplorerHost>>(pane, "_hosts")[0];
                         await WaitUntilAsync(() => host.TryGetFileViewBounds(out _));
                         pane.ExecuteCommand(managedDetails ? CommandBar.Cmd.ViewDetails : CommandBar.Cmd.ViewIcons);
-                        if (!host.IsNavPaneVisible) pane.ExecuteCommand(CommandBar.Cmd.ShowNavPane);
+                        // Browsers no longer have their own navigation tree, so
+                        // Tab moves from the command band straight to the files.
+                        Assert.False(host.IsNavPaneVisible);
                         var details = GetField<ManagedDetailsListView>(pane, "_managedDetailsListView");
                         var band = GetField<ExplorerCommandBand>(pane, "_explorerCommandBand");
                         await WaitUntilAsync(() => band.Visible && details.Visible == managedDetails);
 
                         band.Focus();
                         Assert.True(form.SelectNextControl(band, true, true, true, true));
-                        await WaitUntilAsync(() => IsNativeClassFocused("SysTreeView32"));
-                        IntPtr tree = NativeMethods.GetFocus();
-
-                        // Post a real key to the native STA, exercising BrowserMessageHook.
-                        Assert.True(NativeMethods.PostMessage(tree, 0x0100, (IntPtr)Keys.Tab, IntPtr.Zero));
-                        await WaitUntilAsync(() => managedDetails ? details.Focused
-                            : NativeMethods.GetFocus() != tree && host.ContainsFocus);
-                        if (managedDetails)
-                        {
-                            ProcessKey(details, Keys.Tab | Keys.Shift);
-                            await WaitUntilAsync(() => IsNativeClassFocused("SysTreeView32"));
-                            Assert.True(NativeMethods.PostMessage(tree, 0x0100, (IntPtr)Keys.Tab, IntPtr.Zero));
-                            await WaitUntilAsync(() => details.Focused);
-                            ProcessKey(details, Keys.Tab);
-                        }
-                        else
-                        {
-                            Assert.True(NativeMethods.PostMessage(NativeMethods.GetFocus(), 0x0100,
-                                (IntPtr)Keys.Tab, IntPtr.Zero));
-                        }
+                        await WaitUntilAsync(() => managedDetails ? details.Focused : host.ContainsFocus);
+                        Assert.False(IsNativeClassFocused("SysTreeView32"));
+                        if (managedDetails) ProcessKey(details, Keys.Tab);
+                        else Assert.True(NativeMethods.PostMessage(NativeMethods.GetFocus(), 0x0100,
+                            (IntPtr)Keys.Tab, IntPtr.Zero));
                         await WaitUntilAsync(() => after.Focused);
                         ProcessKey(after, Keys.Tab | Keys.Shift);
                         await WaitUntilAsync(() => managedDetails ? details.Focused : host.ContainsFocus);
                         if (managedDetails) ProcessKey(details, Keys.Tab | Keys.Shift);
                         else await SendNativeShiftTabAsync(host);
-                        await WaitUntilAsync(() => IsNativeClassFocused("SysTreeView32"));
-                        await SendNativeShiftTabAsync(host);
                         await WaitUntilAsync(() => band.Focused);
-
-                        // A hidden tree must not leave an invisible browser stop
-                        // underneath the managed Details overlay.
-                        pane.ExecuteCommand(CommandBar.Cmd.ShowNavPane);
-                        await WaitUntilAsync(() => !host.IsNavPaneVisible);
                         pane.PollPath();
-                        await WaitUntilAsync(() => details.Visible == managedDetails);
                         Assert.Equal(!managedDetails, host.TabStop);
                         completion.TrySetResult();
                     }

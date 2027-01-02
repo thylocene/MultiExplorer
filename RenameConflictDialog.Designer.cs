@@ -112,7 +112,7 @@ internal sealed partial class RenameConflictDialog
         };
         btnYes = new RoundedButton
         {
-            Name = "btnYes", Text = "Yes", DialogResult = DialogResult.Yes, UseDangerBackground = true,
+            Name = "btnYes", Text = "Yes", DialogResult = DialogResult.Yes,
             AutoSize = true, MinimumSize = new Size(100, 34), Padding = new Padding(14, 4, 14, 4),
             Margin = Padding.Empty,
         };

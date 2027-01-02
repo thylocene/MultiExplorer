@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -18,7 +17,7 @@ public sealed partial class CommandBar : KeyboardToolStrip
         NewFolder, NewTab,
         Cut, Copy, CopyPaths, Paste, CopyToOtherPane, MoveToOtherPane,
         Rename, Delete,
-        ViewDetails, ViewList, ViewTiles, ViewPictures, ViewIcons, ViewMediumIcons, ViewSmallIcons, ViewContent,
+        ViewDetails, ViewList, ViewTiles, ViewExtraLargeIcons, ViewIcons, ViewMediumIcons, ViewSmallIcons, ViewContent, ViewPictures,
         ToggleDetailsPane, TogglePreviewPane,
         ShowNavPane, ShowCompactView, ShowCheckboxes, ShowFileExtensions, ShowHiddenItems,
         ToggleQuickLook,
@@ -34,7 +33,6 @@ public sealed partial class CommandBar : KeyboardToolStrip
     public event EventHandler<ApplicationTheme>? ThemeSelected;
     /// <summary>Fires just before the View dropdown opens so the caller can refresh checkmarks.</summary>
     public event EventHandler?       ViewDropDownOpening;
-    internal event EventHandler<int>? PictureSizeChanged;
 
     // Toolbar button glyphs (Segoe MDL2 Assets / Segoe Fluent Icons)
     private const char GlyphCut       = (char)0xE8C6;
@@ -94,9 +92,6 @@ public sealed partial class CommandBar : KeyboardToolStrip
     private readonly ToolStripButton _more;
     private readonly ToolStripDropDownMenu   _viewMenu;
     private readonly ToolStripDropDownMenu   _showMenu;
-    private readonly ToolStripLabel _pictureSizeLabel;
-    private readonly ZoomTrackBar _pictureSizeSlider;
-    private readonly ToolStripControlHost _pictureSizeHost;
     private MoreMenuPopup? _morePopup;
     private AppearanceMenuPopup? _appearancePopup;
 
@@ -169,15 +164,15 @@ public sealed partial class CommandBar : KeyboardToolStrip
         _viewMenu.ShowImageMargin  = true;
         view.DropDownOpening += (s, e) => ViewDropDownOpening?.Invoke(s, e);
 
-        DropItemWithIcon(view, GlyphViewDetails,     "Details",      Cmd.ViewDetails);
-        DropItemWithIcon(view, GlyphViewList,        "List",         Cmd.ViewList);
-        DropItemWithIcon(view, GlyphViewTiles,       "Tiles",        Cmd.ViewTiles);
-        DropItemWithIcon(view, GlyphViewLargeIcons,  "Pictures",     Cmd.ViewPictures);
-        DropItemWithIcon(view, GlyphViewLargeIcons,  "Large icons",  Cmd.ViewIcons);
-        DropItemWithIcon(view, GlyphViewMediumIcons, "Medium icons", Cmd.ViewMediumIcons);
-        DropItemWithIcon(view, GlyphViewSmallIcons,  "Small icons",  Cmd.ViewSmallIcons);
-        view.DropDownItems.Add(new ToolStripSeparator());
-        DropItemWithIcon(view, GlyphViewContent,     "Content",      Cmd.ViewContent);
+        DropItemWithIcon(view, GlyphViewLargeIcons,  "Extra large icons", Cmd.ViewExtraLargeIcons,   "Ctrl+Shift+1");
+        DropItemWithIcon(view, GlyphViewLargeIcons,  "Large icons",       Cmd.ViewIcons,             "Ctrl+Shift+2");
+        DropItemWithIcon(view, GlyphViewMediumIcons, "Medium icons",      Cmd.ViewMediumIcons,       "Ctrl+Shift+3");
+        DropItemWithIcon(view, GlyphViewSmallIcons,  "Small icons",       Cmd.ViewSmallIcons,        "Ctrl+Shift+4");
+        DropItemWithIcon(view, GlyphViewList,        "List",              Cmd.ViewList,              "Ctrl+Shift+5");
+        DropItemWithIcon(view, GlyphViewDetails,     "Details",           Cmd.ViewDetails,           "Ctrl+Shift+6");
+        DropItemWithIcon(view, GlyphViewTiles,       "Tiles",             Cmd.ViewTiles,             "Ctrl+Shift+7");
+        DropItemWithIcon(view, GlyphViewContent,     "Content",           Cmd.ViewContent,           "Ctrl+Shift+8");
+        DropItemWithIcon(view, PanelView.PictureModeGlyph, "Picture mode", Cmd.ViewPictures, "Ctrl+Shift+P");
         view.DropDownItems.Add(new ToolStripSeparator());
 
         _miDetailsPane = DropCheckItem(view, GlyphDetailsPane, "Details pane",             Cmd.ToggleDetailsPane);
@@ -216,31 +211,6 @@ public sealed partial class CommandBar : KeyboardToolStrip
         DropItemWithIcon(view, GlyphMirror, "Sync files...", Cmd.ComparePanes, "Ctrl+S");
 
         Items.Add(view);
-
-        _pictureSizeLabel = new ToolStripLabel("Picture size")
-        {
-            Visible = false,
-            Margin = new Padding(8, 0, 2, 0),
-        };
-        _pictureSizeSlider = new ZoomTrackBar
-        {
-            Minimum = 96,
-            Maximum = 512,
-            Value = 96,
-            Width = LogicalToDeviceUnits(120),
-            Height = LogicalToDeviceUnits(24),
-            Visible = false,
-            AccessibleName = "Picture size",
-        };
-        _pictureSizeSlider.ValueChanged += (_, _) =>
-            PictureSizeChanged?.Invoke(this, _pictureSizeSlider.Value);
-        _pictureSizeHost = new ToolStripControlHost(_pictureSizeSlider)
-        {
-            Visible = false,
-            Margin = new Padding(2, 0, 4, 0),
-        };
-        Items.Add(_pictureSizeLabel);
-        Items.Add(_pictureSizeHost);
 
         Items.Add(new ToolStripSeparator());
         IconBtn(GlyphGoUp,   "Go to parent folder", Cmd.GoToParent);
@@ -303,8 +273,7 @@ public sealed partial class CommandBar : KeyboardToolStrip
         _miDarkTheme.Checked  = theme == ApplicationTheme.Dark;
     }
 
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool ShowApplicationMenu
     {
         get => _more.Available;
@@ -326,14 +295,6 @@ public sealed partial class CommandBar : KeyboardToolStrip
         ThemeManager.ApplyToolStrip(this);
         RecreateGlyphs();
         Invalidate(true);
-    }
-
-    internal void SetPictureMode(bool enabled, int pictureSize)
-    {
-        _pictureSizeLabel.Visible = enabled;
-        _pictureSizeHost.Visible = enabled;
-        _pictureSizeSlider.Value = Math.Clamp(pictureSize, _pictureSizeSlider.Minimum,
-            _pictureSizeSlider.Maximum);
     }
 
     internal void UpdateCommandState(PaneCommandState state)

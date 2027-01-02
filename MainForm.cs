@@ -27,6 +27,7 @@ public partial class MainForm : Form, IMessageFilter
     private readonly SplitterBar _splitterBar;
     private readonly PanelView   _leftPanel;
     private readonly PanelView   _rightPanel;
+    private readonly SharedNavigationTree _navigationTree;
     private PanelView? _focusedPanel;
 
     private int  _splitterLeft;
@@ -195,6 +196,22 @@ public partial class MainForm : Form, IMessageFilter
         _rightPanel.DetailsColumnOrderChanged += (_, _) => SaveDetailsColumnOrder(isLeftPane: false);
         _leftPanel.SetFocusBorderEdge(PaneDividerEdge.Right);
         _rightPanel.SetFocusBorderEdge(PaneDividerEdge.Left);
+        // One navigation pane, shown in the left explorer, follows whichever
+        // explorer is active and opens folders there.
+        _navigationTree = new SharedNavigationTree(_settings.SharedNavigationPaneWidth)
+        {
+            Visible = _settings.SharedNavigationPaneVisible,
+        };
+        _leftPanel.AttachSharedNavigation(_navigationTree);
+        var pictureModePreferences = new PictureModePreferences(_settings, _saveSettings);
+        _leftPanel.PictureModePreferences = pictureModePreferences;
+        _rightPanel.PictureModePreferences = pictureModePreferences;
+        _leftPanel.NavigationPaneShown = _navigationTree.Visible;
+        _rightPanel.NavigationPaneShown = _navigationTree.Visible;
+        _navigationTree.FolderInvoked += OnNavigationTreeFolderInvoked;
+        _navigationTree.LogicalWidthCommitted += (_, _) => SaveNavigationPaneWidth();
+        _leftPanel.ActiveFolderChanged += OnPanelActiveFolderChanged;
+        _rightPanel.ActiveFolderChanged += OnPanelActiveFolderChanged;
         _splitterBar = new SplitterBar();
         _splitterBar.CollapseLeftClicked  += (_, _) => ToggleCollapseLeft();
         _splitterBar.CollapseRightClicked += (_, _) => ToggleCollapseRight();
@@ -447,6 +464,7 @@ public partial class MainForm : Form, IMessageFilter
         ThemeManager.ApplyTo(this);
         _leftPanel.ApplyTheme();
         _rightPanel.ApplyTheme();
+        _navigationTree.ApplyTheme();
         _fileSearchDialog?.ApplyTheme();
         _keyboardShortcutsForm?.ApplyTheme();
         foreach (Form window in Application.OpenForms.Cast<Form>().ToArray())
@@ -610,6 +628,10 @@ public partial class MainForm : Form, IMessageFilter
         _leftPanel.CompleteInitialLoading(requireActiveHost: timedOut);
         _rightPanel.CompleteInitialLoading(requireActiveHost: timedOut);
         InitialPresentationCompleted?.Invoke(this, EventArgs.Empty);
+        // Start the shared tree only after both browsers have initialized:
+        // Shell navigation trees share process-wide image-list state.
+        _navigationTree.Launch();
+        ShowActiveFolderInNavigationPane();
         BeginInvoke((Action)(() =>
         {
             if (!IsDisposed && !Disposing && Visible) PrepareKeyboardShortcuts();
@@ -873,6 +895,7 @@ public partial class MainForm : Form, IMessageFilter
         _focusedPanel?.SetFocusIndicator(false);
         _focusedPanel = panel;
         _focusedPanel.SetFocusIndicator(true);
+        ShowActiveFolderInNavigationPane();
         if (_explorerPanelsLaunched && !_initialPresentationPending) panel.PrepareFileViewer();
     }
 
@@ -2005,13 +2028,29 @@ public partial class MainForm : Form, IMessageFilter
             && modifiers == (Keys.Control | Keys.Shift))
             return CommandBar.Cmd.CopyPaths;
 
-        if (virtualKey.ToInt32() == (int)Keys.B
-            && modifiers == (Keys.Control | Keys.Shift))
-            return CommandBar.Cmd.ToggleNavigationPanes;
-
         if (virtualKey.ToInt32() == (int)Keys.K
             && modifiers == (Keys.Control | Keys.Shift))
             return CommandBar.Cmd.KeyboardShortcuts;
+
+        if (virtualKey.ToInt32() == (int)Keys.P
+            && modifiers == (Keys.Control | Keys.Shift))
+            return CommandBar.Cmd.ViewPictures;
+
+        if (modifiers == (Keys.Control | Keys.Shift))
+        {
+            return virtualKey.ToInt32() switch
+            {
+                (int)Keys.D1 => CommandBar.Cmd.ViewExtraLargeIcons,
+                (int)Keys.D2 => CommandBar.Cmd.ViewIcons,
+                (int)Keys.D3 => CommandBar.Cmd.ViewMediumIcons,
+                (int)Keys.D4 => CommandBar.Cmd.ViewSmallIcons,
+                (int)Keys.D5 => CommandBar.Cmd.ViewList,
+                (int)Keys.D6 => CommandBar.Cmd.ViewDetails,
+                (int)Keys.D7 => CommandBar.Cmd.ViewTiles,
+                (int)Keys.D8 => CommandBar.Cmd.ViewContent,
+                _ => null,
+            };
+        }
 
         if (modifiers != Keys.Control) return null;
 
@@ -2151,16 +2190,44 @@ public partial class MainForm : Form, IMessageFilter
     private void OnNavigationPanesToggleRequested(object? sender, EventArgs e)
     {
         if (!Visible || !Enabled) return;
-        PanelView[] panels = new[] { _leftPanel, _rightPanel }
-            .Where(panel => !panel.IsInitialLoading && !panel.IsBrowsingArchive
-                && panel.ActiveHost is not null)
-            .ToArray();
-        bool show = !panels.Any(panel => panel.ActiveHost!.IsNavPaneVisible);
-        foreach (PanelView panel in panels)
-        {
-            if (panel.ActiveHost!.IsNavPaneVisible != show)
-                panel.ExecuteCommand(CommandBar.Cmd.ShowNavPane);
-        }
+        SetNavigationPaneVisible(!_navigationTree.Visible);
+    }
+
+    private void SetNavigationPaneVisible(bool visible)
+    {
+        _navigationTree.Visible = visible;
+        _leftPanel.NavigationPaneShown = visible;
+        _rightPanel.NavigationPaneShown = visible;
+        if (visible) ShowActiveFolderInNavigationPane();
+        if (_settings.SharedNavigationPaneVisible == visible) return;
+        _settings.SharedNavigationPaneVisible = visible;
+        _saveSettings(_settings);
+    }
+
+    private PanelView NavigationTargetPanel => _focusedPanel ?? (_leftCollapsed ? _rightPanel : _leftPanel);
+
+    private void ShowActiveFolderInNavigationPane()
+    {
+        if (NavigationTargetPanel.ActiveHost is null) return;
+        _navigationTree.ShowFolder(NavigationTargetPanel.CurrentPath());
+    }
+
+    private void OnNavigationTreeFolderInvoked(object? sender, string path)
+    {
+        if (!Visible || !Enabled) return;
+        NavigationTargetPanel.NavigateFromNavigationPane(path);
+    }
+
+    private void OnPanelActiveFolderChanged(object? sender, string path)
+    {
+        if (ReferenceEquals(sender, NavigationTargetPanel)) _navigationTree.ShowFolder(path);
+    }
+
+    private void SaveNavigationPaneWidth()
+    {
+        if (_settings.SharedNavigationPaneWidth == _navigationTree.LogicalWidth) return;
+        _settings.SharedNavigationPaneWidth = _navigationTree.LogicalWidth;
+        _saveSettings(_settings);
     }
 
     private void OnEqualizePanesRequested(object? sender, EventArgs e)

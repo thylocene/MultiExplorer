@@ -22,7 +22,7 @@ internal static class ChoiceControlTheme
         }
         if (control is ComboBox combo)
             ComboBoxes.GetValue(combo, static value => new(value));
-        if (control is TrackBar trackBar && trackBar.GetType().Name != "ZoomTrackBar")
+        if (control is TrackBar trackBar)
             TrackBars.GetValue(trackBar, static value => new(value));
         return false;
     }

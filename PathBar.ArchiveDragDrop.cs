@@ -1,11 +1,8 @@
-using System.ComponentModel;
-
 namespace MultiExplorer;
 
 public sealed partial class PathBar
 {
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal string? ArchiveRootPath { get; set; }
     internal event EventHandler<ArchiveDropEventArgs>? ArchiveDropRequested;
     private long _nextDropScrollTick;

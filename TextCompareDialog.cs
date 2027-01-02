@@ -234,7 +234,7 @@ internal sealed partial class TextCompareDialog : OperationDialogForm
 
     private bool DiscardDraftIfConfirmed() => !IsDirty || MessageBox.Show(this,
         "Discard the unsaved merge draft? Your files have not been changed.", "Compare & merge",
-        MessageBoxButtons.YesNo, MessageBoxIcon.Question, dangerResult: DialogResult.Yes) == DialogResult.Yes;
+        MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
 
     private async Task RunCommandAsync(Func<Task> command)
     {
@@ -353,8 +353,7 @@ internal sealed partial class TextCompareDialog : OperationDialogForm
         {
             if (_backup is null || !DiscardDraftIfConfirmed()) return;
             if (MessageBox.Show(this, $"Restore the file as it was before the last merge save?\n\n{_backup.TargetPath}",
-                "Restore merge backup", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                dangerResult: DialogResult.Yes) != DialogResult.Yes) return;
+                "Restore merge backup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             TextMergeBackup backup = _backup;
             await RunCommandAsync(async () =>
             {

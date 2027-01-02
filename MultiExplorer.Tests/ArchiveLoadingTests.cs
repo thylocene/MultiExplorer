@@ -79,7 +79,7 @@ public sealed class ArchiveLoadingTests : IDisposable
             BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(decoder)!).Id;
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await decoder.ReadExactlyAsync(new byte[4096], cancellation.Token));
+            await decoder.ReadAsync(new byte[4096], cancellation.Token));
         await decoder.DisposeAsync();
         Assert.False(IsRunning(processId));
         File.Move(archive, archive + ".moved");

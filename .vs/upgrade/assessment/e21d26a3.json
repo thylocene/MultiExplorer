@@ -1,0 +1,290 @@
+{
+  "reportConfigHash": "e21d26a3",
+  "createdAtUtc": "2026-12-28T10:03:28.135581Z",
+  "entries": [
+    {
+      "packageName": "Markdig",
+      "packageVersion": "1.6.0",
+      "insightsName": "Markdig",
+      "insightsCurrentVersion": "1.6.0",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "SharpCompress",
+      "packageVersion": "0.50.5",
+      "insightsName": "SharpCompress",
+      "insightsCurrentVersion": "0.50.5",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "SharpGen.Runtime",
+      "packageVersion": "2.4.2-beta",
+      "insightsName": "SharpGen.Runtime",
+      "insightsCurrentVersion": "2.4.2-beta",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "SharpGen.Runtime.COM",
+      "packageVersion": "2.4.2-beta",
+      "insightsName": "SharpGen.Runtime.COM",
+      "insightsCurrentVersion": "2.4.2-beta",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Vortice.Direct2D1",
+      "packageVersion": "3.8.3",
+      "insightsName": "Vortice.Direct2D1",
+      "insightsCurrentVersion": "3.8.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Vortice.Direct3D11",
+      "packageVersion": "3.8.3",
+      "insightsName": "Vortice.Direct3D11",
+      "insightsCurrentVersion": "3.8.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Vortice.DirectX",
+      "packageVersion": "3.8.3",
+      "insightsName": "Vortice.DirectX",
+      "insightsCurrentVersion": "3.8.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Vortice.DXGI",
+      "packageVersion": "3.8.3",
+      "insightsName": "Vortice.DXGI",
+      "insightsCurrentVersion": "3.8.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Vortice.Mathematics",
+      "packageVersion": "2.1.0",
+      "insightsName": "Vortice.Mathematics",
+      "insightsCurrentVersion": "2.1.0",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "coverlet.collector",
+      "packageVersion": "6.0.0",
+      "insightsName": "coverlet.collector",
+      "insightsCurrentVersion": "6.0.0",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Microsoft.CodeCoverage",
+      "packageVersion": "17.8.0",
+      "insightsName": "Microsoft.CodeCoverage",
+      "insightsCurrentVersion": "17.8.0",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Microsoft.NET.Test.Sdk",
+      "packageVersion": "17.8.0",
+      "insightsName": "Microsoft.NET.Test.Sdk",
+      "insightsCurrentVersion": "17.8.0",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Microsoft.NETCore.Platforms",
+      "packageVersion": "1.1.0",
+      "insightsName": "Microsoft.NETCore.Platforms",
+      "insightsCurrentVersion": "1.1.0",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Microsoft.TestPlatform.ObjectModel",
+      "packageVersion": "17.8.0",
+      "insightsName": "Microsoft.TestPlatform.ObjectModel",
+      "insightsCurrentVersion": "17.8.0",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Microsoft.TestPlatform.TestHost",
+      "packageVersion": "17.8.0",
+      "insightsName": "Microsoft.TestPlatform.TestHost",
+      "insightsCurrentVersion": "17.8.0",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "NETStandard.Library",
+      "packageVersion": "1.6.1",
+      "insightsName": "NETStandard.Library",
+      "insightsCurrentVersion": "1.6.1",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Newtonsoft.Json",
+      "packageVersion": "13.0.1",
+      "insightsName": "Newtonsoft.Json",
+      "insightsCurrentVersion": "13.0.1",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "NuGet.Frameworks",
+      "packageVersion": "6.5.0",
+      "insightsName": "NuGet.Frameworks",
+      "insightsCurrentVersion": "6.5.0",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "xunit",
+      "packageVersion": "2.5.3",
+      "insightsName": "xunit",
+      "insightsCurrentVersion": "2.5.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "xunit.abstractions",
+      "packageVersion": "2.0.3",
+      "insightsName": "xunit.abstractions",
+      "insightsCurrentVersion": "2.0.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "xunit.analyzers",
+      "packageVersion": "1.4.0",
+      "insightsName": "xunit.analyzers",
+      "insightsCurrentVersion": "1.4.0",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "xunit.assert",
+      "packageVersion": "2.5.3",
+      "insightsName": "xunit.assert",
+      "insightsCurrentVersion": "2.5.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "xunit.core",
+      "packageVersion": "2.5.3",
+      "insightsName": "xunit.core",
+      "insightsCurrentVersion": "2.5.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "xunit.extensibility.core",
+      "packageVersion": "2.5.3",
+      "insightsName": "xunit.extensibility.core",
+      "insightsCurrentVersion": "2.5.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "xunit.extensibility.execution",
+      "packageVersion": "2.5.3",
+      "insightsName": "xunit.extensibility.execution",
+      "insightsCurrentVersion": "2.5.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "xunit.runner.visualstudio",
+      "packageVersion": "2.5.3",
+      "insightsName": "xunit.runner.visualstudio",
+      "insightsCurrentVersion": "2.5.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "",
+      "insightsIsCompatible": true,
+      "insightsProjects": []
+    },
+    {
+      "packageName": "Microsoft.NETFramework.ReferenceAssemblies",
+      "packageVersion": "1.0.3",
+      "insightsName": "Microsoft.NETFramework.ReferenceAssemblies",
+      "insightsCurrentVersion": "1.0.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "NuGet package is incompatible",
+      "insightsIsCompatible": false,
+      "insightsProjects": [
+        "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+      ]
+    },
+    {
+      "packageName": "Microsoft.NETFramework.ReferenceAssemblies.net462",
+      "packageVersion": "1.0.3",
+      "insightsName": "Microsoft.NETFramework.ReferenceAssemblies.net462",
+      "insightsCurrentVersion": "1.0.3",
+      "insightsNewVersion": "",
+      "insightsDescription": "NuGet package is incompatible",
+      "insightsIsCompatible": false,
+      "insightsProjects": [
+        "MultiExplorer.ViewerHost\\MultiExplorer.ViewerHost.csproj"
+      ]
+    }
+  ]
+}

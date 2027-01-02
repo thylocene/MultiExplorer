@@ -25,6 +25,7 @@ internal static partial class ThemeManager
     internal static void ApplyTo(Control root)
     {
         ArgumentNullException.ThrowIfNull(root);
+        if (root is Form form) RegisterFirstPaintCloak(form);
         RefreshSystemPalette();
         // Colour values are cached as GDI objects by the owner-drawn views.
         // The first pass of a theme change releases them; paints after the
@@ -52,6 +53,7 @@ internal static partial class ThemeManager
     internal static void ApplyViewerControls(Control viewer)
     {
         ArgumentNullException.ThrowIfNull(viewer);
+        if (viewer is Form form) RegisterFirstPaintCloak(form);
         ManagedThemes.ApplyTo(viewer, applyCustomRoot: false);
         viewer.Invalidate(true);
     }
@@ -474,7 +476,7 @@ internal static partial class ThemeManager
                 e.Graphics.FillPath(brush, path);
             if ((applicationMenu || drawBorder) && (e.ToolStrip is not CommandBar || SystemInformation.HighContrast))
             {
-                using var pen = new Pen(ButtonBorder,
+                using var pen = new Pen(Border,
                     Math.Max(1f, (e.ToolStrip?.DeviceDpi ?? 96) / 96f));
                 e.Graphics.DrawPath(pen, path);
             }
@@ -633,11 +635,11 @@ internal static partial class ThemeManager
         public override Color MenuItemPressedGradientBegin => Pressed;
         public override Color MenuItemPressedGradientMiddle => Pressed;
         public override Color MenuItemPressedGradientEnd => Pressed;
-        public override Color ButtonSelectedBorder => ButtonBorder;
+        public override Color ButtonSelectedBorder => Border;
         public override Color ButtonSelectedGradientBegin => Hover;
         public override Color ButtonSelectedGradientMiddle => Hover;
         public override Color ButtonSelectedGradientEnd => Hover;
-        public override Color ButtonPressedBorder => ButtonBorder;
+        public override Color ButtonPressedBorder => Border;
         public override Color ButtonPressedGradientBegin => Pressed;
         public override Color ButtonPressedGradientMiddle => Pressed;
         public override Color ButtonPressedGradientEnd => Pressed;

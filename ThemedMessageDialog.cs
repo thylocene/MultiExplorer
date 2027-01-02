@@ -9,11 +9,9 @@ internal sealed partial class ThemedMessageDialog : OperationDialogForm
     private readonly int _defaultIndex;
     private readonly DialogResult _cancelResult;
     private readonly Action<string> _copyText;
-    private readonly DialogResult? _dangerResult;
 
     internal ThemedMessageDialog(string message, string caption, MessageBoxButtons buttons,
-        MessageBoxIcon icon, MessageBoxDefaultButton defaultButton, Action<string>? copyText = null,
-        DialogResult? dangerResult = null)
+        MessageBoxIcon icon, MessageBoxDefaultButton defaultButton, Action<string>? copyText = null)
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(caption);
@@ -21,7 +19,6 @@ internal sealed partial class ThemedMessageDialog : OperationDialogForm
         _caption = caption;
         _icon = icon;
         _copyText = copyText ?? Clipboard.SetText;
-        _dangerResult = dangerResult;
         _choices = buttons switch
         {
             MessageBoxButtons.OK => [("OK", DialogResult.OK)],

@@ -51,9 +51,10 @@ internal readonly record struct PaneCommandState(bool Ready, bool HasLocation,
         CommandBar.Cmd.Refresh or CommandBar.Cmd.MirrorToOther => HasLocation,
         CommandBar.Cmd.ComparePanes => Ready && FileSystemFolder,
         CommandBar.Cmd.ViewDetails or CommandBar.Cmd.ViewList
-            or CommandBar.Cmd.ViewTiles or CommandBar.Cmd.ViewIcons
+            or CommandBar.Cmd.ViewTiles or CommandBar.Cmd.ViewExtraLargeIcons
+            or CommandBar.Cmd.ViewIcons
             or CommandBar.Cmd.ViewMediumIcons or CommandBar.Cmd.ViewSmallIcons
-            or CommandBar.Cmd.ViewContent or CommandBar.Cmd.ShowNavPane
+            or CommandBar.Cmd.ViewContent or CommandBar.Cmd.ViewPictures or CommandBar.Cmd.ShowNavPane
             or CommandBar.Cmd.ShowCompactView or CommandBar.Cmd.ShowCheckboxes
             or CommandBar.Cmd.ShowFileExtensions or CommandBar.Cmd.ShowHiddenItems => Ready,
         _ => true,

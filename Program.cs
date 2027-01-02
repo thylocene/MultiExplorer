@@ -85,7 +85,34 @@ static class Program
         SetBrokerReservation(reserved: true);
         try { RunUi(startedWithWindows, activationPath, ReleaseMainWindowMutex); }
         finally { ReleaseMainWindowMutex(); }
+        EndWithoutPdfTeardownIfLoaded();
     }
+
+    /// <summary>
+    /// Windows.Data.Pdf (used for first-page PDF previews) keeps a static
+    /// Direct3D device that it releases from its DLL-detach destructor. During
+    /// ExitProcess the display driver has already been torn down, so that
+    /// release reads freed driver memory and the process ends with an access
+    /// violation or exception 0x87a. Once all application state is saved and the
+    /// log is flushed, end the process without running DLL-detach destructors.
+    /// </summary>
+    private static void EndWithoutPdfTeardownIfLoaded()
+    {
+        if (GetModuleHandle("Windows.Data.Pdf.dll") == IntPtr.Zero) return;
+        AppLog.Debug(nameof(Program), "Ending without native teardown because the PDF preview API is loaded.");
+        AppLog.FlushForExit();
+        TerminateProcess(GetCurrentProcess(), unchecked((uint)Environment.ExitCode));
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandle(string moduleName);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
 
     /// <summary>
     /// Hands this instance's ownership over. The broker reservation is withdrawn

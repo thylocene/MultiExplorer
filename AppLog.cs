@@ -323,6 +323,9 @@ public static class AppLog
             request.Clear?.TrySetException(new IOException("The application log is not writable."));
     }
 
+    /// <summary>Writes queued entries before the process ends without normal teardown.</summary>
+    internal static void FlushForExit() => StopAndFlushWriter();
+
     private static void StopAndFlushWriter()
     {
         Task? writer;

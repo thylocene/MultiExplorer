@@ -441,10 +441,9 @@ These display options apply only to the active tab. Each tab retains its own cho
 lifetime of the current MultiExplorer instance; changing them does not alter another tab, the other
 pane, or Windows File Explorer:
 
-- **Navigation pane (Ctrl+B)**: show or hide the active explorer's left-side folder tree.
-  Click inside the left or right explorer to choose which side Ctrl+B affects.
-  **Ctrl+Shift+B** toggles the navigation panes on both sides together: if either
-  is open, both collapse; press again to restore both. Inactive tabs keep their state.
+- **Navigation pane (Ctrl+B)**: show or hide the navigation pane. One pane, shown in the left
+  explorer, serves both explorers: it highlights the active explorer's folder and opens folders
+  there. Drag its right edge to resize it.
 - **Compact view**: reduced row height in Details mode
 - **Item check boxes**: selection checkboxes on every item
 - **File name extensions**: show/hide file extensions
@@ -576,8 +575,8 @@ system tray rather than exiting. The tray icon provides:
 | **F1**                                    | Open MultiExplorer Help                                                            |
 | **Ctrl+Q**                                | Exit MultiExplorer                                                                 |
 | **Ctrl+P**                                | Show or hide the preview pane in the active file pane                              |
-| **Ctrl+B**                                | Show or hide the navigation pane in the active explorer                            |
-| **Ctrl+Shift+B**                          | Show or hide the navigation panes on both sides together                           |
+| **Ctrl+Shift+P**                          | Show Picture Mode in the active file pane                                          |
+| **Ctrl+B**                                | Show or hide the navigation pane shared by both explorers                          |
 | **Ctrl+,**                                | Open MultiExplorer Settings                                                        |
 | **Ctrl+Shift+N**                          | Create a new folder                                                                |
 | **Ctrl+N / Ctrl+T**                       | Open a new tab in the active pane                                                  |
@@ -664,7 +663,7 @@ dotnet build .\MultiExplorer.csproj -c Debug
 Standard executable:
 
 ```text
-C:\Projects\MultiExplorer\bin\Debug\net8.0-windows10.0.18362.0\MultiExplorer.exe
+C:\Projects\MultiExplorer\bin\Debug\net10.0-windows10.0.18362.0\MultiExplorer.exe
 ```
 
 Keep the helper and supporting files beside it. Close a running Debug instance if it locks this
@@ -677,7 +676,7 @@ $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 dotnet publish .\MultiExplorer.csproj -c Release
 ```
 
-Output: `bin\Release\net8.0-windows10.0.18362.0\win-x64\publish\`. The complete self-contained
+Output: `bin\Release\net10.0-windows10.0.18362.0\win-x64\publish\`. The complete self-contained
 ReadyToRun folder runs without a separate .NET installation. Keep the operation helper, assemblies
 and runtime files together.
 

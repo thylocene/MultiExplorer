@@ -1,6 +1,5 @@
-﻿using System;
+using System;
 using System.Diagnostics;
-using System.ComponentModel;
 using System.Drawing;
 using System.IO;
 using System.IO.Pipes;
@@ -92,12 +91,9 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     private const int WM_XBUTTONDOWN   = 0x020B;
     private const int WM_SETFOCUS      = 0x0007;
 
-    private const uint FVM_ICON = 1;
     private const uint FVM_DETAILS = 4;
-    internal const int PictureTileGap = 6;
 
     private const uint FWF_CHECKSELECT        = 0x00040000;
-    private const uint FWF_HIDEFILENAMES      = 0x00020000;
     private const uint FWF_NOCOLUMNHEADER     = 0x00800000;
     private const uint FWF_NOHEADERINALLVIEWS = 0x01000000;
 
@@ -168,8 +164,9 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     private ExplorerSeparatorHook?         _explorerSeparatorHook;
     private NativeDetailsSeparatorHook?    _nativeDetailsSeparatorHook;
     private bool                           _browserWasLaunched;
-    private bool                           _showNavPane = true;
-    private volatile bool                  _renderedNavPaneVisible = true;
+    // The shared navigation pane replaces ExplorerBrowser's own tree in every tab.
+    private bool                           _showNavPane = false;
+    private volatile bool                  _renderedNavPaneVisible = false;
     private int                            _networkViewRebuildGeneration;
     private bool                           _pendingNetworkThemeRebuild;
     private readonly System.Windows.Forms.Timer _browserBoundsTimer;
@@ -203,14 +200,12 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     // ── Name filter ───────────────────────────────────────────────────────────
 
     /// <summary>True while a name filter overlay is active over this host.</summary>
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool IsFiltering { get; set; }
 
     /// <summary>Fired when a printable character is typed in the file list (not during rename).</summary>
     internal event EventHandler<char>? FilterCharInput;
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool ArchiveBrowsingEnabled { get; set; }
     internal event EventHandler<string>? ArchiveOpenRequested;
     internal event EventHandler<ArchiveDropEventArgs>? ArchiveDropRequested;
@@ -236,8 +231,7 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     internal event EventHandler? ShellFocused;
 
     internal event EventHandler<ShellTabNavigationEventArgs>? TabNavigationRequested;
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool TabNavigationOnly { get; set; }
     private bool _selectNavigationTree;
 
@@ -282,8 +276,7 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
     /// <summary>Posted to the UI thread when native frame/view windows are created.</summary>
     internal event EventHandler? BrowserLayoutAvailable;
 
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal StartupTiming? StartupTiming { get; set; }
 
     internal void NotifyBrowserLayoutAvailable(bool revealBrowser = true)
@@ -443,9 +436,10 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             }
 
             // EBO_SHOWFRAMES (0x0002) — navigation pane + command band.
-            browser.SetOptions(_showNavPane ? 0x0002u : 0u);
+            // EBO_NOBORDER (0x0008) — without frames the view would otherwise draw
+            // its own dark 1px border beside the pane outline.
+            browser.SetOptions(_showNavPane ? 0x0002u : 0x0008u);
             _renderedNavPaneVisible = _showNavPane;
-            PostToUi(() => NavigationPaneVisibilityChanged?.Invoke(this, EventArgs.Empty));
             int hr = browser.Initialize(browserThread.Handle, ref rect, ref fs);
             StartupTiming?.Mark("NativeBrowserInitialized");
             if (hr < 0)
@@ -892,7 +886,7 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
                     _pendingNetworkThemeRebuild = false;
                     int generation = Interlocked.Increment(
                         ref _networkViewRebuildGeneration);
-                    RecreateNetworkBrowserAsync(_currentPath,
+                    _ = RecreateNetworkBrowserAsync(_currentPath,
                         _showNavPane, generation);
                 }
                 else
@@ -2143,9 +2137,6 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             finally { Marshal.Release(ppv); }
 
             if (result >= 0)
-                SetPictureFileNameVisibility(visible: true);
-
-            if (result >= 0)
                 UpdateCurrentFolderViewState(viewMode, GetDefaultIconSize(viewMode));
 
             // SetCurrentViewMode alone does not clear a saved
@@ -2158,53 +2149,6 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             }
         }
         catch (Exception ex) { AppLog.Warn(ex, nameof(SetViewMode)); }
-    }
-
-    public void SetPictureViewMode(int iconSize)
-    {
-        if (SwitchToBrowserThread(() => SetPictureViewMode(iconSize))) return;
-        if (_browser == null) return;
-        try
-        {
-            var fv2Id = new Guid("1AF3A467-214F-4298-908E-06B03E0B39F9");
-            if (_browser.GetCurrentView(ref fv2Id, out IntPtr ppv) < 0 || ppv == IntPtr.Zero)
-                return;
-            try
-            {
-                var fv2 = (NativeMethods.IFolderView2)
-                    Marshal.GetObjectForIUnknown(ppv);
-                int result = fv2.SetViewModeAndIconSize(FVM_ICON, iconSize);
-                if (result < 0) return;
-                fv2.SetCurrentFolderFlags(FWF_HIDEFILENAMES, FWF_HIDEFILENAMES);
-                UpdateCurrentFolderViewState(FVM_ICON, iconSize);
-                ApplyPictureTileSpacing(iconSize);
-            }
-            finally
-            {
-                Marshal.Release(ppv);
-            }
-        }
-        catch (Exception ex) { AppLog.Warn(ex, nameof(SetPictureViewMode)); }
-    }
-
-    private void SetPictureFileNameVisibility(bool visible)
-    {
-        if (_browser == null) return;
-        var fv2Id = new Guid("1AF3A467-214F-4298-908E-06B03E0B39F9");
-        if (_browser.GetCurrentView(ref fv2Id, out IntPtr ppv) < 0 || ppv == IntPtr.Zero)
-            return;
-        try
-        {
-            var fv2 = (NativeMethods.IFolderView2)
-                Marshal.GetObjectForIUnknown(ppv);
-            fv2.SetCurrentFolderFlags(FWF_HIDEFILENAMES,
-                visible ? 0 : FWF_HIDEFILENAMES);
-        }
-        catch (Exception ex) { AppLog.Debug(ex, nameof(SetPictureFileNameVisibility)); }
-        finally
-        {
-            Marshal.Release(ppv);
-        }
     }
 
     internal void EnsureColumnHeaders()
@@ -2259,23 +2203,9 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             }
             finally { Marshal.Release(ppv); }
             if (result >= 0)
-            {
                 UpdateCurrentFolderViewState(viewMode, iconSize);
-                if (viewMode == FVM_ICON)
-                    ApplyPictureTileSpacing(iconSize);
-            }
         }
         catch (Exception ex) { AppLog.Warn(ex, nameof(SetViewModeAndIconSize)); }
-    }
-
-    private void ApplyPictureTileSpacing(int iconSize)
-    {
-        IntPtr listView = FindDescendant(Handle, "SysListView32");
-        if (listView == IntPtr.Zero) return;
-        int spacing = iconSize + PictureTileGap;
-        nint value = (nint)(((spacing & 0xFFFF) << 16) | (spacing & 0xFFFF));
-        NativeMethods.SendMessageI(listView, NativeMethods.LVM_SETICONSPACING,
-            IntPtr.Zero, value);
     }
 
     /// <summary>Destroys and recreates the browser to apply the new nav-pane visibility.</summary>
@@ -2290,7 +2220,7 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             if (_browser is not null
                 && _networkPathStatus == NetworkPathStatus.Available
                 && _showNavPane != _renderedNavPaneVisible)
-                RecreateNetworkBrowserAsync(path, _showNavPane, generation);
+                _ = RecreateNetworkBrowserAsync(path, _showNavPane, generation);
             return;
         }
         DestroyBrowser();
@@ -2299,70 +2229,94 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             LaunchExplorer();
     }
 
-    private void RecreateNetworkBrowserAsync(
+    private async Task RecreateNetworkBrowserAsync(
         string path, bool showNavigationPane, int generation)
     {
         string? selectedPath = Volatile.Read(ref _cachedSelectedItemPath);
         bool restoreFocus = ContainsFocus;
-        if (IsDisposed || Disposing
-            || generation != Volatile.Read(ref _networkViewRebuildGeneration)
-            || _showNavPane != showNavigationPane
-            || !PathsReferToSameFolder(path, _currentPath)
-            || _networkPathStatus != NetworkPathStatus.Available)
-            return;
-
-        Action<string?, bool>? restoreView = null;
-        restoreView = (finishedPath, succeeded) =>
-        {
-            BrowserNavigationFinished -= restoreView;
-            if (!succeeded
-                || !PathsReferToSameFolder(path, finishedPath)
-                || generation != Volatile.Read(ref _networkViewRebuildGeneration))
-                return;
-            if (selectedPath is not null || restoreFocus)
-                PostToUi(() => ScheduleBrowserRestore(() =>
-                {
-                    if (selectedPath is not null)
-                        SelectItem(selectedPath);
-                    if (restoreFocus)
-                        FocusShellView();
-                }));
-        };
-        BrowserNavigationFinished += restoreView;
-        DestroyBrowser();
-        _currentPath = path;
-        int browseGeneration = Interlocked.Increment(ref _networkProbeGeneration);
-        Volatile.Write(ref _networkBrowseGeneration, browseGeneration);
-        SetNetworkPathStatus(NetworkPathStatus.Checking);
-        LaunchExplorer();
-        _ = RetryNetworkThemeRebuildAsync(path, browseGeneration);
-    }
-
-    private async Task RetryNetworkThemeRebuildAsync(string path, int generation)
-    {
+        bool available;
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(2),
-                _itemCountWorkerCancellation.Token);
+            // Keep the current file view on screen during the check. A slightly
+            // longer limit avoids treating a busy, already-open share as missing.
+            available = await NetworkPathAvailability.CheckAsync(path,
+                _itemCountWorkerCancellation.Token,
+                timeout: TimeSpan.FromSeconds(5));
         }
         catch (OperationCanceledException) when (_itemCountWorkerCancellation.IsCancellationRequested)
         {
             return;
         }
+        catch (Exception ex)
+        {
+            // Treat a failed check as "did not respond" so the requested
+            // navigation-pane state is reverted below instead of left pending.
+            AppLog.Debug(ex, nameof(RecreateNetworkBrowserAsync),
+                $"Could not check network location '{path}'.");
+            available = false;
+        }
 
         if (IsDisposed || Disposing
-            || generation != Volatile.Read(ref _networkProbeGeneration)
-            || _networkPathStatus != NetworkPathStatus.Checking
-            || !PathsReferToSameFolder(path, _currentPath))
+            || generation != Volatile.Read(ref _networkViewRebuildGeneration)
+            || _showNavPane != showNavigationPane)
             return;
 
-        BeginNetworkProbe(path);
+        if (!PathsReferToSameFolder(path, _currentPath))
+        {
+            _showNavPane = _renderedNavPaneVisible;
+            NavigationPaneVisibilityChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        if (!available || _networkPathStatus != NetworkPathStatus.Available)
+        {
+            if (_showNavPane != _renderedNavPaneVisible)
+            {
+                _showNavPane = _renderedNavPaneVisible;
+                NavigationPaneVisibilityChanged?.Invoke(this, EventArgs.Empty);
+            }
+            AppLog.Warn(null, nameof(RecreateNetworkBrowserAsync),
+                "The network location did not respond; the view change was not completed.");
+            return;
+        }
+
+        EventHandler? restoreView = null;
+        restoreView = (_, _) =>
+        {
+            if (_networkPathStatus is not (NetworkPathStatus.Available
+                or NetworkPathStatus.Unavailable))
+                return;
+            NetworkPathStatusChanged -= restoreView;
+            if (_networkPathStatus != NetworkPathStatus.Available
+                || generation != Volatile.Read(ref _networkViewRebuildGeneration))
+                return;
+            if (selectedPath is not null || restoreFocus)
+                ScheduleBrowserRestore(() =>
+                {
+                    if (selectedPath is not null)
+                        SelectItem(selectedPath);
+                    if (restoreFocus)
+                        FocusShellView();
+                });
+        };
+        NetworkPathStatusChanged += restoreView;
+        DestroyBrowser();
+        _currentPath = path;
+        int browseGeneration = Interlocked.Increment(ref _networkProbeGeneration);
+        Volatile.Write(ref _networkBrowseGeneration, browseGeneration);
+        SetNetworkPathStatus(NetworkPathStatus.Checking);
+        LaunchExplorerAfterProbe();
+        _ = WatchNetworkNavigationAsync(path, browseGeneration,
+            NavigationPaneNetworkNavigationTimeout);
     }
 
     internal bool IsNavPaneVisible => _showNavPane;
 
     internal uint CurrentViewMode =>
         unchecked((uint)Volatile.Read(ref _currentViewMode));
+
+    internal int CurrentViewIconSize =>
+        Volatile.Read(ref _currentViewIconSize);
 
     internal async Task AutoSizeDetailsColumnsAsync(CancellationToken cancellationToken = default)
     {
@@ -4403,18 +4357,6 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
         // reconstructed from its underlying $Recycle.Bin filesystem entries.
         bool virtualFolder = ShellLocation.IsVirtualFolder(_currentPath);
         if (virtualFolder && !_currentPath.StartsWith(ShellWebNavigation.NetworkFolder, StringComparison.OrdinalIgnoreCase)) return false;
-        // DefView also receives header and background notifications. Leave those
-        // with the Shell, including the empty area beyond the last column.
-        if (!keyboardRequest)
-        {
-            IntPtr defView = _fileViewContextMenuHook?.FileViewHandle
-                ?? FindDescendant(Handle, "SHELLDLL_DefView");
-            if (defView == IntPtr.Zero) return false;
-            IntPtr viewWindow = FindDescendant(defView, "DirectUIHWND");
-            if (viewWindow == IntPtr.Zero)
-                viewWindow = FindDescendant(defView, "SysListView32");
-            if (!IsFileItemAtScreenPoint(viewWindow, screenLocation)) return false;
-        }
 
         if (virtualFolder) return TryShowNetworkDeviceContextMenu(screenLocation);
 
@@ -4433,21 +4375,36 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             AppLog.Debug(ex, nameof(TryRequestFileContextMenu));
             return false;
         }
-        if (selectedPaths.Length == 0) return false;
+
+        // Background clicks (not on a file item) proceed with an empty path
+        // list so the host shows the app's background context menu with Picture
+        // Mode, icons and checkmarks instead of the Shell's menu. Item clicks
+        // proceed with their selected paths.
+        if (!keyboardRequest)
+        {
+            IntPtr defView = _fileViewContextMenuHook?.FileViewHandle
+                ?? FindDescendant(Handle, "SHELLDLL_DefView");
+            if (defView != IntPtr.Zero)
+            {
+                IntPtr viewWindow = FindDescendant(defView, "DirectUIHWND");
+                if (viewWindow == IntPtr.Zero)
+                    viewWindow = FindDescendant(defView, "SysListView32");
+                if (viewWindow != IntPtr.Zero && !IsFileItemAtScreenPoint(viewWindow, screenLocation))
+                    selectedPaths = [];
+            }
+        }
+
         if (Interlocked.CompareExchange(ref _fileContextMenuPending, 1, 0) != 0)
             return true;
-        PostToUi(() =>
+        try
         {
-            try
-            {
-                FileContextMenuRequested?.Invoke(this,
-                    new FileContextMenuEventArgs(selectedPaths, screenLocation));
-            }
-            finally
-            {
-                Volatile.Write(ref _fileContextMenuPending, 0);
-            }
-        });
+            FileContextMenuRequested?.Invoke(this,
+                new FileContextMenuEventArgs(selectedPaths, screenLocation));
+        }
+        finally
+        {
+            Volatile.Write(ref _fileContextMenuPending, 0);
+        }
         return true;
     }
 
@@ -4509,60 +4466,6 @@ public sealed partial class ExplorerHost : Control, IMessageFilter
             return false;
         }
         finally { Marshal.Release(pointer); }
-    }
-
-    internal string? GetPictureNameAtScreenPoint(Point screenLocation)
-    {
-        if (Volatile.Read(ref _currentViewMode) != (int)FVM_ICON)
-            return null;
-
-        IntPtr viewWindow = FindDescendant(Handle, "SysListView32");
-        if (viewWindow != IntPtr.Zero)
-        {
-            var clientPoint = new NativeMethods.POINT(screenLocation.X, screenLocation.Y);
-            if (!NativeMethods.ScreenToClient(viewWindow, ref clientPoint))
-                return null;
-            var hit = new NativeMethods.LVHITTESTINFO { pt = clientPoint };
-            int itemIndex = NativeMethods.SendMessage(viewWindow,
-                NativeMethods.LVM_HITTEST, IntPtr.Zero, ref hit);
-            if (itemIndex < 0 || (hit.flags & NativeMethods.LVHT_ONITEM) == 0)
-                return null;
-
-            const int bufferSize = 32768;
-            IntPtr text = Marshal.AllocHGlobal(bufferSize);
-            try
-            {
-                var item = new NativeMethods.LVITEMW
-                {
-                    mask = NativeMethods.LVIF_TEXT,
-                    iItem = itemIndex,
-                    iSubItem = 0,
-                    pszText = text,
-                    cchTextMax = bufferSize / Marshal.SystemDefaultCharSize,
-                };
-                NativeMethods.SendMessageLv(viewWindow, NativeMethods.LVM_GETITEMTEXT,
-                    (nint)itemIndex, ref item);
-                return Marshal.PtrToStringUni(text);
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(text);
-            }
-        }
-
-        viewWindow = FindDescendant(Handle, "UIItemsView");
-        if (viewWindow == IntPtr.Zero)
-            viewWindow = FindDescendant(Handle, "DirectUIHWND");
-        if (viewWindow == IntPtr.Zero)
-            return null;
-
-        var point = new NativeMethods.POINTL
-        {
-            x = screenLocation.X,
-            y = screenLocation.Y,
-        };
-        return GetAutomationItemNameAtPoint(viewWindow, point)
-            ?? GetAccessibleItemNamesAtPoint(viewWindow, point).FirstOrDefault();
     }
 
     private void InstallNavigationTreeContextMenuHook()

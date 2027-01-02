@@ -1,5 +1,4 @@
 using System.Drawing.Imaging;
-using System.ComponentModel;
 
 namespace MultiExplorer;
 
@@ -8,8 +7,7 @@ internal sealed class FolderTransitionSurface : Control
 {
     private Bitmap? _previous, _next;
     private int _sourceTop;
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal float Progress { get; set; }
     internal bool HasFrame => _previous is not null;
 

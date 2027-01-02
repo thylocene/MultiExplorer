@@ -72,7 +72,6 @@ internal sealed partial class ThemedMessageDialog
             var button = new RoundedButton
             {
                 Name = "btn" + result, Text = text, DialogResult = result,
-                UseDangerBackground = _dangerResult == result,
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 MinimumSize = new Size(104, 34), Padding = new Padding(12, 5, 12, 5),
                 Margin = new Padding(8, 0, 0, 0), TabIndex = index,

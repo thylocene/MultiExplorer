@@ -5,7 +5,6 @@ internal sealed partial class ArchiveExtractDialog
     private TextBox txtDestination = null!;
     private CheckBox chkOverwrite = null!;
     private CheckBox chkShowExtracted = null!;
-    private RoundedButton btnExtract = null!;
 
     private void InitializeComponent()
     {
@@ -16,7 +15,7 @@ internal sealed partial class ArchiveExtractDialog
         chkShowExtracted = new CheckBox();
         var btnBrowse = new RoundedButton();
         var pnlButtons = new FlowLayoutPanel();
-        btnExtract = new RoundedButton();
+        var btnExtract = new RoundedButton();
         var btnCancel = new RoundedButton();
         SuspendLayout();
         pnlLayout.Dock = DockStyle.Fill;
@@ -46,7 +45,6 @@ internal sealed partial class ArchiveExtractDialog
         chkOverwrite.Text = "Replace existing files (otherwise skip them)";
         chkOverwrite.AutoSize = true;
         chkOverwrite.Margin = new Padding(3, 12, 3, 12);
-        chkOverwrite.CheckedChanged += new EventHandler(chkOverwrite_CheckedChanged);
         pnlLayout.Controls.Add(chkOverwrite, 0, 2);
         pnlLayout.SetColumnSpan(chkOverwrite, 2);
         chkShowExtracted.Name = "chkShowExtracted";
@@ -69,7 +67,6 @@ internal sealed partial class ArchiveExtractDialog
         btnExtract.Text = "Extract";
         btnExtract.AutoSize = true;
         btnExtract.Padding = new Padding(16, 7, 16, 7);
-        btnExtract.UseDangerBackground = chkOverwrite.Checked;
         btnExtract.Click += new EventHandler(btnExtract_Click);
         pnlButtons.Controls.Add(btnCancel);
         pnlButtons.Controls.Add(btnExtract);

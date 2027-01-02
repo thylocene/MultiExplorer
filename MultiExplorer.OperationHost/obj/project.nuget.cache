@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "dgSpecHash": "Mxk0gTY4ejQ=",
+  "success": true,
+  "projectFilePath": "C:\\Projects\\MultiExplorer\\MultiExplorer.OperationHost\\MultiExplorer.OperationHost.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\asus\\.nuget\\packages\\microsoft.netcore.app.runtime.win-x64\\10.0.16\\microsoft.netcore.app.runtime.win-x64.10.0.16.nupkg.sha512",
+    "C:\\Users\\asus\\.nuget\\packages\\microsoft.windowsdesktop.app.runtime.win-x64\\10.0.16\\microsoft.windowsdesktop.app.runtime.win-x64.10.0.16.nupkg.sha512",
+    "C:\\Users\\asus\\.nuget\\packages\\microsoft.aspnetcore.app.runtime.win-x64\\10.0.16\\microsoft.aspnetcore.app.runtime.win-x64.10.0.16.nupkg.sha512",
+    "C:\\Users\\asus\\.nuget\\packages\\microsoft.netcore.app.crossgen2.win-x64\\10.0.16\\microsoft.netcore.app.crossgen2.win-x64.10.0.16.nupkg.sha512"
+  ],
+  "logs": []
+}

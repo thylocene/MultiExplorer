@@ -90,11 +90,25 @@ public sealed class NativePaneResizeTests(ITestOutputHelper output)
                         await Task.Delay(16);
                     }
                     // No additional mouse message or manual pane layout.
-                    await WaitUntilAsync(() => Enumerable.Range(0, 2).All(index =>
-                        hosts[index].TryGetFileViewBounds(out Rectangle native)
-                        && native.Size == lists[index].Size
-                        && (!direct3D || Field<Control>(lists[index], "_direct3DOverlay").Width
-                            == lists[index].ClientSize.Width)));
+                    string lastSizes = string.Empty;
+                    try
+                    {
+                        await WaitUntilAsync(() =>
+                        {
+                            lastSizes = string.Join("; ", Enumerable.Range(0, 2).Select(index =>
+                                $"pane {index}: native={(hosts[index].TryGetFileViewBounds(out Rectangle n) ? n.ToString() : "none")} "
+                                + $"list={lists[index].Bounds} host={hosts[index].ClientSize}"));
+                            return Enumerable.Range(0, 2).All(index =>
+                                hosts[index].TryGetFileViewBounds(out Rectangle native)
+                                && native.Size == lists[index].Size
+                                && (!direct3D || Field<Control>(lists[index], "_direct3DOverlay").Width
+                                    == lists[index].ClientSize.Width));
+                        });
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw new Xunit.Sdk.XunitException($"Rows did not settle to the native size: {lastSizes}");
+                    }
                     output.WriteLine($"Direct3D={direct3D}; lagged bounds={mismatches}/80; maximum edge error={maximumError}px; "
                         + $"input mean={dispatchTimes.Average():F2}ms p95={Percentile(dispatchTimes, .95):F2}ms; "
                         + $"sample interval p95={Percentile(sampleTimes.Skip(1), .95):F2}ms.");

@@ -580,28 +580,8 @@ public static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool IsClipboardFormatAvailable(uint format);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool OpenClipboard(IntPtr window);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool CloseClipboard();
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool EmptyClipboard();
-
-    [DllImport("user32.dll", SetLastError = true)]
-    internal static extern IntPtr SetClipboardData(uint format, IntPtr data);
-
-    [DllImport("gdi32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool DeleteObject(IntPtr objectHandle);
-
     public const uint GMEM_MOVEABLE     = 0x0002;
     public const uint GMEM_ZEROINIT     = 0x0040;
-    public const uint CF_BITMAP = 2;
 
     public const uint WS_CHILD         = 0x40000000;
     public const uint WS_POPUP         = 0x80000000;
@@ -785,8 +765,6 @@ public static class NativeMethods
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     public static extern IntPtr SendMessageI(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
-    public const uint LVM_SETICONSPACING = 0x1035; // LVM_FIRST + 53
-
     /// <summary>SendMessage overload for TVM_GETITEM (TVITEM passed by ref).</summary>
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     public static extern IntPtr SendMessageTv(IntPtr hWnd, uint Msg, IntPtr wParam, ref TVITEM lParam);
@@ -802,7 +780,6 @@ public static class NativeMethods
     public const uint LVM_GETITEMSTATE = 0x102C; // LVM_FIRST + 44
     public const uint LVIF_STATE = 0x0008;
     public const uint LVIS_SELECTED = 0x0002;
-    public const uint LVIF_TEXT = 0x0001;
 
     /// <summary>Native LVITEM layout used with LVM_SETITEMSTATE.</summary>
     [StructLayout(LayoutKind.Sequential)]
@@ -915,7 +892,6 @@ public static class NativeMethods
     public static extern int SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, ref LVHITTESTINFO lParam);
 
     public const uint LVM_HITTEST = 0x1012; // LVM_FIRST (0x1000) + 18
-    public const uint LVM_GETITEMTEXT = 0x102D; // LVM_FIRST + 45
     public const uint LVM_SCROLL = 0x1014; // LVM_FIRST (0x1000) + 20
     public const uint LVM_GETEDITCONTROL = 0x1018; // LVM_FIRST (0x1000) + 24
     public const uint LVM_GETHEADER = 0x101F; // LVM_FIRST (0x1000) + 31

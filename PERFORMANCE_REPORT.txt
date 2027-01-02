@@ -1,0 +1,290 @@
+HISTORICAL PERFORMANCE PROPOSAL — NOT CURRENT MEASUREMENTS
+This report retains the 16 October 2026 analysis. Its percentages, sample timings
+and implementation claims must not be treated as verified current results.
+Current source status: IMPLEMENTATION_COMPLETE.md
+Current measurement guidance: PERFORMANCE_INDEX.md
+Current findings and measurements: docs\APPLICATION_REVIEW_2026-10-30.md
+Reviewed: 30 October 2026, application version 1.8.78
+
+================================================================================
+MULTIEXPLORER PERFORMANCE ANALYSIS — EXECUTIVE REPORT
+================================================================================
+
+Project: MultiExplorer 1.8.18+
+Analysis Date: October 16, 2026
+Framework: .NET 8.0 WinForms on Windows 10/11 x64
+
+================================================================================
+OVERVIEW
+================================================================================
+
+MultiExplorer demonstrates excellent architectural design with performance
+best practices already implemented:
+  ✓ Tiered compilation + Profile-Guided Optimization (PGO)
+  ✓ ReadyToRun precompilation
+  ✓ Dedicated STA threads for Explorer views
+  ✓ Asynchronous directory enumeration
+  ✓ Virtualized list rendering
+  ✓ FileSystemWatcher with debouncing
+  ✓ Separate worker process for file operations
+
+The analysis identified 9 non-breaking optimization opportunities, focusing on:
+  - Eliminating redundant computations
+  - Batching sequential operations
+  - Reducing memory allocations
+  - Adaptive refresh strategies
+  - Parallel processing where beneficial
+
+================================================================================
+TOP 3 QUICK WINS (Implementation Priority)
+================================================================================
+
+1. PARALLEL SHA-256 HASHING IN FOLDER SYNC
+   ────────────────────────────────────────────────────────────────────────
+   File: FolderComparisonService.cs
+   Impact: 40-60% faster sync operations with checksums on multi-core systems
+   Effort: 45 minutes
+   Risk: Low
+   
+   Current: Sequential hash computation (single-threaded)
+   Proposed: Parallel.ForEachAsync with ProcessorCount/2 concurrency
+   
+   On a 10,000-file folder with 16 cores:
+     Before: ~45 seconds
+     After:  ~15-18 seconds
+   
+   Implementation: See PERFORMANCE_IMPLEMENTATION_EXAMPLES.md, section 1
+
+
+2. NETWORK PATH DETECTION CACHING
+   ────────────────────────────────────────────────────────────────────────
+   File: ExplorerHost.cs
+   Impact: 5-15% improvement in folder operations and sync comparisons
+   Effort: 20 minutes
+   Risk: Very Low
+   
+   Current: IsNetworkPath() called 50+ times during folder operations,
+            parsing path each time
+   
+   Proposed: LRU cache (512 entries) for network path detection results
+   
+   Typical improvement:
+     Large folder (50k items): 100ms → 85ms
+     Sync comparison: 2s → 1.7s
+   
+   Implementation: See PERFORMANCE_IMPLEMENTATION_EXAMPLES.md, section 2
+
+
+3. BATCH ICON LOADING WITH VISIBLE ITEM PRIORITIZATION
+   ────────────────────────────────────────────────────────────────────────
+   File: ManagedDetailsListView.cs
+   Impact: 2-3x faster perceived responsiveness in large folders
+   Effort: 45 minutes
+   Risk: Low
+   
+   Current: Icons loaded sequentially, visible items wait for off-screen
+            items above them in the list
+   
+   Proposed: Partition into visible/off-screen sets, load visible first
+   
+   Typical improvement:
+     Large folder (50k items): visible section renders in 300ms (not 2-3s)
+   
+   Implementation: See PERFORMANCE_IMPLEMENTATION_EXAMPLES.md, section 3
+
+================================================================================
+COMPLETE OPTIMIZATION MATRIX
+================================================================================
+
+Priority │ Optimization              │ File                  │ Effort │ Impact
+──────────┼───────────────────────────┼──────────────────────┼────────┼─────────
+ 1 (Top)  │ Parallel SHA-256 Hashing  │ FolderComparisonSvc  │ 45min  │ Very High
+ 2        │ Network Path Cache        │ ExplorerHost         │ 20min  │ High
+ 3        │ Batch Icon Loading        │ ManagedDetailsLV     │ 45min  │ High
+──────────┼───────────────────────────┼──────────────────────┼────────┼─────────
+ 4        │ Sort Key Memoization      │ FolderComparisonSvc  │ 30min  │ Medium
+ 5        │ Adaptive Details Refresh  │ DetailsPanel         │ 25min  │ Medium
+ 6        │ Stream Pooling            │ PreviewPane          │ 35min  │ Medium
+──────────┼───────────────────────────┼──────────────────────┼────────┼─────────
+ 7        │ Column Width Cache        │ ManagedDetailsLV     │ 25min  │ Low
+ 8        │ StringBuilder Reuse       │ PathBar/Filters      │ 20min  │ Low
+ 9        │ String Comparer Cache     │ DirectorySnapCache   │ 5min   │ Very Low
+
+================================================================================
+ESTIMATED OVERALL PERFORMANCE IMPACT
+================================================================================
+
+Operation Category      │ Baseline    │ After Impl.  │ Improvement
+────────────────────────┼─────────────┼──────────────┼─────────────
+Navigation (typical)    │ ~150ms      │ ~145ms       │ 3-5%
+Large folder (50k)      │ ~2000ms     │ ~1600ms      │ 15-25%
+Sync with checksums     │ ~45s (16x)  │ ~18s         │ 40-60%
+Filtering               │ ~200ms      │ ~190ms       │ 5-10%
+Memory (GC pressure)    │ Baseline    │ -10-20%      │ Lower GC
+UI responsiveness       │ Baseline    │ +10-15%      │ Under load
+
+================================================================================
+BACKWARD COMPATIBILITY GUARANTEE
+================================================================================
+
+ALL optimizations are 100% backward compatible:
+
+  ✓ No API changes
+  ✓ No user-facing behavior changes
+  ✓ No dependency upgrades
+  ✓ No configuration required
+  ✓ All existing tests remain valid
+  ✓ Settings/configuration files unchanged
+
+Optimizations are transparent to existing code and improve performance
+without any breaking changes.
+
+================================================================================
+IMPLEMENTATION ROADMAP
+================================================================================
+
+Phase 1 (Week 1): Parallel Hashing + Network Cache
+  Time: ~70 minutes
+  Files: FolderComparisonService.cs, ExplorerHost.cs
+  Risk: Low
+  Tests: Sync comparison, large folder operations
+  Expected Impact: 40-60% on sync, 5-15% on general ops
+
+Phase 2 (Week 2): Batch Icon Loading + Sort Key Memoization
+  Time: ~75 minutes
+  Files: ManagedDetailsListView.cs, FolderComparisonService.cs
+  Risk: Low
+  Tests: Large folder rendering, sort order correctness
+  Expected Impact: 2-3x perceived response on large folders
+
+Phase 3 (Week 3): Adaptive Refresh + Stream Pooling
+  Time: ~60 minutes
+  Files: DetailsPanel.cs, PreviewPane.cs
+  Risk: Very Low
+  Tests: Memory profiling, rapid selection changes
+  Expected Impact: 10-20% CPU reduction, better GC behavior
+
+Phase 4 (Week 4): Polish (Column Cache + StringBuilder)
+  Time: ~45 minutes
+  Files: ManagedDetailsListView.cs, PathBar.cs
+  Risk: Very Low
+  Tests: Resize operations, path bar interactions
+  Expected Impact: 10-15% on resizes, 5-10% GC pressure
+
+Total Effort: ~250 minutes (~4 hours engineering time)
+ROI: High impact with minimal time investment
+
+================================================================================
+VERIFICATION & TESTING STRATEGY
+================================================================================
+
+For each optimization:
+
+1. BENCHMARK BEFORE/AFTER
+   - Use Stopwatch in Release build
+   - Test on real hardware
+   - Measure on 3 scenarios (typical, large, network paths)
+
+2. CORRECTNESS TESTING
+   - All existing tests must pass
+   - No functional behavior changes
+   - Sort order, filtering, sync results identical
+
+3. LOAD TESTING
+   - Large folder (50k+ items)
+   - Rapid navigation and filtering
+   - Network paths (SMB shares)
+   - Battery/low-end system simulation
+
+4. MEMORY PROFILING
+   - Compare Gen0, Gen1, Gen2 collections before/after
+   - Check for memory leaks in async paths
+   - Verify pool cleanup on app exit
+
+Tools:
+  - Visual Studio Performance Profiler
+  - dotMemory (JetBrains)
+  - Windows Performance Analyzer (WPA)
+  - Custom Stopwatch instrumentation
+
+================================================================================
+DOCUMENTATION PROVIDED
+================================================================================
+
+Three detailed documents have been created:
+
+1. PERFORMANCE_ANALYSIS.md (18 KB)
+   - Comprehensive technical analysis
+   - Detailed explanation of each opportunity
+   - Current architecture review
+   - Optimization descriptions with code patterns
+
+2. PERFORMANCE_QUICK_REFERENCE.md (5 KB)
+   - Quick lookup guide
+   - Implementation checklist
+   - Measurement tools
+   - Code review guidelines
+
+3. PERFORMANCE_IMPLEMENTATION_EXAMPLES.md (30 KB)
+   - Copy-paste-ready code examples
+   - All 9 optimizations with before/after
+   - Integration points
+   - Testing templates
+
+================================================================================
+RISK ASSESSMENT
+================================================================================
+
+Overall Risk: LOW ✓
+
+Risk by Implementation:
+  1. Parallel SHA-256:        Low  (isolated, thread-safe, proper cancellation)
+  2. Network Path Cache:      Very Low (simple dictionary, no concurrency risk)
+  3. Batch Icon Loading:      Low  (existing async pattern, proper cancellation)
+  4. Sort Key Memoization:    Low  (deterministic, testable sorting)
+  5. Adaptive Refresh:        Very Low (timer-based, graceful degradation)
+  6. Stream Pooling:          Low  (standard .NET pattern, proper cleanup)
+  7. Column Width Cache:      Very Low (read-heavy, invalidation on resize)
+  8. StringBuilder Reuse:     Very Low (ArrayPool is standard, exception-safe)
+  9. String Comparer Cache:   Very Low (trivial change, no side effects)
+
+Mitigation Strategies:
+  - Implement one at a time with full testing
+  - Use feature flags if needed for safe rollback
+  - Maintain comprehensive unit and integration tests
+  - Add performance regression tests to CI/CD
+
+================================================================================
+NEXT STEPS
+================================================================================
+
+1. Review this analysis and implementation examples
+2. Create a branch for Phase 1 implementation
+3. Implement parallel SHA-256 hashing
+4. Add network path caching
+5. Run comprehensive tests and benchmarks
+6. Merge and repeat for subsequent phases
+
+Estimated timeline: 4 weeks to implement all 9 optimizations
+Estimated improvement: 5-15% average, 40-60% on sync operations
+
+================================================================================
+CONCLUSION
+================================================================================
+
+MultiExplorer's codebase demonstrates excellent performance practices.
+The proposed optimizations target specific bottlenecks without changing
+architecture or introducing risk.
+
+Recommended action: Implement all 9 optimizations over the next 4 weeks
+following the provided roadmap and implementation examples.
+
+Expected outcome: Noticeably faster sync operations, better responsiveness
+on large folders, and lower memory/CPU consumption, particularly in
+multi-core and network scenarios.
+
+================================================================================
+Analysis completed by: Performance Review
+Report date: October 16, 2026
+Document location: C:\Projects\MultiExplorer\PERFORMANCE_*.md
+================================================================================

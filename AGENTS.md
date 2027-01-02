@@ -2,6 +2,8 @@
 
 - Always run PowerShell commands without loading PowerShell profiles. Set the shell tool's `login`
   option to `false`; when launching `powershell.exe` or `pwsh.exe` explicitly, pass `-NoProfile`.
+- Prefer PowerShell 7.x (`pwsh.exe`) over Windows PowerShell 5.1 (`powershell.exe`) for every
+  command and script, including `Build-Installer.ps1`. Use 5.1 only when a tool requires it.
 - Always disable .NET CLI telemetry. Set `DOTNET_CLI_TELEMETRY_OPTOUT=1` in the command environment
   before every `dotnet` invocation.
 - Use local, uniquely named folders under the system temporary directory for test data, diagnostics
@@ -11,12 +13,14 @@
 - Always provide the full absolute path for every output artifact delivered to the user, as plain
   text on its own line. The full path must be visible in the response; never hide it behind a
   Markdown link or filename-only label. Apply this in every new session for this workspace.
+  For a Debug build, the artifact to deliver is the runnable `MultiExplorer.exe`, never
+  `MultiExplorer.dll` (the path shown in the build output).
 - After implementing a bug fix or feature request, build and provide the Debug version first so the
   user can test it. When the user asks only for a new MSI, build the Release installer without
   creating a Debug build. Do not build an installer package unless the user explicitly requests one
   after testing.
 - Always use the project's standard Debug output under
-  `C:\Projects\MultiExplorer\bin\Debug\net8.0-windows10.0.18362.0\`. Do not override
+  `C:\Projects\MultiExplorer\bin\Debug\net10.0-windows10.0.18362.0\`. Do not override
   `BaseOutputPath` or `OutputPath` or create named Debug folders. If the running application locks
   the standard output, ask the user to close it instead of building elsewhere.
 - The application uses a self-signed MultiExplorer code-signing certificate. Reuse the existing

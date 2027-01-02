@@ -26,7 +26,7 @@ public sealed class FluentPolishRenderingTests
     [InlineData(true, 1.5F)]
     [InlineData(true, 2F)]
     [InlineData(true, 2.5F)]
-    public Task PaneFocus_MovesTheTabAndAddressAccentsAtEveryScale(bool dark, float scale) =>
+    public Task PaneFocus_LeavesTabsAndAddressWithoutAccentsAtEveryScale(bool dark, float scale) =>
         PanelInitialLoadingTests.RunOnStaAsync(owner =>
         {
             ApplicationTheme previous = ThemeManager.Current;
@@ -54,12 +54,13 @@ public sealed class FluentPolishRenderingTests
                 {
                     var hits = Field<List<(Rectangle Tab, Rectangle Close)>>(tabs, "_hits");
                     Rectangle selected = hits[0].Tab;
-                    Assert.Equal(ThemeManager.ActivePaneIndicator.ToArgb(),
+                    // The pane outline replaces the old active-tab underline.
+                    Assert.NotEqual(ThemeManager.ActivePaneIndicator.ToArgb(),
                         active.GetPixel(selected.Left + selected.Width / 2, selected.Bottom - 1).ToArgb());
                     Assert.True(TextRenderer.MeasureText("Projects", tabs.Font).Width < selected.Width);
                 }
                 using (Bitmap active = Capture(path))
-                    Assert.Equal(ThemeManager.ActivePaneIndicator.ToArgb(),
+                    Assert.NotEqual(ThemeManager.ActivePaneIndicator.ToArgb(),
                         active.GetPixel(active.Width / 2, active.Height - 2).ToArgb());
 
                 pane.SetFocusIndicator(false);

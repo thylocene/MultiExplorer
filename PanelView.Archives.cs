@@ -1,5 +1,3 @@
-using System.ComponentModel;
-
 namespace MultiExplorer;
 
 public sealed partial class PanelView
@@ -11,8 +9,7 @@ public sealed partial class PanelView
         && _archives.TryGetValue(host, out ArchiveSession? session) ? session.View : null;
     internal bool IsBrowsingArchive => ActiveArchive is not null;
     internal event EventHandler<ArchiveDropEventArgs>? ArchiveDropRequested;
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Func<IProgress<ArchiveDropUpdate>>? ArchiveExtractionObserverFactory { get; set; }
 
     private void OnArchiveDropRequested(object? sender, ArchiveDropEventArgs e)

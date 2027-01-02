@@ -34,7 +34,7 @@
          Release includes the .NET runtime beside them so installation does not
          require a machine-wide .NET runtime.
          Run: dotnet publish -c Release
-         Output: bin\Release\net8.0-windows10.0.18362.0\win-x64\publish\ -->
+         Output: bin\Release\net10.0-windows10.0.18362.0\win-x64\publish\ -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <AppendRuntimeIdentifierToOutputPath Condition="'$(Configuration)' == 'Debug'">false</AppendRuntimeIdentifierToOutputPath>
     <SelfContained Condition="'$(Configuration)' == 'Release'">true</SelfContained>
@@ -127,6 +127,10 @@
     <PackageReference Include="SharpCompress" Version="0.50.5" />
     <PackageReference Include="Vortice.Direct2D1" Version="3.8.3" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <!-- SharpGen.Runtime (a transitive Vortice dependency) declares System.Text.Json 9.x.
+         On .NET 10 the runtime's own, newer System.Text.Json, System.Text.Encodings.Web
+         and System.IO.Pipelines take precedence, so NuGet prunes those packages and
+         the operation host sharing the install folder loads the framework copies. -->
   </ItemGroup>
 
   <Target Name="CopyOperationHostForBuild" AfterTargets="Build">

@@ -57,7 +57,6 @@ internal sealed partial class OperationExitDialog
         btnStayOpen.Text = "Stay open";
         btnCancelAndExit.Name = "btnCancelAndExit";
         btnCancelAndExit.Text = "Cancel then exit";
-        btnCancelAndExit.UseDangerBackground = true;
         btnWait.Name = "btnWait";
         btnWait.Text = "Wait then exit";
         btnContinue.Name = "btnContinue";

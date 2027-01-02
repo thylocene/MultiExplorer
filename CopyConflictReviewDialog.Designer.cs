@@ -142,8 +142,7 @@ internal sealed partial class CopyConflictReviewDialog
         };
         var btnContinue = new RoundedButton
         {
-            Text = "Continue", DialogResult = DialogResult.OK, UseDangerBackground = true,
-            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Text = "Continue", DialogResult = DialogResult.OK, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             MinimumSize = new Size(112, 38), Padding = new Padding(12, 6, 12, 6),
             Margin = new Padding(8, 0, 0, 0), BackColor = ThemeManager.Surface, ForeColor = ThemeManager.Text,
         };

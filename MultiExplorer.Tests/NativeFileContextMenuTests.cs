@@ -64,30 +64,35 @@ public sealed class NativeFileContextMenuTests
                     {
                         await thread.InvokeAsync(() =>
                         {
-                            Assert.False(FilterContextMenu(host, viewWindow, point));
+                            // All clicks on the file list area are handled by the
+                            // app's context menu (Picture Mode, icons, checkmarks).
+                            Assert.True(FilterContextMenu(host, viewWindow, point));
                             var client = new NativeMethods.POINT(point.X, point.Y);
                             Assert.True(NativeMethods.ScreenToClient(viewWindow, ref client));
                             var mouseUp = Message.Create(viewWindow, 0x0205, IntPtr.Zero,
                                 Pack(new Point(client.x, client.y)));
-                            Assert.False(host.PreFilterMessage(ref mouseUp));
+                            Assert.True(host.PreFilterMessage(ref mouseUp));
                         });
                     }
-                    Assert.Empty(requests);
+                    // Each non-item click raises one event with an empty path list.
+                    await UntilAsync(() => requests.Count == 3);
+                    Assert.Equal(3, requests.Count);
+                    Assert.All(requests, r => Assert.Empty(r.Paths));
 
                     await thread.InvokeAsync(() => Assert.True(FilterContextMenu(host, viewWindow, row)));
-                    await UntilAsync(() => requests.Count == 1);
-                    Assert.Equal([firstPath], requests[0].Paths);
+                    await UntilAsync(() => requests.Count == 4);
+                    Assert.Equal([firstPath], requests[3].Paths);
 
                     host.SelectNone();
                     await UntilAsync(() => host.GetSelectedFileSystemPathsSnapshot().Count == 0);
                     host.InvertSelection();
                     await UntilAsync(() => host.GetSelectedFileSystemPathsSnapshot().Count == 2);
                     await thread.InvokeAsync(() => Assert.True(FilterContextMenu(host, viewWindow, row)));
-                    await UntilAsync(() => requests.Count == 2);
-                    Assert.Equal(2, requests[1].Paths.Count);
+                    await UntilAsync(() => requests.Count == 5);
+                    Assert.Equal(2, requests[4].Paths.Count);
                     await thread.InvokeAsync(() => Assert.True(FilterContextMenu(host, viewWindow, null)));
-                    await UntilAsync(() => requests.Count == 3);
-                    Assert.Equal(2, requests[2].Paths.Count);
+                    await UntilAsync(() => requests.Count == 6);
+                    Assert.Equal(2, requests[5].Paths.Count);
 
                     host.SelectItemPath(firstPath);
                     await UntilAsync(() => host.GetSelectedFileSystemPathsSnapshot().Count == 1);
@@ -96,11 +101,12 @@ public sealed class NativeFileContextMenuTests
                     Assert.Equal(firstPath, host.GetSelectedItemPath()); // Focus remains without selection.
                     await thread.InvokeAsync(() =>
                     {
-                        Assert.False(FilterContextMenu(host, viewWindow, background));
-                        Assert.False(FilterContextMenu(host, viewWindow, row));
-                        Assert.False(FilterContextMenu(host, viewWindow, null));
+                        Assert.True(FilterContextMenu(host, viewWindow, background));
+                        Assert.True(FilterContextMenu(host, viewWindow, row));
+                        Assert.True(FilterContextMenu(host, viewWindow, null));
                     });
-                    Assert.Equal(3, requests.Count);
+                    await UntilAsync(() => requests.Count == 9);
+                    Assert.Equal(9, requests.Count);
                 }
             });
         }

@@ -3,8 +3,6 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
-using System.Drawing.Imaging;
-using System.Runtime.InteropServices;
 using MultiExplorer.ViewerHost;
 
 namespace MultiExplorer;
@@ -54,14 +52,14 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
     private readonly PreviewLinkServer _links;
     private readonly List<(string Path, string Fragment)> _history = [];
     private int _historyIndex = -1;
+    private string[] _folderFiles = [];
+    private int _folderFileIndex = -1;
     private string _fragment = string.Empty;
     private bool _navigationPending;
     private CancellationTokenSource? _previewLoad;
     private int _resizeVersion;
     private bool _resizeQueued;
     private string? _rendererLog;
-    private string? _nextFilePath;
-    private string? _previousFilePath;
 
     internal ViewerHostMessage? CurrentPreview { get; private set; }
     internal string[] AvailablePlugins { get; private set; } = [];
@@ -120,12 +118,10 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
                 return;
             }
             BuiltInFileViewerForm window = EnsureWindow(owner);
+            window.SetNavigationState(false, false);
             CurrentPreview = null;
             _activeOpenRequest = 0;
             window.SetFile(path);
-            ( _previousFilePath, _nextFilePath) = await FindAdjacentSameTypeAsync(path, loading.Token);
-            window.SetPreviousFileAvailable(_previousFilePath is not null);
-            window.SetNextFileAvailable(_nextFilePath is not null);
             _path = path;
             _fragment = fragment;
             string? text = await SmallTextPreview.TryReadAsync(path, loading.Token);
@@ -180,8 +176,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
                 _activeOpenRequest = 0;
                 _rendererBusy = false;
                 CurrentPreview = new() { Type = "Opened", Path = path,
-                    Renderer = window.HasImagePreview ? "MultiExplorer.ImagePreview" : "MultiExplorer.TextPreview",
-                    ImageZoomAvailable = window.HasImagePreview };
+                    Renderer = window.HasImagePreview ? "MultiExplorer.ImagePreview" : "MultiExplorer.TextPreview" };
                 AppLog.Debug(ex, nameof(BundledFileViewerSession), "Keeping the native preview after the renderer failed.");
             }
             if (resetHistory)
@@ -199,16 +194,11 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
                 _historyIndex = _history.Count - 1;
             }
             bool busy = _rendererBusy ?? CurrentPreview.IsBusy;
-            window.SetImageZoomAvailable(CurrentPreview.ImageZoomAvailable || CurrentPreview.Renderer == "MultiExplorer.ImagePreview",
-                CurrentPreview.ImageCopyAvailable, CurrentPreview.ImageInfoAvailable);
             if (CurrentPreview.Renderer is not ("MultiExplorer.TextPreview" or "MultiExplorer.ImagePreview"))
             {
                 if (!busy) window.ShowRenderedPreview();
             }
-            if (!busy && CurrentPreview.Renderer?.Contains("ImageViewer", StringComparison.OrdinalIgnoreCase) == true)
-                window.SetLoading(false, ImageDetails(path));
-            else
-                window.SetLoading(busy, busy ? "Loading preview." : "Esc closes this preview.");
+            window.SetLoading(busy, busy ? "Loading preview." : "Esc closes this preview.");
             if (!_offscreen) window.Activate();
         }
         catch (OperationCanceledException) when ((loading.IsCancellationRequested || _lifetime.IsCancellationRequested) && !cancellationToken.IsCancellationRequested)
@@ -243,6 +233,7 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
                 catch (Exception ex) { Debug.WriteLine($"Discarding an unused Office preview: {ex}"); }
             }
             _previewLoad = null;
+            UpdateNavigationState();
             if (commandsHeld) _commands.Release();
             _previews.Release();
         }
@@ -268,10 +259,8 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         var window = new BuiltInFileViewerForm(owner);
         window.FormClosed += ViewerClosed;
         window.ViewportChanged += ViewportChanged;
-        window.PreviousFileRequested += PreviousFileRequested;
-        window.NextFileRequested += NextFileRequested;
-        window.ZoomRequested += ZoomRequested;
-        window.ImageActionRequested += ImageActionRequested;
+        window.BackRequested += BackRequested;
+        window.ForwardRequested += ForwardRequested;
         if (_offscreen)
         {
             window.StartPosition = FormStartPosition.Manual;
@@ -283,74 +272,93 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         return window;
     }
 
-    private void ZoomRequested(object? sender, int percent)
+    private void UpdateNavigationState()
     {
-        _ = SendZoomAsync(percent);
-    }
-
-    private static string ImageDetails(string path)
-    {
-        try
+        // A file opened from the file list has no link history. Back and
+        // Forward then move through the neighbouring files in its folder;
+        // following a link inside a document switches them to link history.
+        if (_path is { } path && _history.Count <= 1)
         {
-            using var image = System.Drawing.Image.FromFile(path);
-            return $"{Path.GetFileName(path)} — {image.Width} x {image.Height}";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return Path.GetFileName(path);
-        }
-    }
-
-    private async Task SendZoomAsync(int percent)
-    {
-        if (_disposed || !_workerHealthy) return;
-        try
-        {
-            await WriteNotificationAsync(new() { Type = "Zoom", ZoomPercent = percent });
-        }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
-        {
-            AppLog.Debug(ex, nameof(BundledFileViewerSession), "Could not send the zoom update to the renderer.");
-        }
-    }
-
-    private void ImageActionRequested(object? sender, string action)
-    {
-        if (string.Equals(action, "copy", StringComparison.OrdinalIgnoreCase))
-        {
-            _ = CopyImageFileToClipboardAsync();
+            _ = UpdateFolderNavigationAsync(path);
             return;
         }
-        _ = SendImageActionAsync(action);
+        _folderFileIndex = -1;
+        _window?.SetNavigationState(_historyIndex > 0,
+            _historyIndex >= 0 && _historyIndex + 1 < _history.Count);
     }
 
-    private async Task CopyImageFileToClipboardAsync()
+    // Pictures step through the folder's other pictures; every other file
+    // steps through all of the folder's files, in Explorer's natural name order.
+    private static readonly HashSet<string> PictureExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        if (string.IsNullOrWhiteSpace(_path) || !File.Exists(_path))
-        {
-            _window?.SetStatus("The image could not be copied.");
-            return;
-        }
-        var sharing = new FileSharingService();
-        bool copied = await sharing.CopyFilesAsync([_path], _lifetime.Token);
-        _window?.SetStatus(copied
-            ? "Image copied to clipboard."
-            : "The image could not be copied.");
-    }
+        ".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".gif", ".tif", ".tiff",
+        ".webp", ".heic", ".heif", ".ico",
+    };
 
-    private async Task SendImageActionAsync(string action)
+    internal static bool IsPicture(string path) => PictureExtensions.Contains(Path.GetExtension(path));
+
+    private bool IsFolderNavigation => _folderFileIndex >= 0 && _history.Count <= 1;
+
+    private async Task UpdateFolderNavigationAsync(string path)
     {
-        if (_disposed || !_workerHealthy) return;
+        string? folder = Path.GetDirectoryName(path);
+        if (folder is null) return;
         try
         {
-            await WriteNotificationAsync(new() { Type = "ImageAction", ImageAction = action });
+            // List off the UI thread: the folder may be on a slow share.
+            bool picturesOnly = IsPicture(path);
+            string[] files = await Task.Run(() => ListFolderFiles(folder, picturesOnly), _lifetime.Token);
+            if (_disposed || !string.Equals(_path, path, StringComparison.OrdinalIgnoreCase)) return;
+            _folderFiles = files;
+            _folderFileIndex = Array.FindIndex(files,
+                candidate => string.Equals(candidate, path, StringComparison.OrdinalIgnoreCase));
+            _window?.SetNavigationState(_folderFileIndex > 0,
+                _folderFileIndex >= 0 && _folderFileIndex + 1 < files.Length);
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
         {
-            AppLog.Debug(ex, nameof(BundledFileViewerSession), "Could not send the image action.");
+            AppLog.Debug(nameof(UpdateFolderNavigationAsync), "The viewer closed while listing the folder.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Debug(ex, nameof(UpdateFolderNavigationAsync), $"Could not list the files in \"{folder}\".");
+            _folderFileIndex = -1;
+            _window?.SetNavigationState(false, false);
         }
     }
 
+    internal static string[] ListFolderFiles(string folder, bool picturesOnly)
+    {
+        var options = new EnumerationOptions
+        {
+            AttributesToSkip = FileAttributes.Hidden | FileAttributes.System,
+            IgnoreInaccessible = true,
+        };
+        string[] files = Directory.EnumerateFiles(folder, "*", options)
+            .Where(file => !picturesOnly || IsPicture(file))
+            .ToArray();
+        Array.Sort(files, static (left, right) =>
+            StrCmpLogicalW(Path.GetFileName(left), Path.GetFileName(right)));
+        return files;
+    }
+
+    [System.Runtime.InteropServices.DllImport("shlwapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int StrCmpLogicalW(string left, string right);
+
+    private async Task NavigateFolderAsync(int direction)
+    {
+        int index = _folderFileIndex + direction;
+        string[] files = _folderFiles;
+        if (_navigationPending || _disposed || index < 0 || index >= files.Length
+            || _window is not { IsDisposed: false } window) return;
+        _navigationPending = true;
+        try
+        {
+            await ShowAsync(window.Owner ?? (Control)window, files[index], string.Empty,
+                resetHistory: true, historyIndex: null, _lifetime.Token);
+        }
+        finally { _navigationPending = false; }
+    }
     private void LinkRequested(string target)
     {
         BuiltInFileViewerForm? window = _window;
@@ -366,53 +374,29 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         }));
     }
 
-    private async void PreviousFileRequested(object? sender, EventArgs e)
+    private async void BackRequested(object? sender, EventArgs e)
     {
-        try
-        {
-            if (_previousFilePath is { } previous) await NavigateAsync(previous, string.Empty, historyIndex: null);
-        }
+        try { await GoBackAsync(); }
         catch (Exception ex) { ReportNavigationFailure(ex); }
     }
 
-    private async void NextFileRequested(object? sender, EventArgs e)
+    private async void ForwardRequested(object? sender, EventArgs e)
     {
-        try
-        {
-            if (_nextFilePath is { } next) await NavigateAsync(next, string.Empty, historyIndex: null);
-        }
+        try { await GoForwardAsync(); }
         catch (Exception ex) { ReportNavigationFailure(ex); }
     }
 
-    private static Task<(string? Previous, string? Next)> FindAdjacentSameTypeAsync(string path, CancellationToken cancellationToken)
-        => Task.Run(() =>
-        {
-            string? directory = Path.GetDirectoryName(path);
-            string extension = Path.GetExtension(path);
-            if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(extension)) return ((string?)null, null);
-            try
-            {
-                string[] matches = Directory.EnumerateFiles(directory)
-                    .Where(candidate => string.Equals(Path.GetExtension(candidate), extension, StringComparison.OrdinalIgnoreCase))
-                    .OrderBy(candidate => Path.GetFileName(candidate), StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-                int current = Array.FindIndex(matches, candidate => string.Equals(candidate, path, StringComparison.OrdinalIgnoreCase));
-                cancellationToken.ThrowIfCancellationRequested();
-                AppLog.Debug(nameof(FindAdjacentSameTypeAsync),
-                    $"Extension '{extension}' sibling scan found {matches.Length} matching files; current index={current}.");
-                return (current > 0 ? matches[current - 1] : null,
-                    current >= 0 && current + 1 < matches.Length ? matches[current + 1] : null);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                AppLog.Debug(ex, nameof(FindAdjacentSameTypeAsync),
-                    $"Could not enumerate same-extension files for extension '{extension}'.");
-                return ((string?)null, null);
-            }
-        }, cancellationToken);
+    internal async Task GoBackAsync()
+    {
+        if (IsFolderNavigation) await NavigateFolderAsync(-1);
+        else await NavigateHistoryAsync(-1);
+    }
 
-    internal async Task GoBackAsync() => await NavigateHistoryAsync(-1);
-    internal async Task GoForwardAsync() => await NavigateHistoryAsync(1);
+    internal async Task GoForwardAsync()
+    {
+        if (IsFolderNavigation) await NavigateFolderAsync(1);
+        else await NavigateHistoryAsync(1);
+    }
 
     private async Task NavigateHistoryAsync(int direction)
     {
@@ -446,7 +430,10 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         ObjectDisposedException.ThrowIf(_disposed, this);
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         await _commands.WaitAsync(preparation.Token);
-        try { await Task.WhenAll(EnsureWorkerAsync(preparation.Token), FirstPdfPagePreview.PrepareAsync(preparation.Token)); }
+        // Do not warm the Windows PDF renderer here: loading Windows.Data.Pdf
+        // creates a static Direct3D device whose teardown crashes at process
+        // exit. It loads on demand when a PDF is first previewed.
+        try { await EnsureWorkerAsync(preparation.Token); }
         finally { _commands.Release(); }
     }
 
@@ -504,7 +491,8 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         {
             window.FormClosed -= ViewerClosed;
             window.ViewportChanged -= ViewportChanged;
-            window.PreviousFileRequested -= PreviousFileRequested;
+            window.BackRequested -= BackRequested;
+            window.ForwardRequested -= ForwardRequested;
             window.Close();
             window.Dispose();
         }
@@ -694,21 +682,11 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
                     {
                         _rendererBusy = message.IsBusy;
                         bool busy = message.IsBusy;
-                        _window?.SetImageZoomAvailability(message.ImageZoomAvailable);
                         if (!busy && CurrentPreview?.Renderer is not ("MultiExplorer.TextPreview" or "MultiExplorer.ImagePreview"))
                             _window?.ShowRenderedPreview();
                         _window?.SetLoading(busy, busy ? "Loading preview."
                             : string.IsNullOrWhiteSpace(message.DocumentText) ? "Esc closes this preview." : message.DocumentText);
                     }
-                }
-                else if (message.Type == "ZoomChanged")
-                {
-                    if (ReferenceEquals(_pipe, pipe)) _window?.DisplayZoomPercent(message.ZoomPercent);
-                }
-                else if (message.Type == "ImageInfo")
-                {
-                    if (ReferenceEquals(_pipe, pipe) && !string.IsNullOrWhiteSpace(message.ImageInfo))
-                        _window?.ShowImageInfo(message.ImageInfo);
                 }
                 else if (message.Type == "Error")
                 {
@@ -823,6 +801,8 @@ internal sealed class BundledFileViewerSession : IBuiltInFileViewer
         CloseWindow();
         _history.Clear();
         _historyIndex = -1;
+        _folderFiles = [];
+        _folderFileIndex = -1;
         _fragment = string.Empty;
         await DisposeOfficePreviewAsync();
         await _markdown.SetActivePreviewAsync(null);

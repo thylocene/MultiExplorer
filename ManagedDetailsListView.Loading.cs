@@ -66,6 +66,8 @@ internal sealed partial class ManagedDetailsListView
         bool extensions, IReadOnlyList<ColumnDefinition> columns, CancellationToken cancellationToken)
     {
         if (Disposing || !_navigationPresentation.CanAccept(snapshot.Path, cancellationToken)) return false;
+        // Cached rows carry no calculated folder sizes; load them normally.
+        if (_calculatedFolderSizes.Count > 0) return false;
         _retainedFolderSizes[snapshot.Path] = snapshot.Items.Count;
         TrimRetainedWatches();
         PreparedDirectoryRows? cached;

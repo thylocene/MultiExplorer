@@ -19,23 +19,12 @@ internal sealed partial class BuiltInFileViewerForm
     private Font? loadingFont;
     private UserControl pnlPreview = null!;
     private RichTextBox rtbTextPreview = null!;
-    private ImageZoomView picImagePreview = null!;
-    private TableLayoutPanel tlpPreviousFile = null!;
-    private TableLayoutPanel tlpNextFile = null!;
-    private RoundedButton btnPreviousFile = null!;
-    private RoundedButton btnNextFile = null!;
-    private System.Windows.Forms.Timer tmrNavigationHover = null!;
-    private RoundedButton btnZoomOut = null!;
-    private RoundedButton btnZoomIn = null!;
-    private ZoomTrackBar trkZoom = null!;
-    private RoundedButton btnZoomLevel = null!;
-    private ContextMenuStrip cmsZoomLevel = null!;
-    private RoundedButton btnImageCopy = null!;
-    private RoundedButton btnImageInfo = null!;
-    private ThemedToolTip tipImageInfo = null!;
+    private PictureBox picImagePreview = null!;
     private Font? textPreviewFont;
     private RoundedButton btnOpen = null!;
     private RoundedButton btnClose = null!;
+    private RoundedButton btnBack = null!;
+    private RoundedButton btnForward = null!;
 
     private void InitializeComponent()
     {
@@ -54,43 +43,12 @@ internal sealed partial class BuiltInFileViewerForm
         loadingFont = new Font("Segoe UI", 11F, FontStyle.Regular, GraphicsUnit.Point);
         pnlPreview = new UserControl();
         rtbTextPreview = new RichTextBox();
-        picImagePreview = new ImageZoomView();
-        tlpPreviousFile = new TableLayoutPanel();
-        tlpNextFile = new TableLayoutPanel();
-        btnPreviousFile = new RoundedButton
-        {
-            Borderless = true,
-            UseSurfaceBackground = true,
-            UseMetadataPanelBackground = true,
-            CornerRadius = 9f,
-            BackColor = Color.Transparent
-        };
-        btnNextFile = new RoundedButton
-        {
-            Borderless = true,
-            UseSurfaceBackground = true,
-            UseMetadataPanelBackground = true,
-            CornerRadius = 9f,
-            BackColor = Color.Transparent
-        };
-        tmrNavigationHover = new System.Windows.Forms.Timer(components);
+        picImagePreview = new PictureBox();
         textPreviewFont = new Font("Consolas", 10.5F, FontStyle.Regular, GraphicsUnit.Point);
         btnOpen = new RoundedButton();
         btnClose = new RoundedButton();
-        btnZoomOut = new RoundedButton();
-        btnZoomIn = new RoundedButton();
-        trkZoom = new ZoomTrackBar();
-        btnZoomLevel = new RoundedButton();
-        cmsZoomLevel = new ContextMenuStrip(components);
-        btnImageCopy = new RoundedButton();
-        btnImageInfo = new RoundedButton();
-        tipImageInfo = new ThemedToolTip(components)
-        {
-            InitialDelay = 0,
-            AutoPopDelay = 20000,
-            ShowAlways = true,
-            ToolTipIcon = ToolTipIcon.None
-        };
+        btnBack = new RoundedButton();
+        btnForward = new RoundedButton();
         SuspendLayout();
         tlpViewer.SuspendLayout();
         tlpHeader.SuspendLayout();
@@ -130,7 +88,6 @@ internal sealed partial class BuiltInFileViewerForm
         lblFileName.AutoEllipsis = true;
         lblFileName.TextAlign = ContentAlignment.MiddleLeft;
         lblFileName.Margin = new Padding(0, 0, 10, 0);
-        lblFileName.Visible = false;
         btnOpen.Name = "btnOpen";
         btnOpen.Text = "Open";
         btnOpen.AutoSize = true;
@@ -167,49 +124,14 @@ internal sealed partial class BuiltInFileViewerForm
         rtbTextPreview.Margin = Padding.Empty;
         picImagePreview.Name = "picImagePreview";
         picImagePreview.Dock = DockStyle.Fill;
+        picImagePreview.SizeMode = PictureBoxSizeMode.Zoom;
         picImagePreview.Visible = false;
         picImagePreview.TabStop = false;
         picImagePreview.Margin = Padding.Empty;
         picImagePreview.AccessibleName = "Image preview";
-        btnPreviousFile.Name = "btnPreviousFile";
-        btnPreviousFile.Text = "◀";
-        btnPreviousFile.AccessibleName = "Previous file of this type";
-        btnPreviousFile.Size = new Size(48, 54);
-        btnPreviousFile.Anchor = AnchorStyles.None;
-        btnPreviousFile.Click += new EventHandler(btnPreviousFile_Click);
-        btnNextFile.Name = "btnNextFile";
-        btnNextFile.Text = "▶";
-        btnNextFile.AccessibleName = "Next file of this type";
-        btnNextFile.Size = new Size(48, 54);
-        btnNextFile.Anchor = AnchorStyles.None;
-        btnNextFile.Click += new EventHandler(btnNextFile_Click);
-        tmrNavigationHover.Interval = 40;
-        tmrNavigationHover.Enabled = false;
-        tmrNavigationHover.Tick += new EventHandler(tmrNavigationHover_Tick);
-        tlpPreviousFile.Name = "tlpPreviousFile";
-        tlpPreviousFile.Dock = DockStyle.None;
-        tlpPreviousFile.Size = new Size(48, 54);
-        tlpPreviousFile.BackColor = Color.Transparent;
-        tlpPreviousFile.ColumnCount = 1;
-        tlpPreviousFile.RowCount = 3;
-        tlpPreviousFile.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        tlpPreviousFile.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        tlpPreviousFile.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        tlpPreviousFile.Visible = false;
-        tlpNextFile.Name = "tlpNextFile";
-        tlpNextFile.Dock = DockStyle.None;
-        tlpNextFile.Size = new Size(48, 54);
-        tlpNextFile.BackColor = Color.Transparent;
-        tlpNextFile.ColumnCount = 1;
-        tlpNextFile.RowCount = 3;
-        tlpNextFile.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        tlpNextFile.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        tlpNextFile.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        tlpNextFile.Visible = false;
         pnlPreviewContainer.Name = "pnlPreviewContainer";
         pnlPreviewContainer.Dock = DockStyle.Fill;
         pnlPreviewContainer.Margin = Padding.Empty;
-        pnlPreviewContainer.Resize += new EventHandler(pnlPreviewContainer_Resize);
         tlpLoading.Name = "tlpLoading";
         tlpLoading.Dock = DockStyle.Fill;
         tlpLoading.Margin = Padding.Empty;
@@ -253,81 +175,45 @@ internal sealed partial class BuiltInFileViewerForm
         tlpNavigation.Name = "tlpNavigation";
         tlpNavigation.Dock = DockStyle.Fill;
         tlpNavigation.AutoSize = true;
-        tlpNavigation.Padding = new Padding(8, 2, 8, 2);
+        tlpNavigation.Padding = new Padding(10, 6, 10, 6);
         tlpNavigation.Margin = Padding.Empty;
-        tlpNavigation.ColumnCount = 7;
+        tlpNavigation.ColumnCount = 3;
+        tlpNavigation.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        tlpNavigation.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         tlpNavigation.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (int i = 0; i < 6; i++) tlpNavigation.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         tlpNavigation.RowCount = 1;
         tlpNavigation.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        cmsZoomLevel.Name = "cmsZoomLevel";
-        cmsZoomLevel.ShowImageMargin = false;
-        BuildZoomLevelMenu();
-        btnZoomLevel.Name = "btnZoomLevel";
-        btnZoomLevel.Text = "100% \u25BE";
-        btnZoomLevel.AccessibleName = "Zoom level";
-        btnZoomLevel.AutoSize = true;
-        btnZoomLevel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        btnZoomLevel.MinimumSize = new Size(74, 24);
-        btnZoomLevel.Margin = new Padding(0, 0, 4, 0);
-        btnZoomLevel.Padding = new Padding(8, 1, 8, 1);
-        btnZoomLevel.TextAlign = ContentAlignment.MiddleCenter;
-        btnZoomLevel.Click += new EventHandler(btnZoomLevel_Click);
-        btnZoomOut.Name = "btnZoomOut";
-        btnZoomOut.Glyph = StatusGlyph.ZoomOut;
-        btnZoomOut.AccessibleName = "Zoom out";
-        btnZoomOut.Size = new Size(32, 26);
-        btnZoomOut.Margin = new Padding(0, 0, 2, 0);
-        btnZoomOut.Click += new EventHandler(btnZoomOut_Click);
-        btnZoomIn.Name = "btnZoomIn";
-        btnZoomIn.Glyph = StatusGlyph.ZoomIn;
-        btnZoomIn.AccessibleName = "Zoom in";
-        btnZoomIn.Size = new Size(32, 26);
-        btnZoomIn.Margin = new Padding(2, 0, 0, 0);
-        btnZoomIn.Click += new EventHandler(btnZoomIn_Click);
-        trkZoom.Name = "trkZoom";
-        trkZoom.AccessibleName = "Zoom";
-        trkZoom.Minimum = 10;
-        trkZoom.Maximum = 800;
-        trkZoom.Value = 100;
-        trkZoom.AutoSize = false;
-        trkZoom.Size = new Size(140, 26);
-        trkZoom.Margin = Padding.Empty;
-        trkZoom.ValueChanged += new EventHandler(trkZoom_ValueChanged);
-        btnImageCopy.Name = "btnImageCopy";
-        btnImageCopy.Glyph = StatusGlyph.Copy;
-        btnImageCopy.AccessibleName = "Copy image";
-        tipImageInfo.SetToolTip(btnImageCopy, "Copy image");
-        btnImageCopy.Size = new Size(26, 26);
-        btnImageCopy.Margin = new Padding(2, 0, 0, 0);
-        btnImageCopy.Visible = false;
-        btnImageCopy.Click += new EventHandler(btnImageCopy_Click);
-        btnImageInfo.Name = "btnImageInfo";
-        btnImageInfo.Glyph = StatusGlyph.Info;
-        btnImageInfo.AccessibleName = "Image information";
-        tipImageInfo.SetToolTip(btnImageInfo, "Show image information");
-        btnImageInfo.Size = new Size(26, 26);
-        btnImageInfo.Margin = new Padding(2, 0, 0, 0);
-        btnImageInfo.Visible = false;
-        btnImageInfo.Click += new EventHandler(btnImageInfo_Click);
-        tlpNavigation.Controls.Add(lblStatus, 0, 0);
-        tlpNavigation.Controls.Add(btnZoomLevel, 1, 0);
-        tlpNavigation.Controls.Add(btnZoomOut, 2, 0);
-        tlpNavigation.Controls.Add(trkZoom, 3, 0);
-        tlpNavigation.Controls.Add(btnZoomIn, 4, 0);
-        tlpNavigation.Controls.Add(btnImageCopy, 5, 0);
-        tlpNavigation.Controls.Add(btnImageInfo, 6, 0);
+        btnBack.Name = "btnBack";
+        btnBack.Text = "Back";
+        btnBack.Enabled = false;
+        btnBack.AutoSize = true;
+        btnBack.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        btnBack.MinimumSize = new Size(74, 32);
+        btnBack.Padding = new Padding(12, 3, 12, 3);
+        btnBack.Margin = new Padding(0, 0, 8, 0);
+        btnBack.Click += new EventHandler(btnBack_Click);
+        btnForward.Name = "btnForward";
+        btnForward.Text = "Forward";
+        btnForward.Enabled = false;
+        btnForward.AutoSize = true;
+        btnForward.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        btnForward.MinimumSize = new Size(86, 32);
+        btnForward.Padding = new Padding(12, 3, 12, 3);
+        btnForward.Margin = new Padding(0, 0, 8, 0);
+        btnForward.Click += new EventHandler(btnForward_Click);
+        tlpNavigation.Controls.Add(btnBack, 0, 0);
+        tlpNavigation.Controls.Add(btnForward, 1, 0);
+        tlpNavigation.Controls.Add(lblStatus, 2, 0);
         tlpLoadingContent.Controls.Add(spnLoading, 0, 0);
         tlpLoadingContent.Controls.Add(lblLoading, 0, 1);
         tlpLoading.Controls.Add(tlpLoadingContent, 1, 1);
         pnlPreviewContainer.Controls.Add(pnlPreview);
         pnlPreviewContainer.Controls.Add(rtbTextPreview);
         pnlPreviewContainer.Controls.Add(picImagePreview);
-        pnlPreviewContainer.Controls.Add(btnPreviousFile);
-        pnlPreviewContainer.Controls.Add(btnNextFile);
         pnlPreviewContainer.Controls.Add(tlpLoading);
         tlpLoading.BringToFront();
         tlpHeader.Controls.Add(lblViewer, 0, 0);
+        tlpHeader.Controls.Add(lblFileName, 1, 0);
         tlpHeader.Controls.Add(btnOpen, 2, 0);
         tlpHeader.Controls.Add(btnClose, 3, 0);
         tlpViewer.Controls.Add(tlpHeader, 0, 0);

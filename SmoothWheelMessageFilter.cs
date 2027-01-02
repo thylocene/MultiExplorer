@@ -6,14 +6,6 @@ namespace MultiExplorer;
 /// <summary>One wheel policy per UI pump. Native controls retain their ranges and scrollbars.</summary>
 internal sealed class SmoothWheelMessageFilter : IMessageFilter, IDisposable
 {
-    internal sealed class PictureSizeWheelEventArgs(int delta) : EventArgs
-    {
-        internal int Delta { get; } = delta;
-        internal bool Handled { get; set; }
-    }
-
-    internal static event EventHandler<PictureSizeWheelEventArgs>? PictureSizeWheelRequested;
-
     private readonly Dictionary<(nint Window, bool Horizontal), SmoothScrollAnimation> _animations = [];
     private readonly Dictionary<Control, EventHandler> _owners = [];
     private readonly bool _registered;
@@ -46,15 +38,11 @@ internal sealed class SmoothWheelMessageFilter : IMessageFilter, IDisposable
             for (Control? target = control; target is not null; target = target.Parent)
                 (target as ISmoothWheelTarget)?.CancelSmoothWheel();
         }
-        if (message.Msg is not (0x020A or 0x020E)
+        if (message.Msg is not (0x020A or 0x020E) || !_motionEnabled()
             || (Control.ModifierKeys & (Keys.Control | Keys.Alt)) != 0
             || (message.WParam.ToInt64() & 0x0008 /* MK_CONTROL: keep zoom gestures */) != 0) return false;
         int delta = unchecked((short)(message.WParam.ToInt64() >> 16));
         if (delta == 0 || SystemInformation.MouseWheelScrollLines == 0) return false;
-        var pictureArgs = new PictureSizeWheelEventArgs(delta);
-        PictureSizeWheelRequested?.Invoke(this, pictureArgs);
-        if (pictureArgs.Handled) return true;
-        if (!_motionEnabled()) return false;
         bool horizontal = message.Msg == 0x020E || Control.ModifierKeys == Keys.Shift;
         double direction = message.Msg == 0x020E ? delta / 120d : -delta / 120d;
         for (Control? target = control; target is not null; target = target.Parent)

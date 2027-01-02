@@ -1,0 +1,43 @@
+MULTIEXPLORER 2.0.26 SIGNED INSTALLER READY
+Build date: 22 December 2026
+Installer:
+C:\Projects\MultiExplorer\MultiExplorer.Installer\bin\Release\en-US\MultiExplorer-Setup-2.0.26.msi
+Matching Office sources:
+C:\Projects\MultiExplorer\MultiExplorer.Installer\bin\Release\en-US\MultiExplorer-Office-Sources-2.0.26.zip
+Includes the network location fixes: a share opened right after another folder
+no longer stays on Checking, a theme change made while a share was unavailable
+applies when a local folder is opened, a share view is not rebuilt twice for one
+theme change, and a failed check during a navigation-pane toggle restores the
+pane. The file list's scrollbar corner uses the shared theme colour. Release
+notes and the shared version are updated.
+Verification:
+- Fresh self-contained Release publish; zero build warnings and errors.
+- Framework files match the pinned 8.0.31 runtime packs.
+- All 7302 published application files match the MSI payload.
+- All 12 Office-source companion entries match their source files; the companion
+  archive is byte-identical to the previously verified 2.0.25 companion.
+- Product metadata reads 2.0.26 with the unchanged upgrade family
+  {C1965219-E757-47A2-AA69-F84F693B94DC}.
+- Published release notes begin with 2.0.26.
+- All 19 installer-launch and 15 installer-progress checks passed.
+- Package identity check passed.
+- Existing MultiExplorer self-signed certificate reused; its trust configuration
+  and reported signature state match the previous release.
+- Debug verification of the change: 3 new network navigation state tests and the
+  6 navigation, rename and network loading tests affected during development
+  passed. 7 further failures in the wider run also fail on the previous build.
+- Distribution retains one versioned MSI and its matching Office-source archive.
+- Superseded 2.0.24 and 2.0.25 artifacts and the unversioned alias were retained
+  under the local TEMP evidence folder.
+- No application installation, repair or removal was performed.
+Note:
+The standard Debug binaries contain the same change but were built before the
+version bump, so they report 2.0.25.
+Product code: {D6D2E600-BBB0-4641-9A4F-29B615441D58}
+Package code: {73737130-0ADB-4154-82AE-C1F5C3B1AB98}
+Binary file version: 9852.3069.2.0
+Signer thumbprint: 151CB8F9322FCBCEF4125636E8A7E88279A12D42
+Installer SHA-256: 6AECB72DC7102E2924E0451122EABC5A4B09C60E55B9A09FBBC49F680661071D
+Office sources SHA-256: D062CD532500EED2303F106800D8AF820EE8309AE7780FD356DDFC66017284F8
+Release evidence:
+C:\Users\piscda\AppData\Local\Temp\MultiExplorer.MSI.2.0.26.5c413e91fa014d89ba896717725ae18f

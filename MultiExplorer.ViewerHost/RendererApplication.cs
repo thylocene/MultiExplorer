@@ -1,12 +1,10 @@
 // GPL-3.0-or-later. Uses QuickLook plug-ins without starting the QuickLook application.
-using System.ComponentModel;
 using System.IO.Pipes;
 using System.Reflection;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -22,7 +20,6 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
     private readonly JavaScriptSerializer _json = new();
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
-    private bool _dark;
     private sealed class PluginEntry(Type type, int priority)
     {
         internal Type Type { get; } = type;
@@ -47,8 +44,6 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
     private EventInfo? _mediaOpenedEvent;
     private RoutedEventHandler? _mediaOpenedHandler;
     private int _mediaOpenedCount;
-    private Control? _imageZoomPanel;
-    private PropertyChangedEventHandler? _imageZoomHandler;
     private bool _offscreenMedia;
     private int _resizeNotifications;
 
@@ -251,15 +246,9 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
                     _resizeNotifications++;
                     break;
                 case "Theme":
-                    _dark = message.Dark;
                     await _appearance.ApplyThemeAsync(message.Dark, _lifetime.Token);
-                    if (_window?.Context.ViewerContent as Control is { } themedContent
-                        && IsImagePanel(themedContent))
-                        ThemeImageMetadata(themedContent, message.Dark);
                     break;
                 case "Inspect": await SendAsync(await DescribeAsync(message)); break;
-                case "Zoom": ApplyImageZoom(message.ZoomPercent); break;
-                case "ImageAction": ActivateImageAction(message.ImageAction); break;
                 case "ActivateLink": await ActivateLinkAsync(message); break;
                 case "Close": _closing = true; Shutdown(); break;
             }
@@ -275,7 +264,6 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
     {
         Program.Trace(log, "Opening preview: " + message.Path);
         if (string.IsNullOrWhiteSpace(message.Path)) throw new ArgumentException("A preview path is required.");
-        _dark = message.Dark;
         bool exists = await Task.Run(() => File.Exists(message.Path) || Directory.Exists(message.Path), _lifetime.Token);
         if (!exists) throw new FileNotFoundException("The selected file is no longer available.", message.Path);
         if (message.ParentHandle == 0) throw new ArgumentException("A MultiExplorer preview surface is required.");
@@ -306,18 +294,14 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
             {
                 if (!ReferenceEquals(_window, previewWindow)) return;
                 if (change.PropertyName == nameof(ContextObject.ViewerContent))
-                {
                     PrepareMediaPlayback(_window.Context.ViewerContent as Control);
-                    PrepareImageZoom(_window.Context.ViewerContent as Control);
-                }
                 if (change.PropertyName is nameof(ContextObject.Title) or nameof(ContextObject.IsBusy))
                 {
                     string title = _window.Context.Title;
                     if (_path is not null && _renderedPath is not null && _path != _renderedPath)
                         title = title.Replace(Path.GetFileName(_renderedPath), Path.GetFileName(_path));
                     _ = SendAsync(new() { Type = "Status", RequestId = _openRequest,
-                        Path = _path, DocumentText = title, IsBusy = _window.Context.IsBusy,
-                        ImageZoomAvailable = _imageZoomPanel is not null });
+                        Path = _path, DocumentText = title, IsBusy = _window.Context.IsBusy });
                 }
             };
             _window.Show();
@@ -373,10 +357,6 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
             Type = "Opened", RequestId = message.RequestId, Path = _path, SourcePath = _renderedPath,
             Renderer = _plugin?.GetType().FullName ?? "MultiExplorer.FileInformation",
             IsBusy = _window.Context.IsBusy,
-            ImageZoomAvailable = _imageZoomPanel is not null,
-            ImageCopyAvailable = IsImagePanel(_window.Context.ViewerContent as Control),
-            ImageInfoAvailable = IsImagePanel(_window.Context.ViewerContent as Control),
-            ImageBackgroundAvailable = IsImagePanel(_window.Context.ViewerContent as Control),
             WindowHandle = _window.NativeHandle.ToInt64(), ApplicationType = GetType().FullName,
         });
         Program.Trace(log, "Rendered inside MultiExplorer: " + message.Path);
@@ -490,156 +470,9 @@ internal sealed class RendererApplication(string pipeName, string log) : Applica
         await SendAsync(new() { Type = "LinkActivated", RequestId = message.RequestId });
     }
 
-    private void PrepareImageZoom(Control? content)
-    {
-        DetachImageZoom();
-        if (content?.GetType().FullName != "QuickLook.Plugin.ImageViewer.ImagePanel") return;
-        Type type = content.GetType();
-        type.GetProperty("MinZoomFactor")?.SetValue(content, 0.1d);
-        type.GetProperty("MaxZoomFactor")?.SetValue(content, 8d);
-        type.GetProperty("ShowZoomLevelInfo")?.SetValue(content, false);
-        HideImagePanelActions(content);
-        ThemeImageMetadata(content, _dark);
-        if (content is not INotifyPropertyChanged notifier) return;
-        PropertyChangedEventHandler handler = (_, change) =>
-        {
-            if (change.PropertyName != "ZoomFactor") return;
-            if (!ReferenceEquals(_window?.Context.ViewerContent, content)) return;
-            double factor = Convert.ToDouble(type.GetProperty("ZoomFactor")?.GetValue(content) ?? 1d);
-            _ = SendAsync(new() { Type = "ZoomChanged", RequestId = _openRequest,
-                ZoomPercent = ZoomPercentFromFactor(factor) });
-        };
-        _imageZoomPanel = content;
-        _imageZoomHandler = handler;
-        notifier.PropertyChanged += handler;
-        _ = Dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (!ReferenceEquals(_window?.Context.ViewerContent, content)) return;
-            double factor = Convert.ToDouble(type.GetProperty("ZoomFactor")?.GetValue(content) ?? 1d);
-            _ = SendAsync(new() { Type = "ZoomChanged", RequestId = _openRequest,
-                ZoomPercent = ZoomPercentFromFactor(factor) });
-        }));
-    }
-
-    private static bool IsImagePanel(Control? content) =>
-        content?.GetType().FullName == "QuickLook.Plugin.ImageViewer.ImagePanel";
-
-    private static void ThemeImageMetadata(Control content, bool dark)
-    {
-        if (!IsImagePanel(content)) return;
-        FieldInfo? textField = content.GetType().GetField("textMeta",
-            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-        if (textField?.GetValue(content) is not DependencyObject textMeta) return;
-        System.Windows.Media.Color panelColor = dark
-            ? System.Windows.Media.Color.FromArgb(20, 24, 24, 24)
-            : System.Windows.Media.Color.FromArgb(230, 250, 250, 250);
-        System.Windows.Media.Color textColor = dark
-            ? System.Windows.Media.Colors.White
-            : System.Windows.Media.Color.FromRgb(25, 25, 25);
-        textMeta.GetType().GetProperty("Foreground")?.SetValue(textMeta,
-            new System.Windows.Media.SolidColorBrush(textColor));
-        textMeta.GetType().GetProperty("Background")?.SetValue(textMeta,
-            new System.Windows.Media.SolidColorBrush(panelColor));
-        DependencyObject? parent = textMeta;
-        for (int level = 0; level < 5 && parent is not null; level++)
-        {
-            parent = System.Windows.Media.VisualTreeHelper.GetParent(parent);
-            PropertyInfo? background = parent?.GetType().GetProperty("Background");
-            if (background?.CanWrite == true)
-            {
-                background.SetValue(parent,
-                    new System.Windows.Media.SolidColorBrush(panelColor));
-                break;
-            }
-        }
-    }
-
-    private static void HideImagePanelActions(Control content)
-    {
-        if (!IsImagePanel(content)) return;
-        Type type = content.GetType();
-        object collapsed = Visibility.Collapsed;
-        foreach (string propertyName in new[]
-        {
-            "CopyIconVisibility", "SaveAsVisibility", "ReverseColorVisibility",
-            "MetaIconVisibility", "BackgroundVisibility"
-        })
-            type.GetProperty(propertyName)?.SetValue(content, collapsed);
-    }
-
-    private void ActivateImageAction(string? action)
-    {
-        if (!IsImagePanel(_window?.Context.ViewerContent as Control)
-            || string.IsNullOrWhiteSpace(action)) return;
-        Control? content = _window?.Context.ViewerContent as Control;
-        if (content is null) return;
-        _window!.Dispatcher.Invoke(() =>
-        {
-            string fieldName = action switch
-            {
-                "copy" => "buttonCopy",
-                "info" => "buttonMeta",
-                "background" => "buttonBackgroundColour",
-                _ => string.Empty
-            };
-            if (fieldName.Length == 0) return;
-            Type type = content.GetType();
-            if (action == "info")
-                type.GetProperty("MetaIconVisibility")?.SetValue(content, Visibility.Visible);
-            FieldInfo? field = type.GetField(fieldName,
-                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-            if (field?.GetValue(content) is not Button button) return;
-            if (action == "info")
-                ThemeImageMetadata(content, _dark);
-            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            if (action == "info")
-                _window.Dispatcher.BeginInvoke(new Action(() =>
-                    type.GetProperty("MetaIconVisibility")?.SetValue(content, Visibility.Collapsed)),
-                    System.Windows.Threading.DispatcherPriority.ContextIdle);
-        });
-    }
-
-    private void DetachImageZoom()
-    {
-        if (_imageZoomPanel is INotifyPropertyChanged notifier && _imageZoomHandler is not null)
-            notifier.PropertyChanged -= _imageZoomHandler;
-        _imageZoomPanel = null;
-        _imageZoomHandler = null;
-    }
-
-    private void ApplyImageZoom(int percent)
-    {
-        if (_imageZoomPanel is not { } panel || !ReferenceEquals(_window?.Context.ViewerContent, panel)) return;
-        Type type = panel.GetType();
-        double factor = Math.Min(8d, Math.Max(0.1d, percent / 100d));
-        type.GetProperty("MinZoomFactor")?.SetValue(panel, 0.1d);
-        type.GetProperty("MaxZoomFactor")?.SetValue(panel, 8d);
-        type.GetProperty("ShowZoomLevelInfo")?.SetValue(panel, false);
-        type.GetField("_zoomFactor", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(panel, factor);
-        type.GetMethod("Zoom", [typeof(double), typeof(bool), typeof(bool)])?.Invoke(panel, [factor, true, false]);
-        if (panel.FindName("viewPanel") is ScrollViewer viewPanel
-            && panel.FindName("viewPanelImage") is FrameworkElement image
-            && image.GetType().GetProperty("Source")?.GetValue(image) is BitmapSource source)
-        {
-            viewPanel.ScrollToHorizontalOffset(0);
-            viewPanel.ScrollToVerticalOffset(0);
-            viewPanel.UpdateLayout();
-            Vector center = image.TranslatePoint(new Point(source.Width / 2, source.Height / 2), viewPanel)
-                - new Point(viewPanel.ActualWidth / 2, viewPanel.ActualHeight / 2);
-            viewPanel.ScrollToHorizontalOffset(center.X);
-            viewPanel.ScrollToVerticalOffset(center.Y);
-        }
-        _ = SendAsync(new() { Type = "ZoomChanged", RequestId = _openRequest,
-            ZoomPercent = ZoomPercentFromFactor(factor) });
-    }
-
-    private static int ZoomPercentFromFactor(double factor) =>
-        (int)Math.Min(800d, Math.Max(10d, Math.Round(factor * 100)));
-
     private void CleanupPlugin()
     {
         DetachMediaPlayback();
-        DetachImageZoom();
         _appearance.Detach();
         if (_window is not null) _window.Context.ViewerContent = null;
         _plugin?.Cleanup();

@@ -121,7 +121,7 @@ public sealed class PanelInitialLoadingTests
                 Assert.Equal(directX, GetField<bool>(list, "_direct3DRequested"));
                 Assert.False(pane.Controls.Find("initialLoadingOverlay", true).Single().Visible);
                 Assert.Equal(1, presentations);
-                AssertEarlyListLeavesNavigationSpace(pane, list);
+                AssertEarlyListFillsFileView(pane, list);
                 list.Items[0].Selected = true;
                 pane.PollPath();
                 Assert.Equal(1, presentations);
@@ -189,7 +189,7 @@ public sealed class PanelInitialLoadingTests
                 form.ClientSize = new Size(900, 600);
                 Assert.True(list.Visible);
                 Assert.Empty(list.Items);
-                AssertEarlyListLeavesNavigationSpace(pane, list);
+                AssertEarlyListFillsFileView(pane, list);
                 Assert.False(pane.Controls.Find("initialLoadingOverlay", true).Single().Visible);
                 Assert.True(pane.IsInitialLoading);
                 Assert.Null(GetField<BrowserThread?>(pane.ActiveHost!, "_browserThread"));
@@ -219,12 +219,14 @@ public sealed class PanelInitialLoadingTests
         (T)instance.GetType().GetField(name,
             BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)!;
 
-    private static void AssertEarlyListLeavesNavigationSpace(
+    private static void AssertEarlyListFillsFileView(
         PanelView pane, ManagedDetailsListView list)
     {
         ExplorerHost host = Assert.IsType<ExplorerHost>(pane.ActiveHost);
-        Assert.True(list.Left > host.Left);
-        Assert.True(list.Top > host.Top);
+        // Browsers have no navigation tree or command band of their own; the
+        // shared navigation pane sits outside the host, so the list fills it.
+        Assert.Equal(host.Left, list.Left);
+        Assert.Equal(host.Top, list.Top);
         Assert.Equal(host.Right, list.Right);
         Assert.Equal(host.Bottom, list.Bottom);
         Control overlay = pane.Controls.Find("initialLoadingOverlay", true).Single();
@@ -233,7 +235,7 @@ public sealed class PanelInitialLoadingTests
     }
 
     [Fact]
-    public async Task NativeLayout_ExposesNavigationBeforeRowsAreReady()
+    public async Task NativeLayout_ExposesFileViewBeforeRowsAreReady()
     {
         DirectoryInfo folder = Directory.CreateTempSubdirectory("MultiExplorer.NavigationLayout.");
         try
@@ -263,8 +265,8 @@ public sealed class PanelInitialLoadingTests
                         Assert.False(GetField<bool>(pane, "_initialBrowserNavigationReady"));
                         Point origin = host.PointToScreen(Point.Empty);
                         Point loadingOrigin = overlay.PointToScreen(Point.Empty);
-                        Assert.True(loadingOrigin.X > origin.X);
-                        Assert.True(loadingOrigin.Y > origin.Y);
+                        Assert.True(loadingOrigin.X >= origin.X);
+                        Assert.True(loadingOrigin.Y >= origin.Y);
                         if (host.TryGetFileViewBounds(out Rectangle bounds))
                             Assert.Equal(host.PointToScreen(bounds.Location), loadingOrigin);
                         frameAvailable.TrySetResult();

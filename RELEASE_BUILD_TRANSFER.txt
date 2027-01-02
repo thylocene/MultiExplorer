@@ -1,0 +1,214 @@
+MULTIEXPLORER RELEASE BUILD TRANSFER
+Prepared: 24 November 2026
+Current source version: 1.8.166 (latest signed MSI 1.8.166; current Debug 1.8.165)
+Transfer manifest: 7,752 files, approximately 4.20 GB (3.91 GiB)
+
+FILE LIST
+
+C:\Projects\MultiExplorer\RELEASE_SOURCE_FILES.txt
+
+That file contains one full absolute file path per line. Copy every
+listed file while preserving its path relative to C:\Projects\MultiExplorer.
+The destination source root may be different; the build scripts resolve their
+project paths relative to their own locations.
+
+COPY THE LISTED FILES
+
+C:\Projects\MultiExplorer\Copy-ReleaseSource.ps1
+
+Run the script with PowerShell profiles disabled:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Projects\MultiExplorer\Copy-ReleaseSource.ps1"
+
+The default destination is C:\Backups\MultiExplorer. The script creates missing
+folders, preserves the project's folder structure and prints verbose messages
+for folder creation and each copied file. Existing matching files are overwritten.
+All listed files are validated before copying; missing files stop the operation.
+The script itself is included in RELEASE_SOURCE_FILES.txt.
+
+Refresh RELEASE_SOURCE_FILES.txt after source files change, without copying:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Projects\MultiExplorer\Copy-ReleaseSource.ps1" -UpdateManifest
+
+The refreshed list retains bundled dependency bin folders and every file under
+MultiExplorer.Installer\bin\Release, including all subfolders, the versioned MSI
+and its Office-source companion. Release debug symbols are omitted. Other
+generated output, Python caches and runtime crash dumps are excluded. Other
+destination files are retained.
+
+Copies use four concurrent workers by default in Windows PowerShell 5.1 and
+PowerShell 7. Set -ThrottleLimit (1 through 32) to change the limit; 1 performs
+sequential copies. Verbose output and progress are collected by the caller.
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Projects\MultiExplorer\Copy-ReleaseSource.ps1" -ThrottleLimit 8
+
+Choose another destination:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Projects\MultiExplorer\Copy-ReleaseSource.ps1" -Destination "D:\Backups\MultiExplorer"
+
+Preview the copy without creating destination files or folders:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Projects\MultiExplorer\Copy-ReleaseSource.ps1" -WhatIf
+
+When running the script inside PowerShell, -Verbose:$false suppresses its verbose
+messages. ManifestPath and SourceRoot can also be supplied explicitly; the
+manifest uses absolute paths. A relocated project remaps them using the manifest's own entry.
+
+The list includes application source and resources, both worker projects, the
+Office driver, installer and identity-package scripts/assets, version properties,
+Help, release notes, licences and complete bundled ThirdParty payloads. Tests,
+fixtures, validation tools and maintenance documents are also included so the
+copied source remains useful for developing and checking subsequent releases.
+
+The complete MultiExplorer.Installer\bin\Release tree is included so existing
+MSI packages and their supporting files are backed up with the source. Other
+generated application/project bin and obj output, TestResults, scratch folders,
+editor-specific user settings and agent-session folders are excluded.
+Do not apply a blanket exclusion for every folder named bin: the
+bundled LibreOffice Python runtime has a required bin folder. Likewise, do not
+exclude DLL, EXE, AX, PYD, ZIP, 7z or XZ files from ThirdParty; they are inputs to
+the packaged viewer, archive writer and corresponding-source distribution.
+
+SOURCE GROUPS
+
+C:\Projects\MultiExplorer\                       application files at the root
+C:\Projects\MultiExplorer\MultiExplorer.OperationHost\
+C:\Projects\MultiExplorer\MultiExplorer.ViewerHost\
+C:\Projects\MultiExplorer\MultiExplorer.OfficeRenderer\
+C:\Projects\MultiExplorer\MultiExplorer.Identity\
+C:\Projects\MultiExplorer\MultiExplorer.Installer\
+C:\Projects\MultiExplorer\MultiExplorer.Installer\bin\Release\  all files/subfolders
+C:\Projects\MultiExplorer\ThirdParty\7-Zip\
+C:\Projects\MultiExplorer\ThirdParty\QuickLook\
+C:\Projects\MultiExplorer\ThirdParty\LibreOffice\
+C:\Projects\MultiExplorer\MultiExplorer.Tests\    source and fixtures, not output
+C:\Projects\MultiExplorer\tools\                  validation/support tools
+C:\Projects\MultiExplorer\docs\                   maintenance documentation
+
+The authoritative list is RELEASE_SOURCE_FILES.txt, rather than the folder
+summary above. Existing release/debug status documents describe this computer's
+previous builds; their temporary verification folders are not build inputs.
+
+INSTALL ON THE OTHER COMPUTER
+
+1. Windows 10 or Windows 11, x64.
+2. A .NET SDK capable of these projects. This computer builds them with .NET SDK
+   10.0.404; using the same SDK removes one source of build differences. The main
+   application targets .NET 8 and the viewer host targets .NET Framework 4.6.2.
+   Its reference assemblies are restored through NuGet.
+3. Windows SDK, including MakeAppx.exe, MakePri.exe and SignTool.exe. This
+   computer has Windows SDK 10.0.26100.0. These tools create the sparse identity
+   package and sign the MSI.
+4. Windows PowerShell 5.1 for the packaging scripts. PowerShell 7 is needed to
+   run tools\Test-InstallerLaunch.ps1.
+5. Internet access for the first NuGet restore, or a separately prepared NuGet
+   cache. The required .NET runtime packs are pinned to 8.0.31 in
+   Directory.Build.props. WiX Toolset 4.0.5 is restored from NuGet; it does not
+   need a separate global WiX installation. All package versions are specified
+   by the copied project files.
+
+Visual Studio is optional for the command-line build. Microsoft Office, a
+separate LibreOffice installation and a separate Python installation are not
+needed: the required document-rendering files are in the ThirdParty payload.
+To run and test the built-in viewer, .NET Framework 4.6.2 or later must be
+available. HTML/Markdown previews also need Microsoft Edge WebView2 Runtime.
+
+SIGNING CERTIFICATE -- SEPARATE FROM THE SOURCE FILES
+
+The existing self-signed certificate is in this Windows user's certificate store,
+not in a project file:
+
+Cert:\CurrentUser\My\151CB8F9322FCBCEF4125636E8A7E88279A12D42
+
+Subject: CN=MultiExplorer
+Thumbprint: 151CB8F9322FCBCEF4125636E8A7E88279A12D42
+
+To retain the same signing identity, transfer this certificate AND its private
+key as a password-protected PFX and import it into CurrentUser\My for the user
+who will run the build. A public CER alone cannot sign an MSI. No private key
+has been exported or placed in the source-transfer list by this task.
+
+Without the original certificate, an online Build-Installer.ps1 run can create
+a new self-signed CN=MultiExplorer certificate, but that changes the signing
+identity. An -Offline build requires an existing certificate. The original
+certificate is preferred when continuing the current release line.
+
+BUILD FROM THE COPIED SOURCE
+
+Open PowerShell without loading a profile:
+
+    powershell.exe -NoProfile
+
+Change to the copied source root (example):
+
+    Set-Location -LiteralPath 'C:\Projects\MultiExplorer'
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+
+Restore on a computer that has not previously built these projects:
+
+    dotnet restore .\MultiExplorer.csproj
+    dotnet restore .\MultiExplorer.Installer\MultiExplorer.Installer.wixproj
+
+For a new application release, change Version in Directory.Build.props and
+update the matching release_notes.txt section and MultiExplorer.Help.html footer.
+Read docs\DECISIONS.md before changing release conventions. Build and test the
+Debug application after code changes:
+
+    dotnet build .\MultiExplorer.csproj -c Debug
+
+The standard Debug executable, when using the example source root, is:
+
+C:\Projects\MultiExplorer\bin\Debug\net8.0-windows10.0.18362.0\MultiExplorer.exe
+
+Keep its supporting files and BuiltInViewer folder together. Close a running
+Debug application if it locks that output folder. An MSI-only rebuild does not
+require rebuilding Debug.
+
+Build the complete signed Release MSI:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
+
+The script publishes fresh Release files, builds the identity package and WiX
+MSI, administratively extracts the MSI to verify its payload, signs it, then
+creates the versioned MSI. It reads the product version from Directory.Build.props
+and gives same-version rebuilds increasing binary and identity versions.
+
+After packages are restored and the signing certificate is present, a build
+without NuGet or signing-timestamp network requests is also supported:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1 -Offline
+
+The versioned output for the current version and example source root is:
+
+C:\Projects\MultiExplorer\MultiExplorer.Installer\bin\Release\en-US\MultiExplorer-Setup-1.8.166.msi
+
+Office-source companion for distribution with this MSI:
+
+C:\Projects\MultiExplorer\MultiExplorer.Installer\bin\Release\en-US\MultiExplorer-Office-Sources-1.8.166.zip
+
+Offer both files from the same download location or on the same offline media.
+
+Later product versions receive corresponding versioned filenames. Do not use
+-SkipPublish when incorporating changed source or Help into a new installer.
+
+OPTIONAL OFFLINE CACHE
+
+The source-file manifest does not include machine-wide tools or this user's
+NuGet cache. If the other machine must build entirely offline, install the
+matching SDK/Windows SDK first and separately transfer the restored packages
+from this machine's cache into that machine's NuGet cache:
+
+C:\Users\piscda\.nuget\packages\
+
+Copying project bin/obj folders is not a substitute for restoring packages.
+For a fully offline setup, the SDK's required targeting/reference packs must
+also be installed. The simplest preparation is to restore the copied projects
+once on the other computer while online, then use -Offline for later builds.
+
+
+
+
+
+
+
+

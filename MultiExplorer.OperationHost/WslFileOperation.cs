@@ -119,7 +119,7 @@ internal static class WslFileOperation
                     + "Replace it?",
                     "MultiExplorer — WSL copy conflict",
                     MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
-                    MessageBoxDefaultButton.Button3, dangerResult: DialogResult.Yes),
+                    MessageBoxDefaultButton.Button3),
                 };
                 if (answer == DialogResult.Cancel)
                     throw new OperationCanceledException();

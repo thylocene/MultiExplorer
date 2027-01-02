@@ -1,5 +1,3 @@
-using System.ComponentModel;
-
 namespace MultiExplorer;
 
 internal sealed partial class ManagedDetailsListView
@@ -9,8 +7,7 @@ internal sealed partial class ManagedDetailsListView
 
     // WinForms disallows its native checkbox style together with owner-data.
     // Our owner drawing uses the same selection-backed checks in both modes.
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public new bool CheckBoxes
     {
         get => _itemCheckBoxes;

@@ -37,11 +37,4 @@ internal sealed class ViewerHostMessage
     public long MediaPositionTicks { get; set; }
     public int MediaOpenedCount { get; set; }
     public bool MediaIsPlaying { get; set; }
-    public int ZoomPercent { get; set; }
-    public bool ImageZoomAvailable { get; set; }
-    public bool ImageCopyAvailable { get; set; }
-    public bool ImageInfoAvailable { get; set; }
-    public bool ImageBackgroundAvailable { get; set; }
-    public string? ImageAction { get; set; }
-    public string? ImageInfo { get; set; }
 }

@@ -328,8 +328,7 @@ internal sealed partial class FolderCompareDialog : Form
                 "Confirm folder comparison deletions",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2,
-                dangerResult: DialogResult.Yes) != DialogResult.Yes)
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
 
         SetBusy(true);
@@ -643,7 +642,6 @@ internal sealed class FolderSyncReviewDialog : Form
             Name = "reviewStartOperations",
             Text = "Start operations", AutoSize = true,
             MinimumSize = new Size(150, 38),
-            UseDangerBackground = true,
             DialogResult = DialogResult.OK,
         };
         var cancel = new RoundedButton

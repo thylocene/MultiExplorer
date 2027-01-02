@@ -483,6 +483,70 @@ public sealed class SettingsFormTests
         });
     }
 
+    [Theory]
+    [InlineData((int)FileOperationKind.DeletePermanently, @"C:\Data\report.txt", true)]
+    [InlineData((int)FileOperationKind.Delete, @"\\server\share\report.txt", true)]
+    [InlineData((int)FileOperationKind.Delete, @"C:\Data\report.txt", false)]
+    public void DeleteConfirmation_PaintsIrreversibleConfirmWithDangerFill(
+        int operationValue,
+        string path,
+        bool expectedDanger)
+    {
+        RunOnSta(() =>
+        {
+            foreach (ApplicationTheme theme in new[] { ApplicationTheme.Light, ApplicationTheme.Dark })
+            {
+                ThemeManager.SetCurrent(theme);
+                using var dialog = new DeleteConfirmationDialog((FileOperationKind)operationValue, [path]);
+                RoundedButton confirm = Assert.IsType<RoundedButton>(
+                    dialog.Controls.Find("confirmDelete", true).Single());
+                Assert.Equal(expectedDanger, confirm.Destructive);
+
+                using var bitmap = new Bitmap(confirm.Width, confirm.Height);
+                confirm.DrawToBitmap(bitmap, new Rectangle(Point.Empty, confirm.Size));
+                Color sample = bitmap.GetPixel(8, confirm.Height / 2);
+                Assert.Equal(expectedDanger,
+                    sample.ToArgb() == ThemeManager.DangerButton.ToArgb());
+            }
+            ThemeManager.SetCurrent(ApplicationTheme.Light);
+        });
+    }
+
+    [Fact]
+    public void DefaultRoundedButton_DrawsOnePixelSubtleBorder()
+    {
+        RunOnSta(() =>
+        {
+            foreach (ApplicationTheme theme in new[] { ApplicationTheme.Light, ApplicationTheme.Dark })
+            {
+                ThemeManager.SetCurrent(theme);
+                using var dialog = new DeleteConfirmationDialog(
+                    FileOperationKind.DeletePermanently, [@"C:\Data\report.txt"]);
+                RoundedButton cancel = Assert.IsType<RoundedButton>(
+                    dialog.Controls.Find("cancelDelete", true).Single());
+                cancel.NotifyDefault(true);
+
+                using var bitmap = new Bitmap(cancel.Width, cancel.Height);
+                cancel.DrawToBitmap(bitmap, new Rectangle(Point.Empty, cancel.Size));
+                int middle = cancel.Height / 2;
+                // Antialiasing slightly softens the edge pixel; the next pixel must be pure fill.
+                static int Distance(Color a, Color b) =>
+                    Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+                Assert.True(Distance(bitmap.GetPixel(0, middle), ThemeManager.DefaultButtonBorder) < 60,
+                    $"Left edge {bitmap.GetPixel(0, middle)} is not the default border colour.");
+                Assert.True(Distance(bitmap.GetPixel(1, middle), cancel.BackColor) < 50,
+                    $"Left border bleeds into {bitmap.GetPixel(1, middle)}.");
+                Assert.Equal(cancel.BackColor.ToArgb(), bitmap.GetPixel(2, middle).ToArgb());
+                Assert.True(Distance(bitmap.GetPixel(cancel.Width - 1, middle), ThemeManager.DefaultButtonBorder) < 60,
+                    $"Right edge {bitmap.GetPixel(cancel.Width - 1, middle)} is not the default border colour.");
+                Assert.True(Distance(bitmap.GetPixel(cancel.Width - 2, middle), cancel.BackColor) < 50,
+                    $"Right border bleeds into {bitmap.GetPixel(cancel.Width - 2, middle)}.");
+                Assert.Equal(cancel.BackColor.ToArgb(), bitmap.GetPixel(cancel.Width - 3, middle).ToArgb());
+            }
+            ThemeManager.SetCurrent(ApplicationTheme.Light);
+        });
+    }
+
     private static void RunOnSta(Action action)
     {
         Exception? failure = null;

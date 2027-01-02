@@ -1,5 +1,4 @@
 using System;
-using System.ComponentModel;
 using System.Collections.Specialized;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -42,8 +41,6 @@ public sealed partial class PanelView : UserControl
 {
     internal const string HelpFileName = "MultiExplorer.Help.html";
     private const string HelpResourceName = "MultiExplorer.EmbeddedHelp.html";
-        internal const int MinimumPictureSize = 96;
-        internal const int MaximumPictureSize = 512;
     internal const uint QuickAccessMenuCommandId = 0xE101;
     internal const uint CreateShortcutMenuCommandId = 0xE102;
     internal const uint CopyToOtherPaneMenuCommandId = 0xE103;
@@ -54,21 +51,12 @@ public sealed partial class PanelView : UserControl
     private readonly ViewerShutdownCoordinator? _viewerShutdown;
     private FilePreviewController? _helpViewerController;
 
-    private enum ViewMenuGlyph
-    {
-        ExtraLargeIcons,
-        LargeIcons,
-        MediumIcons,
-        SmallIcons,
-        List,
-        Details,
-        Tiles,
-        Content,
-    }
-
     // The shell paints active and inactive selections in similar blue shades.
     // Use the shared divider edge as a focused-pane indicator instead of a full frame.
-    private const int FocusBorderThickness = 2;
+    private const int ActiveBorderMargin = 4;
+    private const int ActiveBorderRadius = 8;
+    private const int ActiveBorderWidth = 1;
+    private const int OuterEdgeMargin = 6;
     internal const int PreviewSplitterWidth = PreviewSplitterBar.BarWidth;
     private const int MinimumPreviewPaneWidth = 160;
     private const int MinimumFileViewWidth = 240;
@@ -91,6 +79,8 @@ public sealed partial class PanelView : UserControl
     private readonly Panel        _hostContainer;
     private readonly ExplorerCommandBand _explorerCommandBand;
     private ExplorerHost? _explorerCommandBandHost;
+    private SharedNavigationTree? _sharedNavigation;
+    private bool _navigationPaneShown = true;
     private int _explorerCommandBandHeight;
     private int _explorerCommandBandDpi = 96;
     private readonly DetailsPanel _detailsPanel;
@@ -100,11 +90,6 @@ public sealed partial class PanelView : UserControl
     private int _preferredPreviewPaneWidth = AppSettings.DefaultPreviewPaneWidth;
     private int _previewDragStartWidth;
     private readonly ManagedDetailsListView _managedDetailsListView;
-    private readonly System.Windows.Forms.Timer _pictureHoverTimer;
-    private readonly PictureNameOverlay _pictureNameOverlay;
-    private CancellationTokenSource? _pictureHoverLookupCancellation;
-    private int _pictureSize = MinimumPictureSize;
-    private bool _pictureMode;
     private readonly Panel _networkUnavailableOverlay;
     private readonly Label _networkUnavailableMessage;
     private ExplorerHost? _networkRetryHost;
@@ -142,12 +127,10 @@ public sealed partial class PanelView : UserControl
             + $"managedDetailsCompleted={_managedDetailsListView.HasCompletedLoad(host.GetCurrentPathForPolling())}; "
             + $"network={host.NetworkStatus}"
         : "no active host";
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal ExplorerContentLayout StartupContentLayout { get; set; } = new();
 
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool ShowApplicationMenu
     {
         get => _commandBar.ShowApplicationMenu;
@@ -308,12 +291,7 @@ public sealed partial class PanelView : UserControl
         _tabBar.SizeChanged += (_, _) => Invalidate();
         _pathBar    = new PathBar    { Dock = DockStyle.Top, TabIndex = 1 };
         _commandBar = new CommandBar { Dock = DockStyle.Top, TabIndex = 2 };
-        _commandBar.PictureSizeChanged += (_, size) => SetPictureSize(size);
-        SmoothWheelMessageFilter.PictureSizeWheelRequested += OnPictureSizeWheelRequested;
         _content    = new Panel      { Dock = DockStyle.None, BackColor = ThemeManager.Window, TabIndex = 3 };
-        _pictureNameOverlay = new PictureNameOverlay();
-        _pictureHoverTimer = new System.Windows.Forms.Timer { Interval = 80 };
-        _pictureHoverTimer.Tick += OnPictureHoverTimerTick;
         _itemCountLabel = new ToolStripStatusLabel("Counting…")
         {
             Spring = true,
@@ -559,6 +537,7 @@ public sealed partial class PanelView : UserControl
         // covers only the native file view; the filter list still fills the
         // entire host container and remains topmost while filtering.
         _hostContainer.Controls.Add(_managedDetailsListView);
+        InitializePictureMode();
         _filterListView.Dock = DockStyle.Fill;
         _hostContainer.Controls.Add(_filterListView);
         _hostContainer.Controls.Add(_explorerCommandBand);
@@ -689,6 +668,7 @@ public sealed partial class PanelView : UserControl
         _detailsPanel.ApplyTheme();
         _previewRegion.BackColor = ThemeManager.Surface;
         _previewPanel.ApplyTheme();
+        _pictureView.ApplyTheme();
         _previewSplitter.Invalidate();
         _filterBar.BackColor = ThemeManager.Filter;
         _filterPrefix.BackColor = ThemeManager.Filter;
@@ -774,13 +754,24 @@ public sealed partial class PanelView : UserControl
 
     private Padding GetFocusBorderPadding()
     {
-        int thickness = LogicalToDeviceUnits(FocusBorderThickness);
-        return _focusBorderEdge switch
-        {
-            PaneDividerEdge.Left => new Padding(thickness, 0, 0, 0),
-            PaneDividerEdge.Right => new Padding(0, 0, thickness, 0),
-            _ => throw new ArgumentOutOfRangeException(nameof(_focusBorderEdge)),
-        };
+        // A uniform margin holds the active-pane outline, including its rounded
+        // corners, clear of the tab, address and file-view child windows.
+        int margin = LogicalToDeviceUnits(ActiveBorderMargin);
+        Padding outer = GetOuterMargin();
+        return new Padding(margin + outer.Left, margin + outer.Top,
+            margin + outer.Right, margin + outer.Bottom);
+    }
+
+    /// <summary>
+    /// Space between the window edge and the outline on the pane's outer sides:
+    /// left and bottom for the left pane, right and bottom for the right pane.
+    /// </summary>
+    private Padding GetOuterMargin()
+    {
+        int outer = LogicalToDeviceUnits(OuterEdgeMargin);
+        return _focusBorderEdge == PaneDividerEdge.Right
+            ? new Padding(outer, outer, 0, outer)
+            : new Padding(0, outer, outer, outer);
     }
 
     protected override void OnPaintBackground(PaintEventArgs e)
@@ -788,32 +779,53 @@ public sealed partial class PanelView : UserControl
         base.OnPaintBackground(e);
         if (_tabBar is null) return;
 
-        // The pane canvas stays neutral: while child HWNDs resize, any newly
-        // exposed area must not flash the active indicator colour at the outer
-        // edge. Paint that colour only in the padding beside the divider.
+        // Keep the canvas neutral: while child HWNDs resize, newly exposed
+        // areas show the pane surfaces, and the outline is drawn only in the margin.
         int top = Math.Clamp(_tabBar.Bottom, 0, ClientSize.Height);
-        int width = Math.Min(ClientSize.Width, _focusBorderEdge == PaneDividerEdge.Left
-            ? Padding.Left : Padding.Right);
-        int left = _focusBorderEdge == PaneDividerEdge.Left ? 0 : ClientSize.Width - width;
-        using var indicator = new SolidBrush(_hasFocusIndicator
-            ? ThemeManager.ActivePaneIndicator : ThemeManager.Border);
-        e.Graphics.FillRectangle(indicator, left, top, width, ClientSize.Height - top);
+        // Derive the outer margin from the applied padding: the divider side has
+        // only the inner margin, so the outline follows the laid-out children.
+        int inner = _focusBorderEdge == PaneDividerEdge.Right ? Padding.Right : Padding.Left;
+        var outer = new Padding(Math.Max(0, Padding.Left - inner), Math.Max(0, Padding.Top - inner),
+            Math.Max(0, Padding.Right - inner), Math.Max(0, Padding.Bottom - inner));
+        using (var background = new SolidBrush(ThemeManager.NavigationSurface))
+        {
+            e.Graphics.FillRectangle(background, 0, 0, ClientSize.Width, top);
+            e.Graphics.FillRectangle(background, 0, 0, outer.Left, ClientSize.Height);
+            e.Graphics.FillRectangle(background, ClientSize.Width - outer.Right, 0,
+                outer.Right, ClientSize.Height);
+            e.Graphics.FillRectangle(background, 0, ClientSize.Height - outer.Bottom,
+                ClientSize.Width, outer.Bottom);
+        }
+        int outlineWidth = ClientSize.Width - outer.Horizontal;
+        int outlineHeight = ClientSize.Height - outer.Vertical;
+        if (!_hasFocusIndicator || outlineWidth < 3 || outlineHeight < 3) return;
 
-        // The focus divider starts below the tabs. Use their actual bounds so
-        // this background follows tab-row height changes at different DPIs.
-        using var background = new SolidBrush(ThemeManager.NavigationSurface);
-        e.Graphics.FillRectangle(background, 0, 0, ClientSize.Width, top);
+        float width = Math.Max(1f, DeviceDpi / 96f * ActiveBorderWidth);
+        float inset = width / 2f;
+        var bounds = new RectangleF(outer.Left + inset, outer.Top + inset,
+            outlineWidth - width, outlineHeight - width);
+        float diameter = Math.Min(LogicalToDeviceUnits(ActiveBorderRadius) * 2f,
+            Math.Min(bounds.Width, bounds.Height));
+        using var path = new GraphicsPath();
+        path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        SmoothingMode previousMode = e.Graphics.SmoothingMode;
+        PixelOffsetMode previousOffset = e.Graphics.PixelOffsetMode;
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        using (var pen = new Pen(ThemeManager.ActivePaneBorder, width))
+            e.Graphics.DrawPath(pen, path);
+        e.Graphics.SmoothingMode = previousMode;
+        e.Graphics.PixelOffsetMode = previousOffset;
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
-            SmoothWheelMessageFilter.PictureSizeWheelRequested -= OnPictureSizeWheelRequested;
-            _pictureHoverLookupCancellation?.Cancel();
-            _pictureHoverLookupCancellation?.Dispose();
-            _pictureHoverTimer.Dispose();
-            _pictureNameOverlay.Dispose();
             CancelNavigationFocusRestoration();
             _filePreviewController.Dispose();
             _helpViewerController?.Dispose();
@@ -906,15 +918,59 @@ public sealed partial class PanelView : UserControl
             Math.Max(_tabBar.Bottom, _pathBar.Bottom),
             _commandBar.Bottom);
         Rectangle displayBounds = DisplayRectangle;
-        _content.SetBounds(displayBounds.Left, barsBottom,
-            Math.Max(1, displayBounds.Width),
-            Math.Max(1, displayBounds.Bottom - barsBottom));
+        int contentHeight = Math.Max(1, displayBounds.Bottom - barsBottom);
+        int navigationWidth = 0;
+        if (_sharedNavigation is { Visible: true } navigation)
+        {
+            // Keep at least half of the pane for the file list.
+            navigationWidth = Math.Min(navigation.ScaledWidth, displayBounds.Width / 2);
+            navigation.SetBounds(displayBounds.Left, barsBottom, navigationWidth, contentHeight);
+        }
+        _content.SetBounds(displayBounds.Left + navigationWidth, barsBottom,
+            Math.Max(1, displayBounds.Width - navigationWidth),
+            contentHeight);
         if (_initialLoadingOverlay is not null)
             PositionInitialLoadingOverlay();
         PositionArchiveViews();
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Hosts the navigation pane shared by both explorer panes at the left of
+    /// this pane's content, below its tab, path and command bars.
+    /// </summary>
+    internal void AttachSharedNavigation(SharedNavigationTree navigation)
+    {
+        ArgumentNullException.ThrowIfNull(navigation);
+        _sharedNavigation = navigation;
+        Controls.Add(navigation);
+        navigation.LogicalWidthChanged += (_, _) => PerformLayout();
+        navigation.VisibleChanged += (_, _) => PerformLayout();
+        PerformLayout();
+    }
+
+    /// <summary>Whether the shared navigation pane is shown, for the View menu check.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool NavigationPaneShown
+    {
+        get => _navigationPaneShown;
+        set
+        {
+            if (_navigationPaneShown == value) return;
+            _navigationPaneShown = value;
+            UpdateCommandBarToggles();
+        }
+    }
+
+    /// <summary>
+    /// Raised on the UI thread when the folder shown by this pane changes,
+    /// including when another tab becomes active.
+    /// </summary>
+    internal event EventHandler<string>? ActiveFolderChanged;
+
+    /// <summary>Opens a folder chosen in the shared navigation pane, leaving focus in the tree.</summary>
+    internal void NavigateFromNavigationPane(string path) => NavigateTo(path, focusFileView: false);
 
     public string CurrentPath()
         => ActiveHost?.GetCurrentPath() ?? @"C:\";
@@ -936,7 +992,9 @@ public sealed partial class PanelView : UserControl
     }
 
     /// <summary>Navigates the active tab to the given path (called by MainForm for Mirror).</summary>
-    public void NavigateTo(string path)
+    public void NavigateTo(string path) => NavigateTo(path, focusFileView: true);
+
+    private void NavigateTo(string path, bool focusFileView)
     {
         if (string.IsNullOrEmpty(path)) return;
         if (IsInitialLoading)
@@ -948,7 +1006,7 @@ public sealed partial class PanelView : UserControl
         if (TryOpenArchive(path)) return;
         if (ActiveHost is { } archiveHost) CloseArchive(archiveHost, refresh: false);
         ActiveHost?.NavigateTo(path);
-        FocusActiveFileView();
+        if (focusFileView) FocusActiveFileView();
     }
 
     public List<string> GetAllPaths()
@@ -1215,6 +1273,7 @@ public sealed partial class PanelView : UserControl
                 host.SyncNavigationPane(p);
             }
             host.NotifyItemCountPathChanged();
+            ActiveFolderChanged?.Invoke(this, p);
         }
 
         PositionExplorerCommandBand();
@@ -1493,6 +1552,15 @@ public sealed partial class PanelView : UserControl
             || !ReferenceEquals(host, ActiveHost))
             return;
 
+        // Empty paths means a background right-click on the file list area.
+        // Show the application's background context menu (with Picture Mode,
+        // icons and checkmarks) instead of the Shell's file context menu.
+        if (e.Paths.Count == 0)
+        {
+            ShowManagedBackgroundContextMenu(host.PointToClient(e.ScreenLocation), host);
+            return;
+        }
+
         ShowShellContextMenu(e.Paths, host,
             host.PointToClient(e.ScreenLocation), allowInlineRename: false,
             renameAction: host.Rename);
@@ -1514,13 +1582,6 @@ public sealed partial class PanelView : UserControl
             || !ReferenceEquals(host, ActiveHost))
             return;
 
-        if (_pictureMode && state.ViewMode == 1)
-            _pictureSize = Math.Clamp(state.IconSize, MinimumPictureSize, MaximumPictureSize);
-        else
-        {
-            _pictureMode = false;
-            _commandBar.SetPictureMode(false, _pictureSize);
-        }
         _managedDetailsOverlaySuppressed = state.ViewMode != 4;
         if (!_managedDetailsOverlaySuppressed)
             RefreshManagedDetailsView(force: true);
@@ -1863,6 +1924,7 @@ public sealed partial class PanelView : UserControl
         RefreshManagedDetailsView(force: true);
         UpdateCommandBarToggles();
         UpdateArchivePresentation();
+        ActiveFolderChanged?.Invoke(this, _lastActivePath);
     }
 
     private void UpdateNetworkUnavailableOverlay(ExplorerHost host)
@@ -2025,6 +2087,7 @@ public sealed partial class PanelView : UserControl
     private string[] GetSelectedPaths(ExplorerHost host)
     {
         if (_archives.ContainsKey(host)) return [];
+        if (IsPictureModeActive) return [.. _pictureView.SelectedPaths];
         ListView? view = _filterListView.Visible ? _filterListView
             : IsManagedDetailsViewActive ? _managedDetailsListView : null;
         if (view is null) return host.GetSelectedFileSystemPathsSnapshot().ToArray();
@@ -2174,6 +2237,7 @@ public sealed partial class PanelView : UserControl
 
     private void PositionManagedDetailsView()
     {
+        if (PositionPictureView()) return;
         _managedSelectionOwner?.SetManagedFileListActive(false);
         _managedSelectionOwner = null;
         // Navigation-pane changes also alter which native controls are reachable.
@@ -2227,7 +2291,7 @@ public sealed partial class PanelView : UserControl
     {
         if (!IsInitialLoading) return;
         PositionInitialLoadingOverlay();
-        bool rowsVisible = _managedDetailsListView.Visible;
+        bool rowsVisible = _managedDetailsListView.Visible || _pictureView.Visible;
         _initialLoadingOverlay.Visible = !rowsVisible;
         if (!rowsVisible || _initialFileListPresented) return;
         _initialFileListPresented = true;
@@ -2438,7 +2502,9 @@ public sealed partial class PanelView : UserControl
             _networkUnavailableOverlay.Focus();
             return;
         }
-        if (IsManagedDetailsViewActive)
+        if (IsPictureModeActive)
+            _pictureView.Focus();
+        else if (IsManagedDetailsViewActive)
             _managedDetailsListView.Focus();
         else
             ActiveHost?.FocusShellView();
@@ -2454,6 +2520,8 @@ public sealed partial class PanelView : UserControl
             _filterListView.Focus();
         else if (_networkUnavailableOverlay.Visible)
             _networkUnavailableOverlay.Focus();
+        else if (IsPictureModeActive)
+            _pictureView.Focus();
         else if (IsManagedDetailsViewActive)
             _managedDetailsListView.Focus();
         else
@@ -2469,7 +2537,7 @@ public sealed partial class PanelView : UserControl
                 NavigateTo(path);
             return;
         }
-        if (_filterListView.Visible || IsManagedDetailsViewActive)
+        if (_filterListView.Visible || IsManagedDetailsViewActive || IsPictureModeActive)
         {
             string[] selectedPaths = ActiveHost is { } host
                 ? GetSelectedPaths(host).ToArray() : [];
@@ -2985,6 +3053,9 @@ public sealed partial class PanelView : UserControl
     {
         if (_filterListView.Visible)
             return GetSelectedFilterPath();
+
+        if (IsPictureModeActive)
+            return _pictureView.SelectedPaths is [string single] ? single : null;
 
         if (IsManagedDetailsViewActive)
             return _managedDetailsListView.SelectedPath;
@@ -3717,8 +3788,9 @@ public sealed partial class PanelView : UserControl
         ShowManagedBackgroundContextMenu(e.Location);
     }
 
-    private void ShowManagedBackgroundContextMenu(Point clientLocation)
+    private void ShowManagedBackgroundContextMenu(Point clientLocation, Control? anchor = null)
     {
+        Control menuOwner = anchor ?? _managedDetailsListView;
         var images = new List<Image>();
         var menu = new ContextMenuStrip
         {
@@ -3764,22 +3836,6 @@ public sealed partial class PanelView : UserControl
             return item;
         }
 
-        ToolStripMenuItem AddViewItem(ToolStripItemCollection items, string text,
-            ViewMenuGlyph glyph, Action action, string shortcut, bool isChecked = false)
-        {
-            var item = new ToolStripMenuItem(text)
-            {
-                Image = CreateViewMenuGlyph(glyph, images, _managedDetailsListView.DeviceDpi),
-                ImageScaling = ToolStripItemImageScaling.None,
-                ShortcutKeyDisplayString = shortcut,
-                Checked = isChecked,
-            };
-            item.Click += (_, _) => BeginInvoke(action);
-            items.Add(item);
-            return item;
-        }
-
-        const char glyphView = '\uE8A9';
         const char glyphSort = '\uE8CB';
         const char glyphGroup = '\uE8D2';
         const char glyphUndo = '\uE7A7';
@@ -3792,26 +3848,6 @@ public sealed partial class PanelView : UserControl
         const char glyphTerminal = '\uE756';
         const char glyphMore = '\uE712';
         const char glyphDocument = '\uE7C3';
-
-        var view = AddItem(menu.Items, "View", glyphView, static () => { });
-        ConfigureBackgroundSubmenu(view);
-        AddViewItem(view.DropDownItems, "Extra large icons", ViewMenuGlyph.ExtraLargeIcons,
-            () => SetManagedBackgroundView(1, 256), "Ctrl+Shift+1");
-        AddViewItem(view.DropDownItems, "Large icons", ViewMenuGlyph.LargeIcons,
-            () => SetManagedBackgroundView(1, 96), "Ctrl+Shift+2");
-        AddViewItem(view.DropDownItems, "Medium icons", ViewMenuGlyph.MediumIcons,
-            () => SetManagedBackgroundView(1, 48), "Ctrl+Shift+3");
-        AddViewItem(view.DropDownItems, "Small icons", ViewMenuGlyph.SmallIcons,
-            () => SetManagedBackgroundView(1, 16), "Ctrl+Shift+4");
-        AddViewItem(view.DropDownItems, "List", ViewMenuGlyph.List,
-            () => SetManagedBackgroundView(3, null), "Ctrl+Shift+5");
-        AddViewItem(view.DropDownItems, "Details", ViewMenuGlyph.Details,
-            () => SetManagedBackgroundView(4, null), "Ctrl+Shift+6",
-            isChecked: !_managedDetailsOverlaySuppressed);
-        AddViewItem(view.DropDownItems, "Tiles", ViewMenuGlyph.Tiles,
-            () => SetManagedBackgroundView(6, null), "Ctrl+Shift+7");
-        AddViewItem(view.DropDownItems, "Content", ViewMenuGlyph.Content,
-            () => SetManagedBackgroundView(8, null), "Ctrl+Shift+8");
 
         var sort = AddItem(menu.Items, "Sort by", glyphSort, static () => { });
         ConfigureBackgroundSubmenu(sort);
@@ -3866,7 +3902,10 @@ public sealed partial class PanelView : UserControl
             var item = AddItem(create.DropDownItems, newItem.DisplayName, glyph, () =>
             {
                 if (newItem.Kind == ShellNewMenu.ShellNewKind.Folder)
-                    _managedDetailsListView.CreateNewFolderAndBeginRename();
+                {
+                    if (IsPictureModeActive) ExecuteCommand(CommandBar.Cmd.NewFolder);
+                    else _managedDetailsListView.CreateNewFolderAndBeginRename();
+                }
                 else if (newItem.Kind == ShellNewMenu.ShellNewKind.Shortcut)
                 {
                     IWin32Window owner = FindForm() is { } form ? form : this;
@@ -3877,7 +3916,10 @@ public sealed partial class PanelView : UserControl
                 {
                     if (ShellNewMenu.TryExecute(newItem, CurrentPath(),
                             out string? createdPath) && createdPath is not null)
-                        _managedDetailsListView.BeginRenameCreatedItem(createdPath);
+                    {
+                        if (IsPictureModeActive) _pictureView.BeginRenameWhenShown(createdPath);
+                        else _managedDetailsListView.BeginRenameCreatedItem(createdPath);
+                    }
                 }
             });
             item.Image = CreateShellMenuIcon(newItem.Extension,
@@ -3894,9 +3936,9 @@ public sealed partial class PanelView : UserControl
             OpenTerminalInCurrentFolder);
         menu.Items.Add(new ToolStripSeparator());
         AddItem(menu.Items, "Show more options", glyphMore, () => BeginInvoke(() =>
-            ShowShellBackgroundContextMenu(CurrentPath(), _managedDetailsListView, clientLocation)));
+            ShowShellBackgroundContextMenu(CurrentPath(), menuOwner, clientLocation)));
 
-        menu.Show(_managedDetailsListView, clientLocation);
+        menu.Show(menuOwner, clientLocation);
     }
 
     private void AddManagedSortMenuItem(ToolStripItemCollection items, string text,
@@ -3923,32 +3965,9 @@ public sealed partial class PanelView : UserControl
         items.Add(item);
     }
 
-    private void OnPictureSizeWheelRequested(object? sender,
-        SmoothWheelMessageFilter.PictureSizeWheelEventArgs e)
-    {
-        if (!_pictureMode || IsDisposed || !Visible || !RectangleToScreen(ClientRectangle)
-                .Contains(Cursor.Position)) return;
-        SetPictureSize(_pictureSize + Math.Sign(e.Delta) * 16);
-        e.Handled = true;
-    }
-
-    private void SetPictureSize(int pictureSize)
-    {
-        int clamped = Math.Clamp(pictureSize, MinimumPictureSize, MaximumPictureSize);
-        if (_pictureSize == clamped && !_pictureMode) return;
-        _pictureSize = clamped;
-        _commandBar.SetPictureMode(_pictureMode, _pictureSize);
-        if (_pictureMode)
-            ActiveHost?.SetPictureViewMode(_pictureSize);
-    }
-
     private void SetManagedBackgroundView(uint viewMode, uint? iconSize)
     {
-        _pictureMode = false;
-        _pictureHoverTimer.Stop();
-        _pictureHoverLookupCancellation?.Cancel();
-        _pictureNameOverlay.HideName();
-        _commandBar.SetPictureMode(false, _pictureSize);
+        LeavePictureMode();
         ExplorerHost? host = ActiveHost;
         if (viewMode == 4)
         {
@@ -3968,64 +3987,6 @@ public sealed partial class PanelView : UserControl
         else
             host?.SetViewMode(viewMode);
         host?.FocusShellView();
-    }
-
-    private void SetPictureView()
-    {
-        _pictureMode = true;
-        _commandBar.SetPictureMode(true, _pictureSize);
-        _managedDetailsOverlaySuppressed = true;
-        _managedDetailsListView.Visible = false;
-        ActiveHost?.SetPictureViewMode(_pictureSize);
-        _pictureHoverTimer.Start();
-        ActiveHost?.FocusShellView();
-    }
-
-    private async void OnPictureHoverTimerTick(object? sender, EventArgs e)
-    {
-        if (!_pictureMode)
-        {
-            _pictureNameOverlay.HideName();
-            return;
-        }
-        try
-        {
-            if (IsDisposed || !Visible)
-            {
-                _pictureNameOverlay.HideName();
-                return;
-            }
-            ExplorerHost? host = ActiveHost;
-            Point cursor = Cursor.Position;
-            if (host is null || host.IsDisposed
-                || !host.RectangleToScreen(host.ClientRectangle).Contains(cursor))
-            {
-                _pictureNameOverlay.HideName();
-                return;
-            }
-
-            _pictureHoverLookupCancellation?.Cancel();
-            _pictureHoverLookupCancellation?.Dispose();
-            var cancellation = new CancellationTokenSource();
-            _pictureHoverLookupCancellation = cancellation;
-            string? name = await Task.Run(() =>
-                host.GetPictureNameAtScreenPoint(cursor), cancellation.Token);
-            cancellation.Token.ThrowIfCancellationRequested();
-            if (IsDisposed || !_pictureMode) return;
-            if (string.IsNullOrWhiteSpace(name))
-                _pictureNameOverlay.HideName();
-            else
-                _pictureNameOverlay.ShowName(FindForm(), name, cursor);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug(ex, nameof(OnPictureHoverTimerTick),
-                "Could not resolve the hovered picture name.");
-            if (!IsDisposed) _pictureNameOverlay.HideName();
-        }
     }
 
     private void OpenTerminalInCurrentFolder()
@@ -4104,95 +4065,6 @@ public sealed partial class PanelView : UserControl
         }
         images.Add(image);
         return image;
-    }
-
-    private static Image CreateViewMenuGlyph(ViewMenuGlyph glyph, List<Image> images, int dpi)
-    {
-        float scale = Math.Max(96, dpi) / 96f;
-        int Scale(int logicalPixels) => (int)Math.Round(logicalPixels * scale);
-
-        int iconSize = Scale(20);
-        var image = new Bitmap(iconSize, iconSize);
-        using (Graphics graphics = Graphics.FromImage(image))
-        using (var pen = new Pen(ThemeManager.MutedText, 1f))
-        {
-            // These are deliberately one-pixel, pixel-aligned strokes. The
-            // previous anti-aliased rendering blurred the small menu glyphs.
-            graphics.SmoothingMode = SmoothingMode.None;
-            graphics.PixelOffsetMode = PixelOffsetMode.Default;
-
-            switch (glyph)
-            {
-                case ViewMenuGlyph.ExtraLargeIcons:
-                    graphics.DrawRectangle(pen, Scale(4), Scale(3), Scale(12), Scale(13));
-                    break;
-                case ViewMenuGlyph.LargeIcons:
-                    graphics.DrawRectangle(pen, Scale(4), Scale(4), Scale(12), Scale(11));
-                    break;
-                case ViewMenuGlyph.MediumIcons:
-                    graphics.DrawRectangle(pen, Scale(5), Scale(5), Scale(10), Scale(9));
-                    break;
-                case ViewMenuGlyph.SmallIcons:
-                    DrawGrid(graphics, pen, scale, 4, 4, 5, 2, 2, 2);
-                    break;
-                case ViewMenuGlyph.List:
-                    DrawLines(graphics, pen, scale, 4, 6, 12, 4, 3);
-                    break;
-                case ViewMenuGlyph.Details:
-                    DrawLines(graphics, pen, scale, 3, 6, 14, 4, 3);
-                    break;
-                case ViewMenuGlyph.Tiles:
-                    DrawTileRows(graphics, pen, scale, 2);
-                    break;
-                case ViewMenuGlyph.Content:
-                    DrawTileRows(graphics, pen, scale, 3);
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(glyph), glyph, null);
-            }
-        }
-
-        images.Add(image);
-        return image;
-    }
-
-    private static void DrawGrid(Graphics graphics, Pen pen, float scale, int x, int y,
-        int cellSize, int gap, int columns, int rows)
-    {
-        int Scale(int logicalPixels) => (int)Math.Round(logicalPixels * scale);
-        for (int row = 0; row < rows; row++)
-        {
-            for (int column = 0; column < columns; column++)
-            {
-                graphics.DrawRectangle(pen,
-                    Scale(x + (column * (cellSize + gap))),
-                    Scale(y + (row * (cellSize + gap))),
-                    Scale(cellSize),
-                    Scale(cellSize));
-            }
-        }
-    }
-
-    private static void DrawLines(Graphics graphics, Pen pen, float scale, int x, int y,
-        int width, int spacing, int count)
-    {
-        int Scale(int logicalPixels) => (int)Math.Round(logicalPixels * scale);
-        for (int line = 0; line < count; line++)
-            graphics.DrawLine(pen, Scale(x), Scale(y + (line * spacing)),
-                Scale(x + width), Scale(y + (line * spacing)));
-    }
-
-    private static void DrawTileRows(Graphics graphics, Pen pen, float scale, int count)
-    {
-        int Scale(int logicalPixels) => (int)Math.Round(logicalPixels * scale);
-        int spacing = count == 2 ? 7 : 5;
-        int startY = count == 2 ? 6 : 5;
-        for (int row = 0; row < count; row++)
-        {
-            int y = startY + (row * spacing);
-            graphics.DrawEllipse(pen, Scale(3), Scale(y - 1), Scale(3), Scale(3));
-            graphics.DrawLine(pen, Scale(9), Scale(y), Scale(16), Scale(y));
-        }
     }
 
     private static Image CreateShellMenuIcon(string extension, bool isFolder, char fallbackGlyph,
@@ -5115,7 +4987,7 @@ public sealed partial class PanelView : UserControl
         _commandBar.UpdateViewToggles(
             detailsPane:    _detailsPanel.Visible,
             previewPane:    _previewRegion.Visible,
-            navPane:        host?.IsNavPaneVisible ?? true,
+            navPane:        _navigationPaneShown,
             compactView:    host?.CompactViewEnabled ?? false,
             checkboxes:     host?.ItemCheckBoxesEnabled ?? false,
             fileExtensions: host?.FileExtensionsVisible ?? true,
@@ -5146,10 +5018,11 @@ public sealed partial class PanelView : UserControl
         ShellSelectionSnapshot? navigation = host?.GetNavigationCommandSelectionSnapshot();
         if (ready)
         {
-            if (_filterListView.Visible || IsManagedDetailsViewActive)
+            if (_filterListView.Visible || IsManagedDetailsViewActive || IsPictureModeActive)
             {
                 string[] paths = GetSelectedPaths(host!);
-                int itemCount = _filterListView.Visible
+                int itemCount = IsPictureModeActive ? _pictureView.Tiles.Count
+                    : _filterListView.Visible
                     ? _filterListView.VirtualListSize
                     : _managedDetailsListView.FileItemCount;
                 fileListSelection = new(path, itemCount, paths.Length, paths, SelectionCapabilities.All);
@@ -5197,7 +5070,7 @@ public sealed partial class PanelView : UserControl
 
     private void ShowSelectedProperties(ExplorerHost? host)
     {
-        if (host is not null && (_filterListView.Visible || IsManagedDetailsViewActive))
+        if (host is not null && (_filterListView.Visible || IsManagedDetailsViewActive || IsPictureModeActive))
         {
             ShowPathProperties(GetSelectedPaths(host));
             return;
@@ -5222,6 +5095,11 @@ public sealed partial class PanelView : UserControl
     private void ExecuteSelectionCommand(CommandBar.Cmd command, ExplorerHost? host)
     {
         UseFileListCommandSelection();
+        if (IsPictureModeActive)
+        {
+            _pictureView.ChangeSelection(command);
+            return;
+        }
         if (_filterListView.Visible)
         {
             ChangeListSelection(_filterListView, command);
@@ -5363,6 +5241,7 @@ public sealed partial class PanelView : UserControl
                     return;
             }
         }
+        if (TryExecutePictureModeCommand(cmd, host)) return;
         if (TryExecuteManagedDetailsCommand(cmd, host)) return;
 
         switch (cmd)
@@ -5415,8 +5294,8 @@ public sealed partial class PanelView : UserControl
             case CommandBar.Cmd.ViewTiles:
                 SetManagedBackgroundView(6, null); // FVM_TILE
                 break;
-            case CommandBar.Cmd.ViewPictures:
-                SetPictureView();
+            case CommandBar.Cmd.ViewExtraLargeIcons:
+                SetManagedBackgroundView(1, 256); // FVM_ICON
                 break;
             case CommandBar.Cmd.ViewIcons:
                 SetManagedBackgroundView(1, 96); // FVM_ICON
@@ -5431,6 +5310,9 @@ public sealed partial class PanelView : UserControl
                 break;
             case CommandBar.Cmd.ViewContent:
                 SetManagedBackgroundView(8, null); // FVM_CONTENT
+                break;
+            case CommandBar.Cmd.ViewPictures:
+                EnterPictureMode();
                 break;
 
             // Pane toggles
@@ -5458,8 +5340,8 @@ public sealed partial class PanelView : UserControl
             case CommandBar.Cmd.ShowNavPane:
                 if (FindForm() is { } form && (!form.Visible || !form.Enabled))
                     break;
-                host?.ToggleNavPane();
-                UpdateCommandBarToggles();
+                // One navigation pane serves both explorer panes.
+                NavigationPanesToggleRequested?.Invoke(this, EventArgs.Empty);
                 break;
             case CommandBar.Cmd.ShowCompactView:
                 host?.ToggleCompactView();
@@ -5942,65 +5824,5 @@ public sealed partial class PanelView : UserControl
 
         dialog.Shown += (_, _) => ThemeManager.ApplyNativeWindow(dialog.Handle);
         dialog.ShowDialog(owner);
-    }
-
-    private sealed class PictureNameOverlay : Form
-    {
-        private readonly Label _label;
-        private string _currentName = string.Empty;
-
-        internal PictureNameOverlay()
-        {
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.Manual;
-            TopMost = true;
-            BackColor = Color.Black;
-            TransparencyKey = BackColor;
-            Opacity = 0.9;
-            AutoScaleDimensions = new SizeF(96f, 96f);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            _label = new Label
-            {
-                Dock = DockStyle.Fill,
-                AutoSize = false,
-                ForeColor = Color.White,
-                BackColor = Color.FromArgb(160, 32, 32, 32),
-                TextAlign = ContentAlignment.MiddleCenter,
-                Padding = new Padding(8, 4, 8, 4),
-            };
-            Controls.Add(_label);
-        }
-
-        internal void ShowName(IWin32Window? owner, string name, Point cursor)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
-            if (_currentName != name)
-            {
-                _currentName = name;
-                _label.Text = name;
-            }
-            using Graphics graphics = CreateGraphics();
-            Size textSize = TextRenderer.MeasureText(graphics, name, Font,
-                new Size(int.MaxValue, int.MaxValue),
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-            ClientSize = new Size(textSize.Width + LogicalToDeviceUnits(16),
-                textSize.Height + LogicalToDeviceUnits(8));
-
-            Rectangle workingArea = Screen.FromPoint(cursor).WorkingArea;
-            Point location = new(cursor.X + LogicalToDeviceUnits(12),
-                cursor.Y + LogicalToDeviceUnits(12));
-            location.X = Math.Min(location.X, workingArea.Right - Width);
-            location.Y = Math.Min(location.Y, workingArea.Bottom - Height);
-            Location = location;
-            if (!Visible)
-                Show(owner);
-        }
-
-        internal void HideName()
-        {
-            if (Visible) Hide();
-            _currentName = string.Empty;
-        }
     }
 }

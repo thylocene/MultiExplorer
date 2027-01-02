@@ -32,6 +32,10 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     private CancellationTokenSource? _loadCancellation;
     private readonly Func<string, CancellationToken, Task<DirectorySnapshot>> _snapshotLoader;
     private CancellationTokenSource? _folderSizeCalculationCancellation;
+    // Sizes calculated with Alt+Shift+Enter in the current folder. They survive
+    // reloads caused by file changes and are then recalculated.
+    private readonly Dictionary<string, long> _calculatedFolderSizes = new(StringComparer.OrdinalIgnoreCase);
+    private bool _folderSizesStale;
     private readonly System.Windows.Forms.Timer _fileSystemChangeDebounce;
     private readonly ImageList _rowHeightImageList;
     private readonly DragDropFeedbackWindow _dragFeedbackWindow = new();
@@ -542,6 +546,10 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!ExplorerHost.PathsReferToSameFolder(path, _folderPath))
         {
+            // Calculated folder sizes belong to the folder they were shown in.
+            CancelFolderSizeCalculation();
+            _calculatedFolderSizes.Clear();
+            _folderSizesStale = false;
             CancelRenameContinuation();
             ResetRenameRowOrder();
             _pendingSelectionPath = null;
@@ -560,6 +568,9 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     {
         if (string.IsNullOrWhiteSpace(_folderPath)) return;
         _showHiddenItems = showHiddenItems;
+        // Files in the folder changed or a refresh was requested: keep the
+        // calculated sizes on screen and recalculate them once the rows reload.
+        if (_calculatedFolderSizes.Count > 0) _folderSizesStale = true;
         WatchFolder(_folderPath);
         StartLoad(_folderPath, showHiddenItems);
     }
@@ -844,7 +855,6 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
     private void StartLoad(string path, bool showHiddenItems)
     {
         ResetSmoothWheel();
-        CancelFolderSizeCalculation();
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
         _populateGeneration++;
@@ -1053,8 +1063,9 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
             if (!_navigationPresentation.CanAccept(path, cancellationToken))
                 return;
 
-            _preparedRows = prepared;
-            _entries = prepared.Entries;
+            _entries = WithCalculatedFolderSizes(prepared.Entries, out bool sizesApplied);
+            // Prepared rows carry no calculated sizes; re-sort from the entries.
+            _preparedRows = sizesApplied ? null : prepared;
             // Await the rebind so DirectoryLoadCompleted still fires only after
             // the new rows, selection, and column widths are in place.
             bindTask = RefreshDisplayAsync();
@@ -1068,6 +1079,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
                 return;
             if (!_renameInProgress) ApplyResponsiveColumnWidths();
             CompleteLoad(path, cancellationToken, success: true);
+            RecalculateStaleFolderSizes();
         });
     }
 
@@ -2488,7 +2500,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
             {
                 e.Handled = true;
                 e.SuppressKeyPress = true;
-                _ = CalculateFolderSizesAsync(selectedFolders, _folderPath);
+                _ = CalculateFolderSizesAsync(selectedFolders, _folderPath, refresh: false);
                 return;
             }
         }
@@ -2608,7 +2620,7 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         return paths.ToArray();
     }
 
-    private async Task CalculateFolderSizesAsync(string[] folderPaths, string folderPath)
+    private async Task CalculateFolderSizesAsync(string[] folderPaths, string folderPath, bool refresh)
     {
         CancelFolderSizeCalculation();
         var cancellation = new CancellationTokenSource();
@@ -2622,11 +2634,17 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
                 || !string.Equals(folderPath, _folderPath, StringComparison.OrdinalIgnoreCase))
                 return;
 
+            foreach ((string path, long bytes) in sizes) _calculatedFolderSizes[path] = bytes;
+            // A folder that is still changing can be unreadable for a moment;
+            // a refresh then keeps its previous size rather than blanking it.
+            if (!refresh)
+                foreach (string path in incompletePaths) _calculatedFolderSizes.Remove(path);
+
             var selected = new HashSet<string>(folderPaths, StringComparer.OrdinalIgnoreCase);
             _entries = _entries.Select(item =>
             {
                 if (!item.IsDirectory || !selected.Contains(item.FullPath)) return item;
-                return sizes.TryGetValue(item.FullPath, out long bytes)
+                return _calculatedFolderSizes.TryGetValue(item.FullPath, out long bytes)
                     ? item with { Size = FormatFileSize(bytes), SizeBytes = bytes }
                     : item with { Size = string.Empty, SizeBytes = 0 };
             }).ToArray();
@@ -2651,6 +2669,10 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
             if (ReferenceEquals(_folderSizeCalculationCancellation, cancellation))
                 _folderSizeCalculationCancellation = null;
             cancellation.Dispose();
+            // Files changed again while this ran: calculate the current sizes.
+            if (!IsDisposed && !Disposing
+                && string.Equals(folderPath, _folderPath, StringComparison.OrdinalIgnoreCase))
+                RecalculateStaleFolderSizes();
         }
     }
 
@@ -2679,6 +2701,46 @@ internal sealed partial class ManagedDetailsListView : ListView, ISmoothWheelTar
         CancellationTokenSource? cancellation = _folderSizeCalculationCancellation;
         _folderSizeCalculationCancellation = null;
         cancellation?.Cancel();
+    }
+
+    /// <summary>Reapplies sizes calculated earlier to freshly loaded rows.</summary>
+    private IReadOnlyList<ManagedFileItem> WithCalculatedFolderSizes(
+        IReadOnlyList<ManagedFileItem> entries, out bool applied)
+    {
+        applied = false;
+        if (_calculatedFolderSizes.Count == 0) return entries;
+        var result = new ManagedFileItem[entries.Count];
+        for (int index = 0; index < entries.Count; index++)
+        {
+            ManagedFileItem item = entries[index];
+            if (item.IsDirectory && _calculatedFolderSizes.TryGetValue(item.FullPath, out long bytes))
+            {
+                item = item with { Size = FormatFileSize(bytes), SizeBytes = bytes };
+                applied = true;
+            }
+            result[index] = item;
+        }
+        return applied ? result : entries;
+    }
+
+    /// <summary>
+    /// After a reload caused by file changes, recalculates the folders whose
+    /// sizes were requested. A newer reload cancels and restarts this work.
+    /// </summary>
+    private void RecalculateStaleFolderSizes()
+    {
+        if (!_folderSizesStale) return;
+        // Let a running calculation finish; it recalculates once more when done.
+        if (_folderSizeCalculationCancellation is not null) return;
+        _folderSizesStale = false;
+        var present = _entries
+            .Where(item => item.IsDirectory && _calculatedFolderSizes.ContainsKey(item.FullPath))
+            .Select(item => item.FullPath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string removed in _calculatedFolderSizes.Keys.Where(path => !present.Contains(path)).ToArray())
+            _calculatedFolderSizes.Remove(removed);
+        if (present.Count > 0)
+            _ = CalculateFolderSizesAsync([.. present], _folderPath, refresh: true);
     }
 
     private bool IsInlineRenameActive() =>

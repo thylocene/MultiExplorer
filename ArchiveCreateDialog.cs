@@ -149,8 +149,7 @@ internal sealed partial class ArchiveCreateDialog : Form
             {
                 RestoreForDecision();
                 if (MessageBox.Show(this, $"Replace the existing archive?\n\n{destination}", Text,
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2,
-                    dangerResult: DialogResult.Yes) != DialogResult.Yes) return;
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }
             var progress = new ArchiveCreationUiProgress(this, update =>
             {
